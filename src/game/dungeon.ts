@@ -1,0 +1,1571 @@
+import { getBiome } from '../art/palette';
+import { ENEMY_ARCHETYPES, FLOOR_BOSSES, spawnEnemy } from '../content/enemies';
+import { ALL_EYE_IDS } from '../content/eyes';
+import { HERO_CLASS_META, rollHeroPartyPlan } from '../content/heroParties';
+import { RELICS } from '../content/relics';
+import { ALL_SCROLL_IDS } from '../content/scrolls';
+import { SeededRNG } from '../engine/rng';
+import {
+  CentralLensId,
+  Direction,
+  EnemyKind,
+  EyeId,
+  FloorCurse,
+  FloorData,
+  MAX_FLOOR_LEVEL,
+  Pedestal,
+  Pickup,
+  ROOM_COLS,
+  ROOM_INNER_H,
+  ROOM_INNER_W,
+  ROOM_OFFSET_X,
+  ROOM_OFFSET_Y,
+  ROOM_ROWS,
+  RoomData,
+  RoomType,
+  ScrollId,
+  TILE_SIZE,
+  TileKind,
+} from './types';
+
+export function roomKey(gx: number, gy: number): string {
+  return `${gx},${gy}`;
+}
+
+const DIR_OFFSETS: Record<Direction, { dx: number; dy: number; opposite: Direction }> = {
+  N: { dx: 0, dy: -1, opposite: 'S' },
+  S: { dx: 0, dy: 1, opposite: 'N' },
+  E: { dx: 1, dy: 0, opposite: 'W' },
+  W: { dx: -1, dy: 0, opposite: 'E' },
+};
+
+const ALL_DIRS: Direction[] = ['N', 'S', 'E', 'W'];
+
+// 24 Handcrafted 7x13 Isaac-style room obstacle templates (96+ effective variations with mirroring!)
+// Legend: '.' floor, 'R' rock, 'C' cracked rock, 'P' pit, 'U' urn,
+//         'S' spikes, 'T' toggle_spikes, 'L' pillar, 'B' explosive barrel, 'G' eye-turret,
+//         'K' crypt sarcophagus, 'F' tallow fire-brazier,
+//         '>' water_e, '<' water_w, '^' water_n, 'v' water_s, 'V' slime_vent,
+//         'E' aether conduit_plate (paired electric laser fences), 'M' volcanic lava_vent,
+//         'I' glacial ice_floor, 'X' reflective frost prism_pillar
+const COMBAT_TEMPLATES: string[][] = [
+  // 0: Classic Four Pillars
+  [
+    '.............',
+    '..U.......U..',
+    '...L.....L...',
+    '......C......',
+    '...L.....L...',
+    '..U.......U..',
+    '.............',
+  ],
+  // 1: Center Pit Island
+  [
+    '.............',
+    '...RR...RR...',
+    '....PP.PP....',
+    '.....P.P.....',
+    '....PP.PP....',
+    '...RR...RR...',
+    '.............',
+  ],
+  // 2: Diagonal Rocks & Urns
+  [
+    '.............',
+    '..RR.....UU..',
+    '...R..C..R...',
+    '.....R.R.....',
+    '...R..C..R...',
+    '..UU.....RR..',
+    '.............',
+  ],
+  // 3: Spike Chokepoints
+  [
+    '.............',
+    '...R.S.S.R...',
+    '...R.....R...',
+    '.....U.U.....',
+    '...R.....R...',
+    '...R.S.S.R...',
+    '.............',
+  ],
+  // 4: Twin Chasm Trenches
+  [
+    '.............',
+    '..PPP...PPP..',
+    '..P.......P..',
+    '......C......',
+    '..P.......P..',
+    '..PPP...PPP..',
+    '.............',
+  ],
+  // 5: Catacomb Columns & Urns
+  [
+    '.............',
+    '..U.L...L.U..',
+    '.............',
+    '...R..S..R...',
+    '.............',
+    '..U.L...L.U..',
+    '.............',
+  ],
+  // 6: Cracked Vault
+  [
+    '.............',
+    '....RCRCR....',
+    '....U...U....',
+    '.............',
+    '....U...U....',
+    '....RCRCR....',
+    '.............',
+  ],
+  // 7: Corner Pits Arena
+  [
+    '.PP.......PP.',
+    '.P...U.U...P.',
+    '.............',
+    '....L...L....',
+    '.............',
+    '.P...U.U...P.',
+    '.PP.......PP.',
+  ],
+  // 8: Open Skirmish Hall
+  [
+    '.............',
+    '..U.......U..',
+    '.....R.R.....',
+    '.............',
+    '.....R.R.....',
+    '..U.......U..',
+    '.............',
+  ],
+  // 9: Crossfire Cover
+  [
+    '.............',
+    '...RR...RR...',
+    '..U.......U..',
+    '...L..C..L...',
+    '..U.......U..',
+    '...RR...RR...',
+    '.............',
+  ],
+  // 10: Pit Bridge
+  [
+    '....P...P....',
+    '....P...P....',
+    '....P...P....',
+    '......U......',
+    '....P...P....',
+    '....P...P....',
+    '....P...P....',
+  ],
+  // 11: Spiked Sanctum
+  [
+    '.............',
+    '..L..SSS..L..',
+    '.............',
+    '..U..C.C..U..',
+    '.............',
+    '..L..SSS..L..',
+    '.............',
+  ],
+  // 12: Powder Keg Chain Reaction!
+  [
+    '.............',
+    '..B...R...B..',
+    '....B...B....',
+    '...R..C..R...',
+    '....B...B....',
+    '..B...R...B..',
+    '.............',
+  ],
+  // 13: Twin Eye-Turret Crossfire
+  [
+    '.............',
+    '..G.......U..',
+    '....L...L....',
+    '.....B.B.....',
+    '....L...L....',
+    '..U.......G..',
+    '.............',
+  ],
+  // 14: Mechanical Spike Gauntlet
+  [
+    '.............',
+    '...T.T.T.T...',
+    '..R.......R..',
+    '....T.B.T....',
+    '..R.......R..',
+    '...T.T.T.T...',
+    '.............',
+  ],
+  // 15: Central Turret Shrine
+  [
+    '.............',
+    '..U..R.R..U..',
+    '....P...P....',
+    '......G......',
+    '....P...P....',
+    '..U..R.R..U..',
+    '.............',
+  ],
+  // 16: Kegs & Pits Canyon
+  [
+    '.............',
+    '..PP..B..PP..',
+    '..P..R.R..P..',
+    '....B...B....',
+    '..P..R.R..P..',
+    '..PP..B..PP..',
+    '.............',
+  ],
+  // 17: Checkerboard Retractable Trap Floor
+  [
+    '.............',
+    '...T..L..T...',
+    '....T...T....',
+    '..L...B...L..',
+    '....T...T....',
+    '...T..L..T...',
+    '.............',
+  ],
+  // 18: Alchemist's Munitions Room
+  [
+    '.............',
+    '..U.B...B.U..',
+    '...R.....R...',
+    '.....BCB.....',
+    '...R.....R...',
+    '..U.B...B.U..',
+    '.............',
+  ],
+  // 19: Four-Corner Turret Sanctum
+  [
+    '.............',
+    '..G.......G..',
+    '....L...L....',
+    '.....T.T.....',
+    '....L...L....',
+    '..U.......U..',
+    '.............',
+  ],
+  // 20: Narrow Stone Cloister
+  [
+    '.............',
+    '..RRR...RRR..',
+    '..R...T...R..',
+    '....L.B.L....',
+    '..R...T...R..',
+    '..RRR...RRR..',
+    '.............',
+  ],
+  // 21: Chasm Diamond
+  [
+    '.............',
+    '.....PPP.....',
+    '....P...P....',
+    '...P..C..P...',
+    '....P...P....',
+    '.....PPP.....',
+    '.............',
+  ],
+  // 22: Urn Reliquary Storage
+  [
+    '.............',
+    '..UU..L..UU..',
+    '..U...B...U..',
+    '....T...T....',
+    '..U...B...U..',
+    '..UU..L..UU..',
+    '.............',
+  ],
+  // 23: Twin Bridges Over Abyss
+  [
+    '...PP...PP...',
+    '...PP.B.PP...',
+    '.............',
+    '...P..G..P...',
+    '.............',
+    '...PP.B.PP...',
+    '...PP...PP...',
+  ],
+];
+
+// Bespoke biome-specific room templates showcasing each depth's signature mechanics!
+const BIOME_TEMPLATES: Partial<Record<number, string[][]>> = {
+  // DEPTH I: THE INKED CATACOMBS — Rattling Sarcophagi ('K') & Tallow Fire-Braziers ('F')
+  1: [
+    // Catacomb Coffin Hall
+    [
+      '.............',
+      '..K..F.F..K..',
+      '.............',
+      '...L..U..L...',
+      '.............',
+      '..K..F.F..K..',
+      '.............',
+    ],
+    // Brazier Reliquary Nave
+    [
+      '.............',
+      '..U..K.K..U..',
+      '...F.....F...',
+      '.....R.R.....',
+      '...F.....F...',
+      '..U..K.K..U..',
+      '.............',
+    ],
+    // Twin Crypt Cloister
+    [
+      '.............',
+      '..K...L...K..',
+      '...R..F..R...',
+      '.....C.......',
+      '...R..F..R...',
+      '..K...L...K..',
+      '.............',
+    ],
+    // Ossuary Brazier Crossfire
+    [
+      '.............',
+      '..F.......K..',
+      '....L...L....',
+      '.....F.F.....',
+      '....L...L....',
+      '..K.......F..',
+      '.............',
+    ],
+    // Sarcophagus Vault
+    [
+      '.............',
+      '..PP.K.K.PP..',
+      '..P.......P..',
+      '....F...F....',
+      '..P.......P..',
+      '..PP.K.K.PP..',
+      '.............',
+    ],
+  ],
+  // DEPTH II: THE SUNKEN CISTERNS — Flooded Current Channels ('>'/'<'/'^'/'v') & Bubbling Ooze Grates ('V')
+  2: [
+    // Twin Aqueduct Sluices
+    [
+      '.............',
+      '..>>>>>>>>>..',
+      '....U.V.U....',
+      '...L..C..L...',
+      '....U.V.U....',
+      '..<<<<<<<<<..',
+      '.............',
+    ],
+    // Whirlpool Cistern Basin
+    [
+      '.............',
+      '..V.>>>>>.V..',
+      '...^..L..v...',
+      '...^.L.L.v...',
+      '...^..L..v...',
+      '..V.<<<<<.V..',
+      '.............',
+    ],
+    // Sluice Gate Spillway
+    [
+      '....P...P....',
+      '..U.v.S.v.U..',
+      '....v.V.v....',
+      '...L.....L...',
+      '....^.V.^....',
+      '..U.^.S.^.U..',
+      '....P...P....',
+    ],
+    // Flooded Sewer Culvert
+    [
+      '.............',
+      '..R..V.V..R..',
+      '..>>>>.<<<<..',
+      '.....PCP.....',
+      '..>>>>.<<<<..',
+      '..R..V.V..R..',
+      '.............',
+    ],
+    // Abyssal Cistern Crossing
+    [
+      '.PP.......PP.',
+      '.P..>>S<<..P.',
+      '....V...V....',
+      '...L..U..L...',
+      '....V...V....',
+      '.P..>>S<<..P.',
+      '.PP.......PP.',
+    ],
+  ],
+  // DEPTH III: ALCHEMIST'S CRUCIBLE — Paired Aether Conduit Plates ('E'), Volatile Flasks ('U') & Powder Kegs ('B')
+  3: [
+    // Twin Aether Conduit Rails
+    [
+      '.............',
+      '..E.......E..',
+      '...U..B..U...',
+      '....L...L....',
+      '...U..B..U...',
+      '..E.......E..',
+      '.............',
+    ],
+    // Volatile Crucible Vault
+    [
+      '.............',
+      '..B.E...E.B..',
+      '...U..L..U...',
+      '....B.C.B....',
+      '...U..L..U...',
+      '..B.E...E.B..',
+      '.............',
+    ],
+    // Vivisector's Testing Chamber
+    [
+      '.............',
+      '..U..E.E..U..',
+      '...L.....L...',
+      '.....B.B.....',
+      '...L.....L...',
+      '..U..E.E..U..',
+      '.............',
+    ],
+    // Alchemical Munitions Bay
+    [
+      '.............',
+      '..U.B.E.B.U..',
+      '...L.....L...',
+      '..B..U.U..B..',
+      '...L.....L...',
+      '..U.B.E.B.U..',
+      '.............',
+    ],
+    // High-Voltage Cloister
+    [
+      '.............',
+      '..PP.E.E.PP..',
+      '..P..U.U..P..',
+      '....B...B....',
+      '..P..U.U..P..',
+      '..PP.E.E.PP..',
+      '.............',
+    ],
+  ],
+  // DEPTH IV: THE ASHEN FORGE — Volcanic Magma Vents ('M'), Molten Slag Chasms ('P'), Slag Crucibles ('U') & Charcoal Kegs ('B')
+  4: [
+    // Crucible Foundry Floor
+    [
+      '.............',
+      '..M..U.U..M..',
+      '....L...L....',
+      '...B..C..B...',
+      '....L...L....',
+      '..M..U.U..M..',
+      '.............',
+    ],
+    // Rivers of Molten Slag
+    [
+      '...P.....P...',
+      '...P.M.M.P...',
+      '...P..U..P...',
+      '.....L.L.....',
+      '...P..U..P...',
+      '...P.M.M.P...',
+      '...P.....P...',
+    ],
+    // The Anvil Chamber
+    [
+      '.............',
+      '..R..M.M..R..',
+      '...B.....B...',
+      '...M..C..M...',
+      '...B.....B...',
+      '..R..M.M..R..',
+      '.............',
+    ],
+    // Bellows Gauntlet
+    [
+      '.PP.......PP.',
+      '.P..M.T.M..P.',
+      '...U.....U...',
+      '....L.B.L....',
+      '...U.....U...',
+      '.P..M.T.M..P.',
+      '.PP.......PP.',
+    ],
+    // Obsidian Slag Bridge
+    [
+      '.............',
+      '..PP.B.B.PP..',
+      '..P..M.M..P..',
+      '...L..U..L...',
+      '..P..M.M..P..',
+      '..PP.B.B.PP..',
+      '.............',
+    ],
+  ],
+  // DEPTH V: THE HOARFROST SANCTUM — Glacial Ice Floors ('I'), Reflective Frost Prism Pillars ('X') & Frozen Reliquaries ('U')
+  5: [
+    // Hall of Frozen Mirrors
+    [
+      '.............',
+      '..U.IIIII.U..',
+      '...IXIIIXI...',
+      '...IIIIIII...',
+      '...IXIIIXI...',
+      '..U.IIIII.U..',
+      '.............',
+    ],
+    // Permafrost Ricochet Gallery
+    [
+      '.............',
+      '..S.IIXII.S..',
+      '...IXIIIXI...',
+      '..IIIIXIIII..',
+      '...IXIIIXI...',
+      '..S.IIXII.S..',
+      '.............',
+    ],
+    // Glacial Crevice Crossing
+    [
+      '...P.....P...',
+      '...P.III.P...',
+      '..U..IXI..U..',
+      '...IIICIII...',
+      '..U..IXI..U..',
+      '...P.III.P...',
+      '...P.....P...',
+    ],
+    // Cathedral Ice Nave
+    [
+      '.............',
+      '..X..III..X..',
+      '..U.IIIII.U..',
+      '....IIXII....',
+      '..U.IIIII.U..',
+      '..X..III..X..',
+      '.............',
+    ],
+    // Shattered Prism Vault
+    [
+      '.II.......II.',
+      '.II.U.T.U.II.',
+      '....X...X....',
+      '...II.C.II...',
+      '....X...X....',
+      '.II.U.T.U.II.',
+      '.II.......II.',
+    ],
+  ],
+  // DEPTH VI: THE MYCELIAL ABYSS — Volatile Spore Bulbs ('Q'), Creeping Mycelium Mats ('Y'), Spore Pods ('U') & Root Chasms ('P')
+  6: [
+    // Overgrown Mycelium Basin
+    [
+      '.............',
+      '..Q.YYYYY.Q..',
+      '...Y..U..Y...',
+      '...YY.Q.YY...',
+      '...Y..U..Y...',
+      '..Q.YYYYY.Q..',
+      '.............',
+    ],
+    // Spore-Pod Root Nursery
+    [
+      '.............',
+      '..U..Q.Q..U..',
+      '..YYY...YYY..',
+      '...Y..C..Y...',
+      '..YYY...YYY..',
+      '..U..Q.Q..U..',
+      '.............',
+    ],
+    // Bioluminescent Root Crossing
+    [
+      '...P.....P...',
+      '...P.YYY.P...',
+      '..Q..YQY..Q..',
+      '.....YYY.....',
+      '..Q..YQY..Q..',
+      '...P.YYY.P...',
+      '...P.....P...',
+    ],
+    // Fungal Sanctuary Ring
+    [
+      '.............',
+      '..Q..YYY..Q..',
+      '..Y.L...L.Y..',
+      '..Y..Q.Q..Y..',
+      '..Y.L...L.Y..',
+      '..Q..YYY..Q..',
+      '.............',
+    ],
+    // Living Spore Trench
+    [
+      '.PP.......PP.',
+      '.P..Q.Y.Q..P.',
+      '...YYYYYYY...',
+      '..U..YQY..U..',
+      '...YYYYYYY...',
+      '.P..Q.Y.Q..P.',
+      '.PP.......PP.',
+    ],
+  ],
+  // DEPTH VII: THE ASTRAL OBSERVATORY — Paired Warp Sigils ('W'), Astral Relay Beacons ('A'), Starfield Chasms ('P') & Orreries ('U')
+  7: [
+    // Twin Warp Portal Gallery
+    [
+      '.............',
+      '..W..P.P..W..',
+      '...U..A..U...',
+      '....P...P....',
+      '...U..A..U...',
+      '..W..P.P..W..',
+      '.............',
+    ],
+    // Starlight Chasm Bridges
+    [
+      '...P.....P...',
+      '..WP..A..PW..',
+      '...P..U..P...',
+      '.....L.L.....',
+      '...P..U..P...',
+      '..WP..A..PW..',
+      '...P.....P...',
+    ],
+    // Celestial Orrery Sanctum
+    [
+      '.............',
+      '..U.W...W.U..',
+      '....P.A.P....',
+      '...P..C..P...',
+      '....P.A.P....',
+      '..U.W...W.U..',
+      '.............',
+    ],
+    // Astral Relay Crossroads
+    [
+      '.PP.......PP.',
+      '.P..W...W..P.',
+      '....U...U....',
+      '...A..L..A...',
+      '....U...U....',
+      '.P..W...W..P.',
+      '.PP.......PP.',
+    ],
+    // Horizon Vault of Portals
+    [
+      '.............',
+      '..W..U.U..L..',
+      '....P...P....',
+      '..A...C...A..',
+      '....P...P....',
+      '..L..U.U..W..',
+      '.............',
+    ],
+  ],
+  // DEPTH VIII: THRONE OF THE FIRST EYE — Imperial Gauntlet Rooms with Vigilance Obelisks ('O'), Pillars ('L') & Obsidian Amphorae ('U')
+  8: [
+    // Hall of the Watching Obelisks
+    [
+      '.............',
+      '..O..U.U..O..',
+      '....L...L....',
+      '...T..C..T...',
+      '....L...L....',
+      '..O..U.U..O..',
+      '.............',
+    ],
+    // Imperial Crimson Nave
+    [
+      '.............',
+      '..U.L...L.U..',
+      '...O.....O...',
+      '....P.C.P....',
+      '...O.....O...',
+      '..U.L...L.U..',
+      '.............',
+    ],
+    // Throne Guard Crossing
+    [
+      '...P.....P...',
+      '..LP..O..PL..',
+      '...U.....U...',
+      '.....L.L.....',
+      '...U.....U...',
+      '..LP..O..PL..',
+      '...P.....P...',
+    ],
+    // Sanctum of Paranoia
+    [
+      '.............',
+      '..O..T.T..L..',
+      '...U..B..U...',
+      '..L...C...L..',
+      '...U..B..U...',
+      '..L..T.T..O..',
+      '.............',
+    ],
+    // Twin Vigilance Cloister
+    [
+      '.PP.......PP.',
+      '.P..L.O.L..P.',
+      '....U...U....',
+      '...T..B..T...',
+      '....U...U....',
+      '.P..L.O.L..P.',
+      '.PP.......PP.',
+    ],
+  ],
+};
+
+function charToTile(ch: string): TileKind {
+  switch (ch) {
+    case 'R':
+      return 'rock';
+    case 'C':
+      return 'cracked_rock';
+    case 'P':
+      return 'pit';
+    case 'U':
+      return 'urn';
+    case 'S':
+      return 'spikes';
+    case 'T':
+      return 'toggle_spikes';
+    case 'L':
+      return 'pillar';
+    case 'B':
+      return 'barrel';
+    case 'G':
+      return 'turret';
+    case 'K':
+      return 'sarcophagus';
+    case 'F':
+      return 'brazier';
+    case '>':
+      return 'water_e';
+    case '<':
+      return 'water_w';
+    case '^':
+      return 'water_n';
+    case 'v':
+      return 'water_s';
+    case 'V':
+      return 'slime_vent';
+    case 'E':
+      return 'conduit_plate';
+    case 'M':
+      return 'lava_vent';
+    case 'I':
+      return 'ice_floor';
+    case 'X':
+      return 'prism_pillar';
+    case 'Q':
+      return 'spore_bulb';
+    case 'Y':
+      return 'mycelium';
+    case 'W':
+      return 'warp_sigil';
+    case 'A':
+      return 'astral_beacon';
+    case 'O':
+      return 'vigilance_pillar';
+    default:
+      return 'floor';
+  }
+}
+
+function emptyTiles(): TileKind[][] {
+  return Array.from({ length: ROOM_ROWS }, () => Array<TileKind>(ROOM_COLS).fill('floor'));
+}
+
+function clearDoorClearances(tiles: TileKind[][]): void {
+  const safeCoords: [number, number][] = [
+    [0, 5], [0, 6], [0, 7], [1, 6],
+    [6, 5], [6, 6], [6, 7], [5, 6],
+    [2, 0], [3, 0], [4, 0], [3, 1],
+    [2, 12], [3, 12], [4, 12], [3, 11],
+  ];
+  for (const [r, c] of safeCoords) {
+    tiles[r][c] = 'floor';
+  }
+}
+
+export function tileCenter(col: number, row: number): { x: number; y: number } {
+  return {
+    x: ROOM_OFFSET_X + col * TILE_SIZE + TILE_SIZE / 2,
+    y: ROOM_OFFSET_Y + row * TILE_SIZE + TILE_SIZE / 2,
+  };
+}
+
+let nextPedestalId = 1;
+let nextPickupId = 1;
+let nextMachineId = 1;
+let nextChestId = 1;
+
+export function makeChest(
+  x: number,
+  y: number,
+  tier: 'iron' | 'gilded' = 'iron',
+  isMimic = false,
+  rng?: SeededRNG,
+): RoomData['chests'][0] {
+  return {
+    id: nextChestId++,
+    x,
+    y,
+    locked: true,
+    opened: false,
+    isMimic,
+    tier,
+    tellPhase: (rng ? rng.next() : Math.random()) * Math.PI * 2,
+  };
+}
+
+export function makePickup(
+  kind: Pickup['kind'],
+  x: number,
+  y: number,
+  vx = 0,
+  vy = 0,
+  price?: number,
+  scrollId?: ScrollId,
+  rng?: SeededRNG,
+): Pickup {
+  return {
+    id: nextPickupId++,
+    kind,
+    scrollId,
+    x,
+    y,
+    vx,
+    vy,
+    bobPhase: (rng ? rng.next() : Math.random()) * Math.PI * 2,
+    price,
+  };
+}
+
+export function makePedestal(
+  x: number,
+  y: number,
+  itemType: Pedestal['itemType'],
+  itemId: string,
+  priceTeeth?: number,
+  priceHearts?: number,
+  rng?: SeededRNG,
+): Pedestal {
+  return {
+    id: nextPedestalId++,
+    x,
+    y,
+    itemType,
+    itemId,
+    priceTeeth,
+    priceHearts,
+    taken: false,
+    bobPhase: (rng ? rng.next() : Math.random()) * Math.PI * 2,
+  };
+}
+
+export interface LootPoolState {
+  seenEyes: Set<EyeId>;
+  seenRelics: Set<string>;
+  seenLenses: Set<CentralLensId>;
+}
+
+export function pickEyeFromPool(rng: SeededRNG, pool: LootPoolState, preferNew = true): EyeId {
+  const unseen = ALL_EYE_IDS.filter((id) => !pool.seenEyes.has(id));
+  const chosen = preferNew && unseen.length > 0 ? rng.pick(unseen) : rng.pick(ALL_EYE_IDS);
+  pool.seenEyes.add(chosen);
+  return chosen;
+}
+
+export function pickRelicFromPool(rng: SeededRNG, pool: LootPoolState, pactOnly = false): string {
+  const candidates = RELICS.filter((r) => (pactOnly ? true : !r.pactOnly) && !pool.seenRelics.has(r.id));
+  const fallback = RELICS.filter((r) => (pactOnly ? true : !r.pactOnly));
+  const chosen = (candidates.length > 0 ? rng.pick(candidates) : rng.pick(fallback)).id;
+  pool.seenRelics.add(chosen);
+  return chosen;
+}
+
+// Biome-curated weighted enemy rosters so every depth has a distinct combat identity!
+const FLOOR_ENEMY_ROSTERS: Record<number, EnemyKind[]> = {
+  1: ['crawler', 'crawler', 'bone_archer', 'bone_archer', 'grave_wisp', 'cultist', 'bat', 'slime'],
+  2: ['mire_lurker', 'mire_lurker', 'shellback', 'shellback', 'slime', 'myconid', 'knight', 'bat'],
+  3: ['alchemist', 'alchemist', 'automaton', 'automaton', 'cultist', 'knight', 'gazer', 'warlock'],
+  4: ['cinder_gargoyle', 'cinder_gargoyle', 'slag_juggernaut', 'slag_juggernaut', 'censer_priest', 'censer_priest', 'knight', 'cultist'],
+  5: ['rime_specter', 'rime_specter', 'glacier_sentinel', 'glacier_sentinel', 'frost_weaver', 'frost_weaver', 'gazer', 'warlock'],
+  6: ['spore_husk', 'spore_husk', 'mind_leech', 'mind_leech', 'fungal_shaman', 'fungal_shaman', 'myconid', 'slime'],
+  7: ['chronomancer', 'chronomancer', 'prismatic_phantom', 'prismatic_phantom', 'elder_gazer', 'elder_gazer', 'warlock', 'gazer'],
+  8: ['tyrant_knight', 'tyrant_knight', 'death_kiss', 'death_kiss', 'void_herald', 'void_herald', 'elder_gazer', 'chronomancer'],
+};
+
+export function getFloorEnemyPool(floorLevel: number): EnemyKind[] {
+  const roster = FLOOR_ENEMY_ROSTERS[floorLevel];
+  if (roster && roster.length > 0) return roster;
+  const kinds: EnemyKind[] = [];
+  for (const arch of Object.values(ENEMY_ARCHETYPES)) {
+    if (!arch.isBoss && !arch.isHero && arch.minFloor <= floorLevel) {
+      kinds.push(arch.kind);
+    }
+  }
+  return kinds;
+}
+
+function populateCombatRoom(
+  room: RoomData,
+  rng: SeededRNG,
+  floorLevel: number,
+  curse: FloorCurse,
+  chestBudget: { remaining: number },
+): void {
+  const biomeSet = BIOME_TEMPLATES[floorLevel];
+  const template = biomeSet && biomeSet.length > 0 && rng.chance(0.62) ? rng.pick(biomeSet) : rng.pick(COMBAT_TEMPLATES);
+  const flipX = rng.chance(0.5);
+  const flipY = rng.chance(0.5);
+
+  const tiles = emptyTiles();
+  for (let r = 0; r < ROOM_ROWS; r++) {
+    for (let c = 0; c < ROOM_COLS; c++) {
+      const sr = flipY ? ROOM_ROWS - 1 - r : r;
+      const sc = flipX ? ROOM_COLS - 1 - c : c;
+      let t = charToTile(template[sr][sc]);
+      if (flipX) {
+        if (t === 'water_e') t = 'water_w';
+        else if (t === 'water_w') t = 'water_e';
+      }
+      if (flipY) {
+        if (t === 'water_n') t = 'water_s';
+        else if (t === 'water_s') t = 'water_n';
+      }
+      // Under Curse of Volatile Stone, replace some urns/rocks with explosive powder kegs!
+      if (curse === 'powder_kegs' && (t === 'urn' || t === 'rock') && rng.chance(0.42)) {
+        t = 'barrel';
+      }
+      tiles[r][c] = t;
+    }
+  }
+  clearDoorClearances(tiles);
+  room.tiles = tiles;
+
+  const spawnCandidates: [number, number][] = [];
+  for (let r = 1; r < ROOM_ROWS - 1; r++) {
+    for (let c = 2; c < ROOM_COLS - 2; c++) {
+      const tk = tiles[r][c];
+      if (
+        tk === 'floor' ||
+        tk === 'ice_floor' ||
+        tk === 'mycelium' ||
+        tk === 'water_n' ||
+        tk === 'water_s' ||
+        tk === 'water_e' ||
+        tk === 'water_w'
+      ) {
+        spawnCandidates.push([r, c]);
+      }
+    }
+  }
+  rng.shuffle(spawnCandidates);
+
+  const pool = getFloorEnemyPool(floorLevel);
+  const count = Math.min(spawnCandidates.length, rng.int(3 + floorLevel, 4 + floorLevel * 2));
+  for (let i = 0; i < count; i++) {
+    const [r, c] = spawnCandidates[i];
+    const pos = tileCenter(c, r);
+    const kind = rng.pick(pool);
+    room.enemies.push(spawnEnemy(kind, pos.x, pos.y, floorLevel, undefined, rng));
+  }
+
+  // Scarce Combat Room Locked Chest (capped per floor so upgrades & Keys stay precious!)
+  if (chestBudget.remaining > 0 && rng.chance(0.22)) {
+    const chestSpot = spawnCandidates.find(
+      ([r, c], idx) => idx >= count && tiles[r][c] === 'floor' && r >= 1 && r <= ROOM_ROWS - 2 && c >= 2 && c <= ROOM_COLS - 3,
+    );
+    if (chestSpot) {
+      const pos = tileCenter(chestSpot[1], chestSpot[0]);
+      const isGilded = rng.chance(0.15);
+      const isMimic = rng.chance(isGilded ? 0.22 : 0.28);
+      room.chests.push(makeChest(pos.x, pos.y, isGilded ? 'gilded' : 'iron', isMimic, rng));
+      chestBudget.remaining -= 1;
+    }
+  }
+}
+
+function populateSpecialRoom(
+  room: RoomData,
+  rng: SeededRNG,
+  floorLevel: number,
+  lootPool: LootPoolState,
+): void {
+  const cx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
+  const cy = ROOM_OFFSET_Y + ROOM_INNER_H / 2;
+
+  if (room.type === 'start') {
+    room.tiles = emptyTiles();
+    room.tiles[1][1] = 'urn';
+    room.tiles[1][11] = 'urn';
+    room.tiles[5][1] = 'urn';
+    room.tiles[5][11] = 'urn';
+    room.cleared = true;
+    room.visited = true;
+    return;
+  }
+
+  if (room.type === 'reliquary') {
+    const tiles = emptyTiles();
+    tiles[1][3] = 'pillar';
+    tiles[1][9] = 'pillar';
+    tiles[5][3] = 'pillar';
+    tiles[5][9] = 'pillar';
+    tiles[2][2] = 'urn';
+    tiles[4][10] = 'urn';
+    clearDoorClearances(tiles);
+    room.tiles = tiles;
+    room.cleared = true;
+
+    const eyeId = pickEyeFromPool(rng, lootPool, true);
+    room.pedestals.push(makePedestal(cx, cy, 'eye', eyeId, undefined, undefined, rng));
+    return;
+  }
+
+  if (room.type === 'shop') {
+    const tiles = emptyTiles();
+    tiles[1][2] = 'pillar';
+    tiles[1][10] = 'pillar';
+    tiles[5][2] = 'urn';
+    tiles[5][10] = 'urn';
+    clearDoorClearances(tiles);
+    room.tiles = tiles;
+    room.cleared = true;
+
+    // Shop stock: scarce, pricier commodities tuned for an 8-floor economy!
+    room.pickups.push(makePickup('red_heart', cx - 102, cy + 16, 0, 0, 5, undefined, rng));
+    room.pickups.push(makePickup('astral_heart', cx - 60, cy + 16, 0, 0, 8, undefined, rng));
+    room.pickups.push(makePickup(rng.chance(0.55) ? 'key' : 'bomb', cx - 18, cy + 16, 0, 0, 6, undefined, rng));
+    room.pickups.push(makePickup('scroll', cx + 26, cy + 16, 0, 0, 8, rng.pick(ALL_SCROLL_IDS), rng));
+
+    const sellEye = rng.chance(0.5);
+    if (sellEye) {
+      room.pedestals.push(makePedestal(cx + 84, cy + 6, 'eye', pickEyeFromPool(rng, lootPool, true), 18, undefined, rng));
+    } else {
+      room.pedestals.push(makePedestal(cx + 84, cy + 6, 'relic', pickRelicFromPool(rng, lootPool, false), 20, undefined, rng));
+    }
+    return;
+  }
+
+  if (room.type === 'altar') {
+    // ALTAR OF GRAFTING: Reroll Crucible (7T, 2x), Anvil of Fusion (14T, 1x), Blood Offering Bowl (2x)
+    const tiles = emptyTiles();
+    tiles[1][2] = 'pillar';
+    tiles[1][10] = 'pillar';
+    tiles[5][2] = 'pillar';
+    tiles[5][10] = 'pillar';
+    tiles[2][1] = 'urn';
+    tiles[4][11] = 'urn';
+    clearDoorClearances(tiles);
+    room.tiles = tiles;
+    room.cleared = true;
+
+    room.machines.push(
+      { id: nextMachineId++, kind: 'reroll', x: cx - 82, y: cy - 4, usesLeft: 2, cooldown: 0, costTeeth: 7 },
+      { id: nextMachineId++, kind: 'fusion', x: cx, y: cy - 8, usesLeft: 1, cooldown: 0, costTeeth: 14 },
+      { id: nextMachineId++, kind: 'blood_bowl', x: cx + 82, y: cy - 4, usesLeft: 2, cooldown: 0 },
+    );
+    return;
+  }
+
+  if (room.type === 'arena') {
+    // GAZE CHALLENGE ARENA: Peaceful until touching the central Challenge Idol -> 3-wave ambush -> Eye + Relic!
+    const tiles = emptyTiles();
+    tiles[1][3] = 'pillar';
+    tiles[1][9] = 'pillar';
+    tiles[5][3] = 'pillar';
+    tiles[5][9] = 'pillar';
+    tiles[2][2] = 'barrel';
+    tiles[4][10] = 'barrel';
+    clearDoorClearances(tiles);
+    room.tiles = tiles;
+    room.cleared = true;
+    room.arena = {
+      active: false,
+      completed: false,
+      wave: 0,
+      maxWaves: 3,
+      waveDelayTimer: 0,
+    };
+    return;
+  }
+
+  if (room.type === 'secret') {
+    const tiles = emptyTiles();
+    tiles[1][1] = 'urn';
+    tiles[1][11] = 'urn';
+    tiles[5][1] = 'urn';
+    tiles[5][11] = 'urn';
+    tiles[2][3] = 'cracked_rock';
+    tiles[4][9] = 'cracked_rock';
+    clearDoorClearances(tiles);
+    room.tiles = tiles;
+    room.cleared = true;
+
+    // Secret Chambers guard a Gilded Locked Chest (requires a real Key — no free Key refund!) + occasional small pickup
+    room.chests.push(makeChest(cx, cy - 6, 'gilded', rng.chance(0.22), rng));
+    if (rng.chance(0.55)) {
+      const bonusRoll = rng.next();
+      if (bonusRoll < 0.45) {
+        room.pickups.push(makePickup('bomb', cx, cy + 32, 0, 0, undefined, undefined, rng));
+      } else {
+        room.pickups.push(makePickup('tooth', cx, cy + 32, 0, 0, undefined, undefined, rng));
+      }
+    }
+    return;
+  }
+
+  if (room.type === 'boss') {
+    const tiles = emptyTiles();
+    if (floorLevel === 1) {
+      // Depth I Ossuary Warden Arena: 4 stone crypt sarcophagi (smashable in Phase II!) + 2 glowing braziers!
+      tiles[1][2] = 'sarcophagus';
+      tiles[1][10] = 'sarcophagus';
+      tiles[5][2] = 'sarcophagus';
+      tiles[5][10] = 'sarcophagus';
+      tiles[3][2] = 'brazier';
+      tiles[3][10] = 'brazier';
+    } else if (floorLevel === 2) {
+      // Depth II Bloat-Slime Matriarch Cistern Arena: pillars + flooded current trenches + 2 bubbling ooze grates!
+      tiles[1][2] = 'pillar';
+      tiles[1][10] = 'pillar';
+      tiles[5][2] = 'pillar';
+      tiles[5][10] = 'pillar';
+      tiles[1][4] = 'water_e';
+      tiles[1][5] = 'water_e';
+      tiles[1][7] = 'water_e';
+      tiles[1][8] = 'water_e';
+      tiles[5][4] = 'water_w';
+      tiles[5][5] = 'water_w';
+      tiles[5][7] = 'water_w';
+      tiles[5][8] = 'water_w';
+      tiles[2][3] = 'slime_vent';
+      tiles[4][9] = 'slime_vent';
+    } else if (floorLevel === 3) {
+      // Depth III Malakor Crucible Arena: 4 electrified corner pillars (Conduit Surge!) + 4 volatile alchemy flasks!
+      tiles[1][2] = 'pillar';
+      tiles[1][10] = 'pillar';
+      tiles[5][2] = 'pillar';
+      tiles[5][10] = 'pillar';
+      tiles[2][1] = 'urn';
+      tiles[4][1] = 'urn';
+      tiles[2][11] = 'urn';
+      tiles[4][11] = 'urn';
+    } else if (floorLevel === 4) {
+      // Depth IV Ignis-Kar Forge Arena: 4 corner Magma Vents (awaken in Phase II!), 2 obsidian pillars & corner lava pits!
+      tiles[0][0] = 'pit';
+      tiles[0][12] = 'pit';
+      tiles[6][0] = 'pit';
+      tiles[6][12] = 'pit';
+      tiles[1][2] = 'lava_vent';
+      tiles[1][10] = 'lava_vent';
+      tiles[5][2] = 'lava_vent';
+      tiles[5][10] = 'lava_vent';
+      tiles[3][2] = 'pillar';
+      tiles[3][10] = 'pillar';
+    } else if (floorLevel === 5) {
+      // Depth V Velora Hoarfrost Arena: 4 Reflective Frost Prism Pillars + 4 Frozen Reliquary blocks!
+      tiles[1][2] = 'prism_pillar';
+      tiles[1][10] = 'prism_pillar';
+      tiles[5][2] = 'prism_pillar';
+      tiles[5][10] = 'prism_pillar';
+      tiles[2][1] = 'urn';
+      tiles[4][1] = 'urn';
+      tiles[2][11] = 'urn';
+      tiles[4][11] = 'urn';
+    } else if (floorLevel === 6) {
+      // Depth VI Xylos Mycelial Overmind Arena: Creeping Mycelium root patches + 4 Volatile Spore Bulbs + Spore Pods!
+      tiles[1][2] = 'spore_bulb';
+      tiles[1][10] = 'spore_bulb';
+      tiles[5][2] = 'spore_bulb';
+      tiles[5][10] = 'spore_bulb';
+      for (const [mr, mc] of [
+        [2, 5], [2, 6], [2, 7],
+        [3, 5], [3, 6], [3, 7],
+        [4, 5], [4, 6], [4, 7],
+        [1, 6], [5, 6],
+      ]) {
+        tiles[mr][mc] = 'mycelium';
+      }
+      tiles[2][1] = 'urn';
+      tiles[4][1] = 'urn';
+      tiles[2][11] = 'urn';
+      tiles[4][11] = 'urn';
+    } else if (floorLevel === 7) {
+      // Depth VII Astraeos Grand Astrolabe Arena: 4 starfield corner chasms, 4 paired Warp Sigils & 4 Star-Glass Orreries!
+      tiles[0][0] = 'pit';
+      tiles[0][12] = 'pit';
+      tiles[6][0] = 'pit';
+      tiles[6][12] = 'pit';
+      tiles[1][2] = 'warp_sigil';
+      tiles[1][10] = 'warp_sigil';
+      tiles[5][2] = 'warp_sigil';
+      tiles[5][10] = 'warp_sigil';
+      tiles[2][1] = 'urn';
+      tiles[4][1] = 'urn';
+      tiles[2][11] = 'urn';
+      tiles[4][11] = 'urn';
+    } else if (floorLevel === 8) {
+      // Depth VIII Xanathos Imperial Throne Arena: 2 flanking Vigilance Obelisks + 2 Imperial Pillars + 4 Obsidian Amphorae!
+      tiles[1][2] = 'vigilance_pillar';
+      tiles[5][10] = 'vigilance_pillar';
+      tiles[5][2] = 'pillar';
+      tiles[1][10] = 'pillar';
+      tiles[2][1] = 'urn';
+      tiles[4][1] = 'urn';
+      tiles[2][11] = 'urn';
+      tiles[4][11] = 'urn';
+    } else {
+      tiles[1][2] = 'pillar';
+      tiles[1][10] = 'pillar';
+      tiles[5][2] = 'pillar';
+      tiles[5][10] = 'pillar';
+    }
+    clearDoorClearances(tiles);
+    room.tiles = tiles;
+
+    const bossInfo = FLOOR_BOSSES[Math.min(MAX_FLOOR_LEVEL, floorLevel)];
+    const boss = spawnEnemy(bossInfo.kind, cx, cy - 12, floorLevel, undefined, rng);
+    room.enemies.push(boss);
+    room.bossName = boss.name;
+    room.bossSubtitle = bossInfo.subtitle;
+    room.bossIntroShown = false;
+    return;
+  }
+
+  if (room.type === 'hero_party') {
+    // 4-HERO ADVENTURING PARTY MINIBOSS CHAMBER (1 Guaranteed per Floor, Lv. 1 -> Lv. 4 Scaling!)
+    const tiles = emptyTiles();
+    tiles[1][3] = 'pillar';
+    tiles[1][9] = 'pillar';
+    tiles[5][3] = 'pillar';
+    tiles[5][9] = 'pillar';
+    tiles[2][1] = 'urn';
+    tiles[4][11] = 'urn';
+    clearDoorClearances(tiles);
+    room.tiles = tiles;
+    room.cleared = false;
+
+    const plan = rollHeroPartyPlan(floorLevel, rng);
+    const formation: [number, number][] = [
+      [cx - 32, cy - 34], // Frontline 1
+      [cx - 32, cy + 34], // Frontline 2
+      [cx + 46, cy - 36], // Backline 1
+      [cx + 46, cy + 36], // Backline 2
+    ];
+    room.heroPartyName = plan.companyName;
+    room.heroPartyLevel = plan.level;
+    room.bossName = `LV.${plan.level} ${plan.companyName}`;
+    room.bossSubtitle = '4-HERO ADVENTURING PARTY';
+    room.bossIntroShown = false;
+    room.heroPartyRoster = [];
+
+    for (let i = 0; i < plan.members.length; i++) {
+      const kind = plan.members[i];
+      const [hx, hy] = formation[i];
+      const hero = spawnEnemy(kind, hx, hy, plan.level, undefined, rng);
+      room.enemies.push(hero);
+      const meta = HERO_CLASS_META[kind];
+      room.heroPartyRoster.push({
+        id: hero.id,
+        kind,
+        shortTag: meta.shortTag,
+        accentColor: meta.accentColor,
+        maxHp: hero.maxHp,
+      });
+    }
+    return;
+  }
+
+  if (room.type === 'pact') {
+    const tiles = emptyTiles();
+    tiles[1][3] = 'pillar';
+    tiles[1][9] = 'pillar';
+    tiles[5][3] = 'pillar';
+    tiles[5][9] = 'pillar';
+    clearDoorClearances(tiles);
+    room.tiles = tiles;
+    room.cleared = true;
+
+    const corruptEye = rng.pick<EyeId>(['void', 'cinder', 'tempest', 'ossuary']);
+    const pactRelic = pickRelicFromPool(rng, lootPool, true);
+    room.pedestals.push(makePedestal(cx - 52, cy, 'eye', corruptEye, undefined, 2, rng));
+    room.pedestals.push(makePedestal(cx + 52, cy, 'relic', pactRelic, undefined, 2, rng));
+  }
+}
+
+export function generateFloor(
+  floorLevel: number,
+  baseRng: SeededRNG,
+  lootPool: LootPoolState,
+): FloorData {
+  const rng = baseRng.fork(floorLevel * 7919);
+
+  // Occasional atmospheric Floor Curse on Floors 2..4!
+  let curse: FloorCurse = 'none';
+  if (floorLevel >= 2 && rng.chance(0.45)) {
+    curse = rng.pick<FloorCurse>(['blindfolded', 'twin_vaults', 'powder_kegs']);
+  }
+
+  const targetRooms = (curse === 'twin_vaults' ? 12 : 11) + floorLevel * 2 + rng.int(0, 1);
+  const startGx = 5;
+  const startGy = 5;
+
+  const occupied = new Map<string, { gx: number; gy: number; dist: number }>();
+  const queue: { gx: number; gy: number; dist: number }[] = [];
+
+  const startCell = { gx: startGx, gy: startGy, dist: 0 };
+  occupied.set(roomKey(startGx, startGy), startCell);
+  queue.push(startCell);
+
+  const countNeighbors = (gx: number, gy: number): number => {
+    let n = 0;
+    for (const d of ALL_DIRS) {
+      const off = DIR_OFFSETS[d];
+      if (occupied.has(roomKey(gx + off.dx, gy + off.dy))) n++;
+    }
+    return n;
+  };
+
+  let attempts = 0;
+  while (occupied.size < targetRooms && attempts < 280) {
+    attempts++;
+    const current = queue.length > 0 ? queue.shift()! : rng.pick(Array.from(occupied.values()));
+    const dirs = rng.shuffle([...ALL_DIRS]);
+    for (const d of dirs) {
+      if (occupied.size >= targetRooms) break;
+      const off = DIR_OFFSETS[d];
+      const nx = current.gx + off.dx;
+      const ny = current.gy + off.dy;
+      if (nx < 1 || nx > 9 || ny < 1 || ny > 9) continue;
+      const k = roomKey(nx, ny);
+      if (occupied.has(k)) continue;
+      if (countNeighbors(nx, ny) >= 2) continue;
+      if (rng.chance(0.58) || occupied.size < 5) {
+        const nextCell = { gx: nx, gy: ny, dist: current.dist + 1 };
+        occupied.set(k, nextCell);
+        queue.push(nextCell);
+      }
+    }
+  }
+
+  const cells = Array.from(occupied.values());
+  const deadEnds = cells
+    .filter((c) => !(c.gx === startGx && c.gy === startGy) && countNeighbors(c.gx, c.gy) === 1)
+    .sort((a, b) => b.dist - a.dist);
+
+  const typeMap = new Map<string, RoomType>();
+  typeMap.set(roomKey(startGx, startGy), 'start');
+
+  const sortedByDist = cells
+    .filter((c) => !(c.gx === startGx && c.gy === startGy))
+    .sort((a, b) => b.dist - a.dist);
+  const bossCell = deadEnds[0] ?? sortedByDist[0];
+  typeMap.set(roomKey(bossCell.gx, bossCell.gy), 'boss');
+
+  const remainingDeadEnds = deadEnds.filter((c) => c !== bossCell);
+  const takeSpecialCell = () =>
+    remainingDeadEnds.shift() ??
+    sortedByDist.find((c) => !typeMap.has(roomKey(c.gx, c.gy)));
+
+  const reliquaryCell = takeSpecialCell();
+  if (reliquaryCell) typeMap.set(roomKey(reliquaryCell.gx, reliquaryCell.gy), 'reliquary');
+
+  const shopCell = takeSpecialCell();
+  if (shopCell) typeMap.set(roomKey(shopCell.gx, shopCell.gy), 'shop');
+
+  // Rotate optional utility & challenge rooms across the 8-floor run (Floor 1 stays clean; max 1 challenge room per floor on Floors 2-8!)
+  if (floorLevel >= 2 && (floorLevel === 3 || floorLevel === 6 || rng.chance(0.25))) {
+    const altarCell = takeSpecialCell();
+    if (altarCell) typeMap.set(roomKey(altarCell.gx, altarCell.gy), 'altar');
+  }
+
+  if (floorLevel === 2 || floorLevel === 5 || floorLevel === 8) {
+    const heroPartyCell = takeSpecialCell();
+    if (heroPartyCell) typeMap.set(roomKey(heroPartyCell.gx, heroPartyCell.gy), 'hero_party');
+  } else if (floorLevel >= 3) {
+    const challengeRoll = rng.next();
+    if (challengeRoll < 0.4) {
+      const arenaCell = takeSpecialCell();
+      if (arenaCell) typeMap.set(roomKey(arenaCell.gx, arenaCell.gy), 'arena');
+    } else if (challengeRoll < 0.65) {
+      const heroPartyCell = takeSpecialCell();
+      if (heroPartyCell) typeMap.set(roomKey(heroPartyCell.gx, heroPartyCell.gy), 'hero_party');
+    }
+  }
+
+  // Curse of Twin Vaults spawns a bonus 2nd Ocular Reliquary!
+  if (curse === 'twin_vaults') {
+    const bonusReliq = takeSpecialCell();
+    if (bonusReliq) typeMap.set(roomKey(bonusReliq.gx, bonusReliq.gy), 'reliquary');
+  }
+
+  // Place Secret Room adjacent to >= 2 rooms (never touching Boss)
+  let secretCell: { gx: number; gy: number } | null = null;
+  let bestSecretScore = -1;
+  for (let gx = 1; gx <= 9; gx++) {
+    for (let gy = 1; gy <= 9; gy++) {
+      const k = roomKey(gx, gy);
+      if (occupied.has(k)) continue;
+      let touchesBoss = false;
+      let adj = 0;
+      for (const d of ALL_DIRS) {
+        const off = DIR_OFFSETS[d];
+        const nk = roomKey(gx + off.dx, gy + off.dy);
+        if (occupied.has(nk)) {
+          adj++;
+          if (typeMap.get(nk) === 'boss') touchesBoss = true;
+        }
+      }
+      if (!touchesBoss && adj >= 2 && adj > bestSecretScore) {
+        bestSecretScore = adj;
+        secretCell = { gx, gy };
+      }
+    }
+  }
+  if (!secretCell) {
+    for (const c of cells) {
+      if (typeMap.get(roomKey(c.gx, c.gy)) === 'boss') continue;
+      for (const d of ALL_DIRS) {
+        const off = DIR_OFFSETS[d];
+        const nx = c.gx + off.dx;
+        const ny = c.gy + off.dy;
+        if (nx >= 1 && nx <= 9 && ny >= 1 && ny <= 9 && !occupied.has(roomKey(nx, ny))) {
+          secretCell = { gx: nx, gy: ny };
+          break;
+        }
+      }
+      if (secretCell) break;
+    }
+  }
+  if (secretCell) {
+    occupied.set(roomKey(secretCell.gx, secretCell.gy), { gx: secretCell.gx, gy: secretCell.gy, dist: 99 });
+    typeMap.set(roomKey(secretCell.gx, secretCell.gy), 'secret');
+  }
+
+  const rooms = new Map<string, RoomData>();
+  for (const [k, cell] of occupied.entries()) {
+    const type: RoomType = typeMap.get(k) ?? 'combat';
+    const room: RoomData = {
+      gx: cell.gx,
+      gy: cell.gy,
+      type,
+      visited: type === 'start',
+      cleared: type !== 'combat' && type !== 'boss' && type !== 'hero_party',
+      tiles: emptyTiles(),
+      doors: {},
+      enemies: [],
+      pickups: [],
+      pedestals: [],
+      machines: [],
+      chests: [],
+      hazardClock: rng.range(0, 2),
+      turretTimer: 1.8,
+      sarcophagusTimer: rng.range(3.6, 5.2),
+      slimeVentTimer: rng.range(2.8, 4.2),
+      lavaVentTimer: rng.range(2.6, 3.6),
+      decals: [],
+      trapdoorOpen: false,
+      pactPortalOpen: false,
+      roomSeed: rng.int(1, 999999),
+    };
+    rooms.set(k, room);
+  }
+
+  const chestBudget = { remaining: floorLevel <= 2 ? 1 : 2 };
+  for (const room of rooms.values()) {
+    for (const dir of ALL_DIRS) {
+      const off = DIR_OFFSETS[dir];
+      const neighbor = rooms.get(roomKey(room.gx + off.dx, room.gy + off.dy));
+      if (!neighbor) continue;
+
+      if ((room.type === 'boss' && neighbor.type === 'secret') || (room.type === 'secret' && neighbor.type === 'boss')) {
+        continue;
+      }
+
+      const isSecretLink = room.type === 'secret' || neighbor.type === 'secret';
+      const needsKey =
+        (neighbor.type === 'shop' && room.type !== 'shop') ||
+        (neighbor.type === 'reliquary' && floorLevel >= 2 && room.type !== 'reliquary');
+
+      room.doors[dir] = {
+        dir,
+        targetGx: neighbor.gx,
+        targetGy: neighbor.gy,
+        targetType: neighbor.type,
+        locked: needsKey,
+        secretHidden: isSecretLink,
+        open: room.cleared && !needsKey && !isSecretLink,
+      };
+    }
+
+    if (room.type === 'combat') {
+      populateCombatRoom(room, rng, floorLevel, curse, chestBudget);
+    } else {
+      populateSpecialRoom(room, rng, floorLevel, lootPool);
+    }
+  }
+
+  return {
+    level: floorLevel,
+    biomeName: getBiome(floorLevel).name,
+    curse,
+    mapRevealed: false,
+    rooms,
+    currentGx: startGx,
+    currentGy: startGy,
+    bossGx: bossCell.gx,
+    bossGy: bossCell.gy,
+  };
+}
+
+export function syncRoomDoorStates(room: RoomData, allRooms: Map<string, RoomData>): void {
+  for (const door of Object.values(room.doors)) {
+    if (!door) continue;
+    door.open = room.cleared && !door.locked && !door.secretHidden;
+    const neighbor = allRooms.get(roomKey(door.targetGx, door.targetGy));
+    if (neighbor) {
+      const opp = DIR_OFFSETS[door.dir].opposite;
+      const nDoor = neighbor.doors[opp];
+      if (nDoor) {
+        if (!door.locked) nDoor.locked = false;
+        if (!door.secretHidden) nDoor.secretHidden = false;
+      }
+    }
+  }
+}
+
+export function createPactRoom(floorLevel: number, rng: SeededRNG, lootPool: LootPoolState): RoomData {
+  const room: RoomData = {
+    gx: 99,
+    gy: 99,
+    type: 'pact',
+    visited: true,
+    cleared: true,
+    tiles: emptyTiles(),
+    doors: {},
+    enemies: [],
+    pickups: [],
+    pedestals: [],
+    machines: [],
+    chests: [],
+    hazardClock: 0,
+    turretTimer: 0,
+    sarcophagusTimer: 0,
+    slimeVentTimer: 0,
+    lavaVentTimer: 0,
+    decals: [],
+    trapdoorOpen: false,
+    pactPortalOpen: false,
+    roomSeed: rng.int(1, 99999),
+  };
+  populateSpecialRoom(room, rng, floorLevel, lootPool);
+  return room;
+}

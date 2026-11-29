@@ -1,0 +1,1589 @@
+import { spawnEnemy } from '../../content/enemies';
+import { ALL_SCROLL_IDS } from '../../content/scrolls';
+import { angleBetween, angleDiff, clamp, dist } from '../../engine/math';
+import {
+  addCentralMotes,
+  damagePlayer,
+  getEffectiveDamageMult,
+  getSynergyPower,
+  hasSynergy,
+} from '../beholder';
+import { makePedestal, makePickup, pickEyeFromPool, pickRelicFromPool } from '../dungeon';
+import {
+  Enemy,
+  EyeId,
+  LiveBomb,
+  MAX_FLOOR_LEVEL,
+  Projectile,
+  ROOM_COLS,
+  ROOM_INNER_H,
+  ROOM_INNER_W,
+  ROOM_OFFSET_X,
+  ROOM_OFFSET_Y,
+  ROOM_ROWS,
+  TILE_SIZE,
+} from '../types';
+import {
+  fireEnemyBolt,
+  getTileAtWorld,
+  revealNearbySecretDoors,
+  spawnPlayerProjectile,
+} from './projectiles';
+import { CombatContext, showBanner } from './types';
+
+export function detonateBarrel(ctx: CombatContext, col: number, row: number): void {
+  if (ctx.room.tiles[row][col] !== 'barrel') return;
+  ctx.room.tiles[row][col] = 'floor';
+  const bx = ROOM_OFFSET_X + col * TILE_SIZE + TILE_SIZE / 2;
+  const by = ROOM_OFFSET_Y + row * TILE_SIZE + TILE_SIZE / 2;
+  const blastR = 56;
+
+  ctx.sound.playBombExplode();
+  ctx.shake = Math.max(ctx.shake, 7.5);
+  ctx.hitStop = Math.max(ctx.hitStop, 0.032);
+  ctx.particles.spawnShockwave(bx, by, blastR, '#ff7733', 0.3);
+  ctx.particles.spawnBurst(bx, by, 26, '#ff6a2b', 45, 165, 0.25, 0.58, 3);
+  ctx.particles.spawnBurst(bx, by, 14, '#ffe678', 25, 95, 0.2, 0.45, 2);
+  ctx.particles.addDecal(ctx.room.decals, bx, by, 'crater', '#1a1118', 16);
+
+  // Chain reaction with adjacent barrels, urns & cracked rocks!
+  for (let r = 0; r < ROOM_ROWS; r++) {
+    for (let c = 0; c < ROOM_COLS; c++) {
+      const tx = ROOM_OFFSET_X + c * TILE_SIZE + TILE_SIZE / 2;
+      const ty = ROOM_OFFSET_Y + r * TILE_SIZE + TILE_SIZE / 2;
+      if (dist(bx, by, tx, ty) <= blastR) {
+        if (ctx.room.tiles[r][c] === 'barrel') {
+          detonateBarrel(ctx, c, r);
+        } else {
+          breakTile(ctx, c, r, true);
+        }
+      }
+    }
+  }
+
+  revealNearbySecretDoors(ctx, bx, by, blastR);
+
+  for (const e of ctx.room.enemies) {
+    if (e.hp <= 0) continue;
+    if (dist(bx, by, e.x, e.y) <= blastR + e.radius) {
+      damageEnemy(ctx, e, 54, '#ff8c38', angleBetween(bx, by, e.x, e.y), 165);
+    }
+  }
+
+  if (!ctx.player.explosionImmune && dist(bx, by, ctx.player.x, ctx.player.y) <= blastR * 0.68) {
+    hitPlayer(ctx, 2);
+  }
+}
+
+/** Depth I Tallow Fire-Brazier: erupts in scorching amber embers that Ignite nearby enemies (safe for Beholder)! */
+export function detonateBrazier(ctx: CombatContext, col: number, row: number): void {
+  if (ctx.room.tiles[row][col] !== 'brazier') return;
+  ctx.room.tiles[row][col] = 'floor';
+  const bx = ROOM_OFFSET_X + col * TILE_SIZE + TILE_SIZE / 2;
+  const by = ROOM_OFFSET_Y + row * TILE_SIZE + TILE_SIZE / 2;
+  const blastR = 60;
+
+  ctx.sound.playHit(true);
+  ctx.shake = Math.max(ctx.shake, 4.0);
+  ctx.particles.spawnShockwave(bx, by, blastR, '#ff9c38', 0.28);
+  ctx.particles.spawnBurst(bx, by, 20, '#ff7726', 35, 135, 0.2, 0.48, 3);
+  ctx.particles.spawnBurst(bx, by, 10, '#fff29e', 20, 85, 0.16, 0.38, 2);
+  ctx.particles.addDecal(ctx.room.decals, bx, by, 'scorch', '#261414', 14);
+  ctx.particles.spawnText(bx, by - 14, 'BLAZING COALS!', '#ffba52', 0.75);
+  scorchMyceliumInRadius(ctx, bx, by, blastR);
+
+  const dmgMult = getEffectiveDamageMult(ctx.player);
+  for (const e of ctx.room.enemies) {
+    if (e.hp <= 0) continue;
+    if (dist(bx, by, e.x, e.y) <= blastR + e.radius) {
+      damageEnemy(ctx, e, 26 * dmgMult, '#ff8833', angleBetween(bx, by, e.x, e.y), 95, 'cinder');
+      e.igniteTimer = Math.max(e.igniteTimer, 3.6);
+      e.igniteDps = Math.max(e.igniteDps, 8 * dmgMult);
+    }
+  }
+}
+
+/** Depth I Crypt Sarcophagus: shatters lid — awakens a fragile Skeleton Crawler during combat OR spills buried loot! */
+export function openSarcophagus(
+  ctx: CombatContext,
+  col: number,
+  row: number,
+  allowSkeletonSpawn: boolean,
+): void {
+  if (ctx.room.tiles[row][col] !== 'sarcophagus') return;
+  ctx.room.tiles[row][col] = 'floor';
+  const cx = ROOM_OFFSET_X + col * TILE_SIZE + TILE_SIZE / 2;
+  const cy = ROOM_OFFSET_Y + row * TILE_SIZE + TILE_SIZE / 2;
+
+  ctx.sound.playUrnBreak();
+  ctx.particles.spawnBurst(cx, cy, 14, '#a6998a', 25, 95, 0.2, 0.48, 3, 110);
+  ctx.particles.spawnBurst(cx, cy, 8, '#ebe1cc', 20, 75, 0.16, 0.36, 2);
+  ctx.particles.addDecal(ctx.room.decals, cx, cy, 'bone', '#574e45', 12);
+
+  if (allowSkeletonSpawn && !ctx.room.cleared && ctx.room.enemies.length < 7 && ctx.rng.chance(0.55)) {
+    const skel = spawnEnemy('crawler', cx, cy, ctx.floor.level, 'none', ctx.rng);
+    skel.hp = Math.max(12, Math.round(skel.hp * 0.65));
+    skel.maxHp = skel.hp;
+    skel.spawnTimer = 0.45;
+    ctx.room.enemies.push(skel);
+    ctx.particles.spawnShockwave(cx, cy, 26, '#e8dcc4', 0.24);
+    ctx.particles.spawnText(cx, cy - 14, 'AWAKENED!', '#f5e8cc', 0.75);
+  } else if (ctx.rng.chance(0.28)) {
+    const roll = ctx.rng.next();
+    const drop = roll < 0.6 ? 'tooth' : roll < 0.85 ? 'half_heart' : 'charge_mote';
+    ctx.room.pickups.push(
+      makePickup(drop, cx, cy, ctx.rng.range(-24, 24), ctx.rng.range(-24, 24), undefined, undefined, ctx.rng),
+    );
+    ctx.particles.spawnText(cx, cy - 14, 'CRYPT SPOILS!', '#ffe580', 0.75);
+  }
+}
+
+/** Depth VI Volatile Spore Bulb: pops into a blinding toxic spore cloud harming & blinding BOTH foes and player! */
+export function popSporeBulb(ctx: CombatContext, col: number, row: number): void {
+  if (ctx.room.tiles[row][col] !== 'spore_bulb') return;
+  ctx.room.tiles[row][col] = 'floor';
+  const cx = ROOM_OFFSET_X + col * TILE_SIZE + TILE_SIZE / 2;
+  const cy = ROOM_OFFSET_Y + row * TILE_SIZE + TILE_SIZE / 2;
+  const cloudR = 44;
+
+  ctx.sound.playHit(true);
+  ctx.shake = Math.max(ctx.shake, 3.2);
+  ctx.particles.spawnShockwave(cx, cy, cloudR, '#e65cb8', 0.28);
+  ctx.particles.spawnBurst(cx, cy, 18, '#a3ff57', 26, 105, 0.2, 0.5, 3);
+  ctx.particles.spawnBurst(cx, cy, 14, '#f576d1', 20, 90, 0.18, 0.45, 2);
+  ctx.particles.addDecal(ctx.room.decals, cx, cy, 'acid_stain', '#3b1540', 14);
+  ctx.particles.spawnText(cx, cy - 14, 'SPORE CLOUD!', '#c9ff73', 0.78);
+
+  ctx.pools.push({
+    x: cx,
+    y: cy,
+    radius: cloudR,
+    kind: 'spore',
+    life: 5.5,
+    maxLife: 5.5,
+    damagePerSec: 18 * getEffectiveDamageMult(ctx.player),
+    fromPlayer: false,
+    tickTimer: 0.1,
+  });
+
+  // Immediate blinding spore burst on nearby enemies!
+  for (const e of ctx.room.enemies) {
+    if (e.hp <= 0 || e.submergeTimer > 0) continue;
+    if (dist(cx, cy, e.x, e.y) <= cloudR + e.radius) {
+      e.blindTimer = Math.max(e.blindTimer, 3.2);
+      damageEnemy(ctx, e, 16 * getEffectiveDamageMult(ctx.player), '#a3ff57', angleBetween(cx, cy, e.x, e.y), 40, 'bile');
+    }
+  }
+}
+
+/** Depth VI Creeping Mycelium Scorch: fire/explosive/acid attacks burn away healing fungal floor mats! */
+export function scorchMyceliumInRadius(
+  ctx: CombatContext,
+  wx: number,
+  wy: number,
+  radius: number,
+): boolean {
+  let scorched = false;
+  for (let r = 0; r < ROOM_ROWS; r++) {
+    for (let c = 0; c < ROOM_COLS; c++) {
+      if (ctx.room.tiles[r][c] !== 'mycelium') continue;
+      const tx = ROOM_OFFSET_X + c * TILE_SIZE + TILE_SIZE / 2;
+      const ty = ROOM_OFFSET_Y + r * TILE_SIZE + TILE_SIZE / 2;
+      if (dist(wx, wy, tx, ty) <= radius + 12) {
+        ctx.room.tiles[r][c] = 'floor';
+        ctx.particles.spawnBurst(tx, ty, 6, '#ff8533', 18, 65, 0.14, 0.34, 2);
+        ctx.particles.spawnBurst(tx, ty, 5, '#c4459b', 15, 55, 0.14, 0.3, 2);
+        ctx.particles.addDecal(ctx.room.decals, tx, ty, 'scorch', '#21111a', 12);
+        scorched = true;
+      }
+    }
+  }
+  if (scorched) {
+    ctx.particles.spawnText(wx, wy - 16, 'MYCELIUM SCORCHED!', '#ffba52', 0.75);
+  }
+  return scorched;
+}
+
+export function breakTile(
+  ctx: CombatContext,
+  col: number,
+  row: number,
+  canBreakSolidRock = false,
+): boolean {
+  const kind = ctx.room.tiles[row][col];
+  if (kind === 'barrel') {
+    detonateBarrel(ctx, col, row);
+    return true;
+  }
+  if (kind === 'brazier') {
+    detonateBrazier(ctx, col, row);
+    return true;
+  }
+  if (kind === 'sarcophagus') {
+    openSarcophagus(ctx, col, row, !ctx.room.cleared);
+    return true;
+  }
+  if (kind === 'spore_bulb') {
+    popSporeBulb(ctx, col, row);
+    return true;
+  }
+  if (kind === 'mycelium' && canBreakSolidRock) {
+    ctx.room.tiles[row][col] = 'floor';
+    const mx = ROOM_OFFSET_X + col * TILE_SIZE + TILE_SIZE / 2;
+    const my = ROOM_OFFSET_Y + row * TILE_SIZE + TILE_SIZE / 2;
+    ctx.particles.addDecal(ctx.room.decals, mx, my, 'scorch', '#21111a', 12);
+    return true;
+  }
+  if (kind !== 'urn' && kind !== 'cracked_rock' && !(canBreakSolidRock && kind === 'rock')) {
+    return false;
+  }
+  const cx = ROOM_OFFSET_X + col * TILE_SIZE + TILE_SIZE / 2;
+  const cy = ROOM_OFFSET_Y + row * TILE_SIZE + TILE_SIZE / 2;
+  ctx.room.tiles[row][col] = 'floor';
+
+  if (kind === 'urn') {
+    ctx.sound.playUrnBreak();
+    if (ctx.floor.level === 3) {
+      // Depth III Volatile Alchemy Flask: shatters with a cyan-emerald chemical splash melting nearby enemies!
+      const splashR = 46;
+      const dmgMult = getEffectiveDamageMult(ctx.player);
+      ctx.particles.spawnShockwave(cx, cy, splashR, '#5ce1ff', 0.26);
+      ctx.particles.spawnBurst(cx, cy, 14, '#5ce1ff', 30, 105, 0.18, 0.42, 2);
+      ctx.particles.spawnBurst(cx, cy, 8, '#7dff85', 22, 85, 0.16, 0.36, 2);
+      ctx.particles.addDecal(ctx.room.decals, cx, cy, 'acid_stain', '#1b594b', 11);
+      ctx.particles.spawnText(cx, cy - 12, 'FLASK BURST!', '#8cf2ff', 0.7);
+      ctx.pools.push({
+        x: cx,
+        y: cy,
+        radius: 19,
+        kind: 'acid',
+        life: 2.8,
+        maxLife: 2.8,
+        damagePerSec: 11 * dmgMult,
+        fromPlayer: true,
+        tickTimer: 0,
+      });
+      for (const e of ctx.room.enemies) {
+        if (e.hp <= 0 || e.submergeTimer > 0) continue;
+        if (dist(cx, cy, e.x, e.y) <= splashR + e.radius) {
+          damageEnemy(ctx, e, 18 * dmgMult, '#5ce1ff', angleBetween(cx, cy, e.x, e.y), 75, 'bile');
+          e.armorMeltTimer = Math.max(e.armorMeltTimer, 2.5);
+          e.shieldActive = false;
+        }
+      }
+    } else if (ctx.floor.level === 5) {
+      // Depth V Frozen Reliquary Ice-Block: shatters in crystal shards with boosted chance to thaw frozen treasure!
+      ctx.particles.spawnBurst(cx, cy, 14, '#99f2ff', 28, 95, 0.18, 0.45, 2, 110);
+      ctx.particles.spawnBurst(cx, cy, 6, '#ffffff', 18, 65, 0.14, 0.34, 2);
+      ctx.particles.addDecal(ctx.room.decals, cx, cy, 'ink', '#2d6285', 8);
+      if (ctx.rng.chance(0.12 + ctx.player.stats.luck * 0.015)) {
+        const roll = ctx.rng.next();
+        const drop = roll < 0.5 ? 'tooth' : roll < 0.75 ? 'half_heart' : roll < 0.88 ? 'key' : 'astral_heart';
+        ctx.room.pickups.push(
+          makePickup(drop, cx, cy, ctx.rng.range(-25, 25), ctx.rng.range(-25, 25), undefined, undefined, ctx.rng),
+        );
+        ctx.particles.spawnText(cx, cy - 12, 'THAWED!', '#a8f2ff', 0.72);
+      }
+      return true;
+    } else if (ctx.floor.level === 6) {
+      // Depth VI Glowing Spore Pod: bursts in bioluminescent magenta & chartreuse fungal spores!
+      ctx.particles.spawnBurst(cx, cy, 12, '#f576d1', 25, 88, 0.16, 0.42, 2);
+      ctx.particles.spawnBurst(cx, cy, 8, '#a3ff57', 20, 72, 0.14, 0.36, 2);
+      ctx.particles.addDecal(ctx.room.decals, cx, cy, 'acid_stain', '#3b1540', 9);
+    } else if (ctx.floor.level === 7) {
+      // Depth VII Star-Glass Orrery: shatters into shimmering golden & starlight cyan cosmic shards!
+      ctx.particles.spawnBurst(cx, cy, 14, '#ffe382', 28, 100, 0.18, 0.46, 2);
+      ctx.particles.spawnBurst(cx, cy, 8, '#9ce8ff', 22, 82, 0.16, 0.38, 2);
+      ctx.particles.addDecal(ctx.room.decals, cx, cy, 'ink', '#242e61', 9);
+    } else {
+      ctx.particles.spawnBurst(cx, cy, 10, '#a66d46', 25, 80, 0.2, 0.45, 2, 120);
+      ctx.particles.addDecal(ctx.room.decals, cx, cy, 'bone', '#543524', 7);
+    }
+    const luckBoost = ctx.player.stats.luck * 0.01;
+    if (ctx.rng.chance(0.06 + luckBoost)) {
+      const roll = ctx.rng.next();
+      const drop = roll < 0.65 ? 'tooth' : roll < 0.9 ? 'half_heart' : 'key';
+      ctx.room.pickups.push(
+        makePickup(drop, cx, cy, ctx.rng.range(-25, 25), ctx.rng.range(-25, 25), undefined, undefined, ctx.rng),
+      );
+    }
+  } else {
+    ctx.particles.spawnBurst(cx, cy, 14, '#7c758a', 35, 110, 0.25, 0.55, 3, 140);
+    ctx.particles.addDecal(ctx.room.decals, cx, cy, 'crater', '#1d1926', 11);
+    if (kind === 'cracked_rock') {
+      // Cracked rocks reward players like Isaac's Tinted Rocks (scarce & valuable)!
+      const roll = ctx.rng.next();
+      if (roll < 0.32) {
+        ctx.room.pickups.push(makePickup('astral_heart', cx, cy, ctx.rng.range(-20, 20), ctx.rng.range(-20, 20), undefined, undefined, ctx.rng));
+      } else if (roll < 0.6) {
+        ctx.room.pickups.push(makePickup('key', cx, cy, ctx.rng.range(-20, 20), ctx.rng.range(-20, 20), undefined, undefined, ctx.rng));
+      } else if (roll < 0.82) {
+        ctx.room.pickups.push(makePickup('bomb', cx, cy, ctx.rng.range(-20, 20), ctx.rng.range(-20, 20), undefined, undefined, ctx.rng));
+      } else {
+        for (let t = 0; t < 3; t++) {
+          ctx.room.pickups.push(makePickup('tooth', cx, cy, ctx.rng.range(-30, 30), ctx.rng.range(-30, 30), undefined, undefined, ctx.rng));
+        }
+      }
+      ctx.particles.spawnText(cx, cy - 8, 'STASH!', '#7cf0ff', 0.8);
+    }
+  }
+  return true;
+}
+
+export function explodeBomb(ctx: CombatContext, bomb: LiveBomb): void {
+  const blastR = 54;
+  ctx.sound.playBombExplode();
+  ctx.shake = Math.max(ctx.shake, 7);
+  ctx.hitStop = Math.max(ctx.hitStop, 0.035);
+  ctx.particles.spawnShockwave(bomb.x, bomb.y, blastR, '#ffaa44', 0.3);
+  ctx.particles.spawnBurst(bomb.x, bomb.y, 26, '#ff7733', 45, 165, 0.25, 0.6, 3);
+  ctx.particles.spawnBurst(bomb.x, bomb.y, 14, '#ffe98a', 20, 95, 0.2, 0.45, 2);
+  ctx.particles.addDecal(ctx.room.decals, bomb.x, bomb.y, 'crater', '#16121c', 16);
+
+  // Break tiles in radius
+  for (let r = 0; r < ROOM_ROWS; r++) {
+    for (let c = 0; c < ROOM_COLS; c++) {
+      const tx = ROOM_OFFSET_X + c * TILE_SIZE + TILE_SIZE / 2;
+      const ty = ROOM_OFFSET_Y + r * TILE_SIZE + TILE_SIZE / 2;
+      if (dist(bomb.x, bomb.y, tx, ty) <= blastR) {
+        breakTile(ctx, c, r, true);
+      }
+    }
+  }
+
+  // Reveal Secret Walls!
+  revealNearbySecretDoors(ctx, bomb.x, bomb.y, blastR);
+
+  // Damage enemies
+  for (const e of ctx.room.enemies) {
+    if (e.hp <= 0) continue;
+    const d = dist(bomb.x, bomb.y, e.x, e.y);
+    if (d <= blastR + e.radius) {
+      const ang = angleBetween(bomb.x, bomb.y, e.x, e.y);
+      if (ctx.player.blastSiphon) {
+        e.igniteTimer = Math.max(e.igniteTimer, 3.0);
+        e.igniteDps = Math.max(e.igniteDps, 8 * getEffectiveDamageMult(ctx.player));
+      }
+      damageEnemy(ctx, e, 58, '#ff9c3b', ang, 160);
+    }
+  }
+
+  // Damage player if too close (Cindermaw is immune to own explosions!)
+  if (!ctx.player.explosionImmune && dist(bomb.x, bomb.y, ctx.player.x, ctx.player.y) <= blastR * 0.72) {
+    hitPlayer(ctx, 2);
+  }
+}
+
+export function raycastBeam(
+  ctx: CombatContext,
+  x: number,
+  y: number,
+  angle: number,
+  maxDist: number,
+  disintegratesProps: boolean,
+  breaksSolidRocks = false,
+): { x: number; y: number } {
+  const step = 6;
+  const dx = Math.cos(angle) * step;
+  const dy = Math.sin(angle) * step;
+  let cx = x;
+  let cy = y;
+  let traveled = 0;
+
+  while (traveled < maxDist) {
+    cx += dx;
+    cy += dy;
+    traveled += step;
+    if (
+      cx < ROOM_OFFSET_X + 2 ||
+      cx > ROOM_OFFSET_X + ROOM_INNER_W - 2 ||
+      cy < ROOM_OFFSET_Y + 2 ||
+      cy > ROOM_OFFSET_Y + ROOM_INNER_H - 2
+    ) {
+      break;
+    }
+    const tile = getTileAtWorld(ctx.room, cx, cy);
+    if (
+      tile &&
+      (tile.kind === 'rock' ||
+        tile.kind === 'cracked_rock' ||
+        tile.kind === 'pillar' ||
+        tile.kind === 'urn' ||
+        tile.kind === 'barrel' ||
+        tile.kind === 'turret' ||
+        tile.kind === 'sarcophagus' ||
+        tile.kind === 'brazier' ||
+        tile.kind === 'prism_pillar' ||
+        tile.kind === 'spore_bulb' ||
+        tile.kind === 'astral_beacon' ||
+        tile.kind === 'vigilance_pillar')
+    ) {
+      if (tile.kind === 'barrel') {
+        detonateBarrel(ctx, tile.col, tile.row);
+        continue;
+      }
+      if (tile.kind === 'brazier') {
+        detonateBrazier(ctx, tile.col, tile.row);
+        continue;
+      }
+      if (tile.kind === 'sarcophagus') {
+        openSarcophagus(ctx, tile.col, tile.row, !ctx.room.cleared);
+        continue;
+      }
+      if (tile.kind === 'spore_bulb') {
+        popSporeBulb(ctx, tile.col, tile.row);
+        continue;
+      }
+      if (disintegratesProps) {
+        const broke = breakTile(ctx, tile.col, tile.row, breaksSolidRocks);
+        if (broke) continue;
+      }
+      if (tile.kind === 'urn') {
+        breakTile(ctx, tile.col, tile.row, false);
+        continue;
+      }
+      break;
+    }
+  }
+  return { x: cx, y: cy };
+}
+
+export function hitPlayer(ctx: CombatContext, halfHearts = 1): void {
+  const res = damagePlayer(ctx.player, halfHearts);
+  if (!res.tookDamage) return;
+
+  ctx.sound.playPlayerHurt(res.brokeBone);
+  ctx.shake = Math.max(ctx.shake, 6);
+  ctx.hitStop = Math.max(ctx.hitStop, 0.045);
+
+  if (res.brokeBone) {
+    ctx.particles.spawnShockwave(ctx.player.x, ctx.player.y, 44, '#f0e6d2', 0.25);
+    ctx.particles.spawnBurst(ctx.player.x, ctx.player.y, 16, '#ebe2cf', 60, 140, 0.25, 0.5, 3);
+    ctx.particles.spawnText(ctx.player.x, ctx.player.y - 16, 'ARMOR SHATTER!', '#f5ebd6', 0.8);
+    // Bone shards radiate outward from player perimeter so melee foes aren't shotgunned by all 8 shards at once!
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2;
+      const sx = ctx.player.x + Math.cos(a) * 11;
+      const sy = ctx.player.y + Math.sin(a) * 11;
+      spawnPlayerProjectile(ctx, sx, sy, a, 240, 8, '#f0e6d2', '#ffffff', 0.55, undefined, 1, 0, false, 95);
+    }
+  } else {
+    ctx.particles.spawnBurst(ctx.player.x, ctx.player.y, 14, '#e03c3c', 45, 130, 0.25, 0.5, 2);
+  }
+
+  // Paranoid Reflex Relic -> 360 degree panic burst!
+  if (ctx.player.stats.paranoidReflex) {
+    ctx.particles.spawnShockwave(ctx.player.x, ctx.player.y, 60, '#ff857a', 0.25);
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * Math.PI * 2;
+      const sx = ctx.player.x + Math.cos(a) * 11;
+      const sy = ctx.player.y + Math.sin(a) * 11;
+      spawnPlayerProjectile(
+        ctx,
+        sx,
+        sy,
+        a,
+        230,
+        9 * getEffectiveDamageMult(ctx.player),
+        '#ff9d5c',
+        '#fff3cc',
+        0.75,
+        'amber',
+        1,
+        1,
+        false,
+        75,
+      );
+    }
+  }
+
+  if (res.died) {
+    ctx.onPlayerDied();
+  }
+}
+
+export function triggerPetrifyShatter(ctx: CombatContext, enemy: Enemy): void {
+  const power = getSynergyPower(ctx.player);
+  const shardCount = 6;
+  ctx.sound.playSynergyProc();
+  ctx.particles.spawnShockwave(enemy.x, enemy.y, 38, '#f5ebd6', 0.25);
+  ctx.particles.spawnText(enemy.x, enemy.y - 16, 'SHATTER!', '#fff2cc', 0.85);
+  for (let i = 0; i < shardCount; i++) {
+    const a = (i / shardCount) * Math.PI * 2 + 0.2;
+    spawnPlayerProjectile(
+      ctx,
+      enemy.x,
+      enemy.y,
+      a,
+      250,
+      14 * power * getEffectiveDamageMult(ctx.player),
+      '#e8e0cf',
+      '#ffffff',
+      0.7,
+      'ossuary',
+      2,
+      0,
+      true,
+      60,
+    );
+  }
+}
+
+export function damageEnemy(
+  ctx: CombatContext,
+  enemy: Enemy,
+  rawDamage: number,
+  color: string,
+  knockAngle: number,
+  knockForce: number,
+  sourceEye?: EyeId,
+  sourceTier = 1,
+): void {
+  if (enemy.hp <= 0 || enemy.spawnTimer > 0) return;
+  if (enemy.submergeTimer > 0) return;
+  if (enemy.bossState && (enemy.bossState.jumpHeight > 14 || enemy.bossState.action === 'phase_transform')) {
+    return;
+  }
+  if (enemy.heroState && enemy.heroState.vanishTimer > 0) {
+    return;
+  }
+
+  // Depth II Barnacle Shellback counterplay: Bile/Void/Wraith/Tempest or melted armor cracks its spiked shell open!
+  if (enemy.kind === 'shellback') {
+    if (
+      enemy.shellTimer > 0 &&
+      (sourceEye === 'bile' ||
+        sourceEye === 'void' ||
+        sourceEye === 'wraith' ||
+        sourceEye === 'tempest' ||
+        enemy.armorMeltTimer > 0)
+    ) {
+      enemy.shellTimer = 0;
+      enemy.shieldActive = false;
+      enemy.shellHits = 0;
+      enemy.vx *= 0.25;
+      enemy.vy *= 0.25;
+      ctx.sound.playShieldBlock(true);
+      ctx.particles.spawnShockwave(enemy.x, enemy.y, 28, '#a8ffd4', 0.24);
+      ctx.particles.spawnBurst(enemy.x, enemy.y, 10, '#e6dcc5', 35, 95, 0.16, 0.36, 2);
+      ctx.particles.spawnText(enemy.x, enemy.y - 18, 'SHELL CRACKED!', '#a8ffd4', 0.8);
+    } else if (enemy.shellTimer <= 0 && enemy.armorMeltTimer <= 0) {
+      enemy.shellHits += 1;
+    }
+  }
+
+  // Depth V Glacier Sentinel crystal ice-shield counterplay: Cinder fire, Mortar, Void, Bile or Wraith shatters it!
+  if (
+    enemy.kind === 'glacier_sentinel' &&
+    enemy.shieldActive &&
+    (sourceEye === 'cinder' ||
+      sourceEye === 'mortar' ||
+      sourceEye === 'void' ||
+      sourceEye === 'bile' ||
+      sourceEye === 'wraith' ||
+      enemy.igniteTimer > 0 ||
+      enemy.armorMeltTimer > 0)
+  ) {
+    enemy.shieldActive = false;
+    ctx.sound.playShieldBlock(true);
+    ctx.particles.spawnShockwave(enemy.x, enemy.y, 28, '#99f2ff', 0.24);
+    ctx.particles.spawnBurst(enemy.x, enemy.y, 12, '#c4fbff', 35, 100, 0.16, 0.36, 2);
+    ctx.particles.spawnText(enemy.x, enemy.y - 18, 'ICE SHATTERED!', '#99f7ff', 0.8);
+  }
+
+  let dmg = rawDamage;
+  if (enemy.nullifiedTimer > 0) dmg *= 1.3;
+  if (enemy.petrifiedTimer > 0) dmg *= 1.5;
+  if (enemy.armorMeltTimer > 0) dmg *= 1.25;
+  if (enemy.hexTimer > 0) dmg *= enemy.hexTier >= 2 ? 1.4 : 1.3;
+  if (enemy.stasisTimer > 0 && enemy.stasisAmp) dmg *= 1.25;
+  if (enemy.heroState && enemy.heroState.radiantShieldTimer > 0) {
+    dmg *= 0.55;
+    ctx.particles.spawnBurst(enemy.x, enemy.y, 2, '#ffe880', 18, 45, 0.1, 0.22, 1);
+  }
+  if (
+    enemy.shieldActive &&
+    sourceEye !== 'void' &&
+    sourceEye !== 'bile' &&
+    sourceEye !== 'tempest' &&
+    sourceEye !== 'leech' &&
+    sourceEye !== 'wraith'
+  ) {
+    if (enemy.kind === 'hero_fighter') {
+      // Fighter's Kite Shield blocks frontal attacks (flanking/ricochet/acid/void/cone bypasses!)
+      const toPlayer = angleBetween(enemy.x, enemy.y, ctx.player.x, ctx.player.y);
+      const hitFromDir = knockAngle + Math.PI;
+      if (angleDiff(toPlayer, hitFromDir) < 1.25) {
+        dmg *= 0.35;
+        if (enemy.hitFlash <= 0) {
+          ctx.particles.spawnText(enemy.x, enemy.y - 16, 'BLOCKED!', '#9cd0ff', 0.45);
+          // Lv. 3-4 Paladin Fighter reflects a radiant bolt back on shield block!
+          const reflected = enemy.floorLevel >= 3 && ctx.rng.chance(0.42);
+          ctx.sound.playShieldBlock(reflected);
+          if (reflected) {
+            fireEnemyBolt(ctx, enemy.x, enemy.y, toPlayer, 155, '#ffe880', '#ffffff', 3.5);
+          }
+        }
+      }
+    } else if (enemy.kind === 'shellback') {
+      dmg *= 0.3;
+      if (enemy.hitFlash <= 0) {
+        ctx.particles.spawnText(enemy.x, enemy.y - 16, 'SHELL!', '#a6e8dc', 0.45);
+        ctx.sound.playShieldBlock(false);
+      }
+    } else {
+      dmg *= 0.3;
+      // Mirror Zealot & Glacier Sentinel shields reflect a bolt back at player if struck while intact!
+      if ((enemy.kind === 'knight' || enemy.kind === 'glacier_sentinel') && enemy.hitFlash <= 0 && ctx.rng.chance(0.45)) {
+        const refAng = angleBetween(enemy.x, enemy.y, ctx.player.x, ctx.player.y);
+        const isIce = enemy.kind === 'glacier_sentinel';
+        fireEnemyBolt(ctx, enemy.x, enemy.y, refAng, isIce ? 156 : 148, isIce ? '#99f2ff' : '#5ce1ff', '#ffffff', 3.5);
+        ctx.particles.spawnText(enemy.x, enemy.y - 16, isIce ? 'ICE DEFLECT!' : 'DEFLECT!', '#a8f2ff', 0.55);
+        ctx.sound.playShieldBlock(true);
+      }
+    }
+  }
+
+  // Gentle Boss Armor smoothing (Isaac: Repentance style) so 6-8 eye builds still shred fast
+  // without deleting multi-phase bosses in under 2 seconds!
+  if (enemy.isBoss) {
+    const softCap = 95 + enemy.floorLevel * 38;
+    if (enemy.recentDamageTaken > softCap) {
+      const excess = enemy.recentDamageTaken - softCap;
+      dmg *= 1 / (1 + excess / 150);
+    }
+    enemy.recentDamageTaken += dmg;
+  }
+
+  // Critical Death Glare scaled by Paranoia (Luck)
+  const critChance = 0.05 + ctx.player.stats.luck * 0.05;
+  const isCrit = ctx.rng.chance(critChance);
+  if (isCrit) dmg *= 1.65;
+
+  const finalDmg = Math.max(1, Math.round(dmg));
+  enemy.hp -= finalDmg;
+  enemy.hitFlash = 0.12;
+  ctx.sound.playHit(finalDmg >= 20 || isCrit, isCrit);
+
+  // Chronarch Chrono Singularity: record all damage dealt during Time-Stop for +30% Time-Echo Burst!
+  if (ctx.player.centralLens === 'chronostasis' && ctx.player.centralActiveTimer > 0 && enemy.hp > 0) {
+    ctx.player.chronoEchoDamage.set(enemy.id, (ctx.player.chronoEchoDamage.get(enemy.id) ?? 0) + finalDmg);
+  }
+
+  // Knockback (bosses & heavy heroes resist excessive knockback)
+  const kbResist = enemy.isBoss ? 0.16 : enemy.isHero ? 0.55 : enemy.petrifiedTimer > 0 ? 0.85 : 1.0;
+  enemy.vx += Math.cos(knockAngle) * knockForce * kbResist;
+  enemy.vy += Math.sin(knockAngle) * knockForce * kbResist;
+
+  // Arm Telekinetic Wall-Slam ONLY when shoved by Sovereign Gilt!
+  if (sourceEye === 'sovereign' && knockForce >= 120) {
+    enemy.wallSlamTimer = 0.65;
+    enemy.wallSlamTier = Math.max(enemy.wallSlamTier, sourceTier);
+  }
+
+  // Boss & Hero Party damage charges Central Eye Motes so active stays lively!
+  if (enemy.isBoss || enemy.isHero) {
+    if (addCentralMotes(ctx.player, finalDmg * (enemy.isBoss ? 0.65 : 0.48))) {
+      ctx.particles.spawnText(ctx.player.x, ctx.player.y - 18, 'EYE CHARGED!', '#ffe580', 0.9);
+      ctx.sound.playPickup(false);
+    }
+  }
+
+  ctx.particles.spawnText(
+    enemy.x + ctx.rng.range(-5, 5),
+    enemy.y - enemy.radius - 4,
+    isCrit ? `${finalDmg}!` : `${finalDmg}`,
+    isCrit ? '#fff078' : color,
+    0.55,
+  );
+  ctx.particles.spawnDirected(enemy.x, enemy.y, knockAngle, 0.9, 4, color, 35, 90, 0.12, 0.28, 2, true);
+
+  // Check for enemy kill
+  if (enemy.hp <= 0) {
+    onEnemyKilled(ctx, enemy, sourceEye);
+  } else if (enemy.kind === 'prismatic_phantom' && enemy.petrifiedTimer <= 0) {
+    // Depth VII Prismatic Phantom: blinks across the room after absorbing burst damage!
+    enemy.blinkDamageAccum = (enemy.blinkDamageAccum ?? 0) + finalDmg;
+    if (enemy.blinkDamageAccum >= Math.max(24, enemy.maxHp * 0.24)) {
+      enemy.blinkDamageAccum = 0;
+      const oldX = enemy.x;
+      const oldY = enemy.y;
+      const spots: [number, number][] = [
+        [ROOM_OFFSET_X + 76, ROOM_OFFSET_Y + 54],
+        [ROOM_OFFSET_X + ROOM_INNER_W - 76, ROOM_OFFSET_Y + 54],
+        [ROOM_OFFSET_X + 76, ROOM_OFFSET_Y + ROOM_INNER_H - 54],
+        [ROOM_OFFSET_X + ROOM_INNER_W - 76, ROOM_OFFSET_Y + ROOM_INNER_H - 54],
+      ];
+      const far = spots.filter(([sx, sy]) => dist(sx, sy, oldX, oldY) > 95 && dist(sx, sy, ctx.player.x, ctx.player.y) > 75);
+      const [nx, ny] = ctx.rng.pick(far.length > 0 ? far : spots);
+      ctx.particles.spawnShockwave(oldX, oldY, 24, '#d996ff', 0.22);
+      ctx.particles.spawnBurst(oldX, oldY, 10, '#9ce8ff', 25, 85, 0.14, 0.34, 2);
+      enemy.x = nx;
+      enemy.y = ny;
+      ctx.particles.spawnShockwave(nx, ny, 24, '#9ce8ff', 0.22);
+      ctx.particles.spawnText(nx, ny - 16, 'PRISM BLINK!', '#d996ff', 0.65);
+    }
+  }
+}
+
+export function onEnemyKilled(ctx: CombatContext, enemy: Enemy, sourceEye?: EyeId): void {
+  ctx.kills += 1;
+  ctx.sound.playKill(enemy.isBoss || Boolean(enemy.isHero));
+  ctx.hitStop = Math.max(ctx.hitStop, enemy.isBoss ? 0.08 : 0.022);
+  ctx.shake = Math.max(ctx.shake, enemy.isBoss ? 10 : 2.5);
+
+  const splatterColor =
+    enemy.kind === 'slime' || enemy.kind === 'boss_matriarch'
+      ? '#2d9941'
+      : enemy.kind === 'mire_lurker' || enemy.kind === 'shellback'
+        ? '#3ba878'
+        : enemy.kind === 'automaton' || enemy.kind === 'chest_mimic'
+          ? '#dba06b'
+          : enemy.kind === 'alchemist' ||
+              enemy.kind === 'oculus_drone' ||
+              enemy.kind === 'rime_specter' ||
+              enemy.kind === 'glacier_sentinel' ||
+              enemy.kind === 'frost_weaver' ||
+              enemy.kind === 'ice_mirror' ||
+              enemy.kind === 'boss_velora'
+            ? '#8ce8ff'
+            : enemy.kind === 'cinder_gargoyle' ||
+                enemy.kind === 'slag_juggernaut' ||
+                enemy.kind === 'censer_priest' ||
+                enemy.kind === 'boss_ignis'
+              ? '#ff6a1f'
+              : enemy.kind === 'crawler' || enemy.kind === 'boss_ossuary'
+                ? '#cfc6b4'
+                : '#321c3d';
+
+  ctx.particles.spawnBurst(
+    enemy.x,
+    enemy.y,
+    enemy.isBoss ? 44 : 14,
+    splatterColor,
+    40,
+    150,
+    0.25,
+    0.65,
+    enemy.isBoss ? 3 : 2,
+  );
+  ctx.particles.addDecal(
+    ctx.room.decals,
+    enemy.x,
+    enemy.y,
+    enemy.kind === 'crawler' ? 'bone' : 'ink',
+    splatterColor,
+    enemy.isBoss ? 18 : 9,
+  );
+
+  if (enemy.petrifiedTimer > 0 && (hasSynergy(ctx.player, 'sculptors_shatter') || sourceEye === 'ossuary')) {
+    triggerPetrifyShatter(ctx, enemy);
+  }
+
+  // Cindermaw Slag Furnace passive: Ignited / Cinder / Mortar / Bomb kills erupt in a fiery cinder-pop & recharge +18% Central Eye!
+  if (
+    ctx.player.blastSiphon &&
+    (enemy.igniteTimer > 0 || sourceEye === 'cinder' || sourceEye === 'mortar')
+  ) {
+    ctx.particles.spawnShockwave(enemy.x, enemy.y, 44, '#ff7726', 0.26);
+    ctx.particles.spawnBurst(enemy.x, enemy.y, 12, '#ffaa38', 30, 105, 0.16, 0.38, 2);
+    ctx.particles.spawnText(enemy.x, enemy.y - 16, 'SLAG POP!', '#ff9c38', 0.72);
+    if (addCentralMotes(ctx.player, 18)) {
+      ctx.particles.spawnText(ctx.player.x, ctx.player.y - 20, 'NOVA CHARGED!', '#ff8533', 0.9);
+      ctx.sound.playPickup(false);
+    }
+    const popDmg = 16 * getEffectiveDamageMult(ctx.player);
+    for (const other of ctx.room.enemies) {
+      if (other.hp > 0 && other.id !== enemy.id && dist(enemy.x, enemy.y, other.x, other.y) <= 46 + other.radius) {
+        other.igniteTimer = Math.max(other.igniteTimer, 2.8);
+        other.igniteDps = Math.max(other.igniteDps, 7 * getEffectiveDamageMult(ctx.player));
+        damageEnemy(ctx, other, popDmg, '#ff7726', angleBetween(enemy.x, enemy.y, other.x, other.y), 65);
+      }
+    }
+  }
+
+  // Leech Cornea sustain progress: every 10 drained kills restores +1/2 Blood Heart (or +1 Astral spark)!
+  // Synergy: Bloodbriar Feast lets Bleeding kills also fuel Soul Drain healing!
+  const countsForSoulDrain =
+    sourceEye === 'leech' ||
+    (enemy.bleedTimer > 0 && hasSynergy(ctx.player, 'sanguine_thorns'));
+  if (countsForSoulDrain) {
+    ctx.player.leechProgress += 1;
+    if (ctx.player.leechProgress >= 10) {
+      ctx.player.leechProgress = 0;
+      if (ctx.player.redHp < ctx.player.maxRedHp) {
+        ctx.player.redHp = Math.min(ctx.player.maxRedHp, ctx.player.redHp + 1);
+        ctx.particles.spawnText(ctx.player.x, ctx.player.y - 22, 'SOUL DRAIN +HP!', '#ff637d', 0.95);
+      } else {
+        ctx.player.astralHp = Math.min(12, ctx.player.astralHp + 1);
+        ctx.particles.spawnText(ctx.player.x, ctx.player.y - 22, 'SOUL SHIELD!', '#7ae8ff', 0.95);
+      }
+      ctx.sound.playPickup(false);
+    }
+    // Synergy: Boiling Blood explodes leech-slain enemies in crimson embers!
+    if (sourceEye === 'leech' && hasSynergy(ctx.player, 'boiling_blood')) {
+      ctx.sound.playSynergyProc();
+      ctx.particles.spawnShockwave(enemy.x, enemy.y, 40, '#ff4d63', 0.25);
+      for (const other of ctx.room.enemies) {
+        if (other.hp > 0 && other.id !== enemy.id && dist(enemy.x, enemy.y, other.x, other.y) <= 46) {
+          damageEnemy(
+            ctx,
+            other,
+            18 * getSynergyPower(ctx.player) * getEffectiveDamageMult(ctx.player),
+            '#ff6373',
+            angleBetween(enemy.x, enemy.y, other.x, other.y),
+            70,
+            'cinder',
+          );
+          other.igniteTimer = Math.max(other.igniteTimer, 2.5);
+          other.igniteDps = Math.max(other.igniteDps, 7);
+        }
+      }
+    }
+  }
+
+  // Bramble Pupil Tier III & Venomous Briar death bursts on Bleeding foes!
+  if (enemy.bleedTimer > 0) {
+    const hasTier3Thorn = ctx.player.slots.some((s) => s?.id === 'thorn' && s.tier >= 3);
+    if (hasTier3Thorn) {
+      ctx.particles.spawnBurst(enemy.x, enemy.y, 8, '#ff6b84', 35, 95, 0.14, 0.3, 2);
+      for (let k = 0; k < 4; k++) {
+        const a = (k / 4) * Math.PI * 2 + 0.4;
+        const barb = spawnPlayerProjectile(
+          ctx,
+          enemy.x,
+          enemy.y,
+          a,
+          255,
+          9 * getEffectiveDamageMult(ctx.player),
+          '#63c752',
+          '#ff8a9e',
+          0.55,
+          'thorn',
+          2,
+          0,
+          false,
+          35,
+        );
+        barb.hitEnemyIds.add(enemy.id);
+        barb.radius = 3.0;
+      }
+    }
+    if (hasSynergy(ctx.player, 'venom_barbs')) {
+      ctx.pools.push({
+        x: enemy.x,
+        y: enemy.y,
+        radius: 22,
+        kind: 'acid',
+        life: 3.8,
+        maxLife: 3.8,
+        damagePerSec: 12 * getSynergyPower(ctx.player) * getEffectiveDamageMult(ctx.player),
+        fromPlayer: true,
+        tickTimer: 0,
+      });
+    }
+  }
+
+  // Malice Stigma Tier II/III Hex death detonation + Phantom Execution spirit spark!
+  if (enemy.hexTimer > 0) {
+    if (enemy.hexTier >= 2) {
+      ctx.particles.spawnShockwave(enemy.x, enemy.y, 46, '#e03a77', 0.25);
+      ctx.particles.spawnBurst(enemy.x, enemy.y, 12, '#ff85b3', 30, 100, 0.16, 0.36, 2);
+      for (const other of ctx.room.enemies) {
+        if (other.hp > 0 && other.id !== enemy.id && dist(enemy.x, enemy.y, other.x, other.y) <= 48) {
+          if (enemy.hexTier >= 3) {
+            other.hexTimer = Math.max(other.hexTimer, 5.0);
+            other.hexTier = Math.max(other.hexTier, 3);
+            other.chillTimer = Math.max(other.chillTimer, 1.5);
+          }
+          damageEnemy(
+            ctx,
+            other,
+            22 * getEffectiveDamageMult(ctx.player),
+            '#ff6ba6',
+            angleBetween(enemy.x, enemy.y, other.x, other.y),
+            65,
+            'hex',
+            1,
+          );
+        }
+      }
+    }
+    if (sourceEye === 'wraith' && hasSynergy(ctx.player, 'soul_reaper')) {
+      ctx.sound.playSynergyProc();
+      const spirit = spawnPlayerProjectile(
+        ctx,
+        enemy.x,
+        enemy.y,
+        ctx.rng.range(0, Math.PI * 2),
+        210,
+        16 * getSynergyPower(ctx.player) * getEffectiveDamageMult(ctx.player),
+        '#f26ba8',
+        '#ffffff',
+        1.6,
+        'wraith',
+        2,
+        0,
+        false,
+        40,
+      );
+      spirit.homing = true;
+      spirit.ignoreObstacles = true;
+      spirit.ignoreShield = true;
+      spirit.hitEnemyIds.add(enemy.id);
+    }
+  }
+
+  // Synergy: Frozen Epoch (Chronos + Rime) shatters Chilled enemies in Stasis into 4 frost shards!
+  if (enemy.stasisTimer > 0 && enemy.chillTimer > 0 && hasSynergy(ctx.player, 'stasis_shatter')) {
+    ctx.sound.playSynergyProc();
+    ctx.particles.spawnShockwave(enemy.x, enemy.y, 38, '#80f5ff', 0.24);
+    ctx.particles.spawnText(enemy.x, enemy.y - 16, 'FROZEN EPOCH!', '#99f7ff', 0.75);
+    for (let k = 0; k < 4; k++) {
+      const sa = (k / 4) * Math.PI * 2 + 0.35;
+      const sh = spawnPlayerProjectile(
+        ctx,
+        enemy.x,
+        enemy.y,
+        sa,
+        245,
+        13 * getSynergyPower(ctx.player) * getEffectiveDamageMult(ctx.player),
+        '#80f5ff',
+        '#ffffff',
+        0.7,
+        'rime',
+        2,
+        1,
+        true,
+        40,
+      );
+      sh.hitEnemyIds.add(enemy.id);
+      sh.radius = 3.2;
+    }
+  }
+
+  // Synergy: Brood Tyranny (Charmed foes burst into homing mini-Gazers on death!)
+  if (enemy.charmedTimer > 0) {
+    ctx.particles.spawnShockwave(enemy.x, enemy.y, 38, '#ff70cc', 0.26);
+    if (hasSynergy(ctx.player, 'brood_tyranny')) {
+      ctx.sound.playSynergyProc();
+      for (let g = 0; g < 3; g++) {
+        const ga = (g / 3) * Math.PI * 2 + 0.3;
+        const gz = spawnPlayerProjectile(
+          ctx,
+          enemy.x,
+          enemy.y,
+          ga,
+          165,
+          14 * getEffectiveDamageMult(ctx.player),
+          '#ff85d4',
+          '#ffffff',
+          2.0,
+          'hive',
+          1,
+          1,
+          false,
+          35,
+        );
+        gz.homing = true;
+        gz.isGazerSummon = true;
+      }
+    }
+  }
+
+  // Elite Champion Death Effects & Rewards!
+  if (enemy.champion === 'crimson') {
+    for (let k = 0; k < 6; k++) {
+      fireEnemyBolt(ctx, enemy.x, enemy.y, (k / 6) * Math.PI * 2, 112, '#ff3b4f', '#fff0f2', 4);
+    }
+    ctx.particles.spawnShockwave(enemy.x, enemy.y, 34, '#ff3b4f', 0.24);
+  } else if (enemy.champion === 'gilded') {
+    for (let t = 0; t < 3; t++) {
+      ctx.room.pickups.push(
+        makePickup('tooth', enemy.x, enemy.y, ctx.rng.range(-28, 28), ctx.rng.range(-24, 24), undefined, undefined, ctx.rng),
+      );
+    }
+    if (ctx.rng.chance(0.25)) {
+      const bonus = ctx.rng.pick<'key' | 'bomb'>(['key', 'bomb']);
+      ctx.room.pickups.push(makePickup(bonus, enemy.x + 8, enemy.y, 20, -14, undefined, undefined, ctx.rng));
+    }
+    ctx.particles.spawnText(enemy.x, enemy.y - 18, 'GILDED SPOILS!', '#ffe066', 0.9);
+  }
+
+  // Inkwell Gland relic: slain enemy drops blinding ink pool!
+  if (ctx.player.stats.inkwellGland) {
+    ctx.pools.push({
+      x: enemy.x,
+      y: enemy.y,
+      radius: 26,
+      kind: 'ink',
+      life: 4.5,
+      maxLife: 4.5,
+      damagePerSec: 8,
+      fromPlayer: true,
+      tickTimer: 0,
+    });
+  }
+
+  // Grave Lantern Wisp bursts in a crisp 4-way diagonal amber ember cross upon shattering!
+  if (enemy.kind === 'grave_wisp') {
+    ctx.particles.spawnShockwave(enemy.x, enemy.y, 32, '#ffbe47', 0.24);
+    for (let k = 0; k < 4; k++) {
+      const a = (k / 4) * Math.PI * 2 + Math.PI / 4;
+      fireEnemyBolt(ctx, enemy.x, enemy.y, a, 108, '#ffbe47', '#fff8cc', 3.5);
+    }
+  }
+
+  // Slime splits puddle on death (skip Matriarch Oozelings so popping them is clean & rewarding!)
+  if (enemy.kind === 'slime' && !enemy.isOozeling) {
+    ctx.pools.push({
+      x: enemy.x,
+      y: enemy.y,
+      radius: 20,
+      kind: 'slime',
+      life: 4.0,
+      maxLife: 4.0,
+      damagePerSec: 1,
+      fromPlayer: false,
+      tickTimer: 0,
+    });
+  }
+
+  // Depth III Brass Automaton drops a guaranteed bonus Tooth on destruction!
+  if (enemy.kind === 'automaton') {
+    ctx.room.pickups.push(
+      makePickup('tooth', enemy.x, enemy.y, ctx.rng.range(-24, 24), -16, undefined, undefined, ctx.rng),
+    );
+    ctx.particles.spawnBurst(enemy.x, enemy.y, 10, '#ffe082', 30, 95, 0.16, 0.38, 2);
+    ctx.particles.spawnText(enemy.x, enemy.y - 16, '+TOOTH!', '#ffe082', 0.75);
+  }
+
+  // Depth IV Slag Juggernaut shatters in a violent 8-way radial molten ember nova!
+  if (enemy.kind === 'slag_juggernaut') {
+    ctx.sound.playBombExplode();
+    ctx.shake = Math.max(ctx.shake, 4.5);
+    ctx.particles.spawnShockwave(enemy.x, enemy.y, 54, '#ff6a1f', 0.3);
+    ctx.particles.spawnBurst(enemy.x, enemy.y, 20, '#ff7b29', 35, 130, 0.2, 0.48, 3);
+    ctx.particles.addDecal(ctx.room.decals, enemy.x, enemy.y, 'crater', '#24100d', 13);
+    ctx.particles.spawnText(enemy.x, enemy.y - 18, 'SLAG SHATTER!', '#ffb84d', 0.85);
+    for (let k = 0; k < 8; k++) {
+      fireEnemyBolt(ctx, enemy.x, enemy.y, (k / 8) * Math.PI * 2 + 0.2, 116, '#ff6a1f', '#fff29e', 4.4);
+    }
+  }
+
+  // Depth IV Molten Slag Chasm Rim Splash: enemies slain beside lava pits erupt in fiery splash damaging nearby foes!
+  if (ctx.floor.level === 4 && !enemy.isBoss) {
+    const ec = clamp(Math.floor((enemy.x - ROOM_OFFSET_X) / TILE_SIZE), 0, ROOM_COLS - 1);
+    const er = clamp(Math.floor((enemy.y - ROOM_OFFSET_Y) / TILE_SIZE), 0, ROOM_ROWS - 1);
+    let nearLava = false;
+    for (let dr = -1; dr <= 1 && !nearLava; dr++) {
+      for (let dc = -1; dc <= 1 && !nearLava; dc++) {
+        const nr = er + dr;
+        const nc = ec + dc;
+        if (nr >= 0 && nr < ROOM_ROWS && nc >= 0 && nc < ROOM_COLS && ctx.room.tiles[nr][nc] === 'pit') {
+          nearLava = true;
+        }
+      }
+    }
+    if (nearLava) {
+      ctx.particles.spawnShockwave(enemy.x, enemy.y, 46, '#ff8533', 0.26);
+      ctx.particles.spawnBurst(enemy.x, enemy.y, 14, '#ffe066', 30, 105, 0.16, 0.4, 2);
+      ctx.particles.spawnText(enemy.x, enemy.y - 16, 'MAGMA SPLASH!', '#ffaa44', 0.75);
+      for (const other of ctx.room.enemies) {
+        if (other.hp > 0 && other.id !== enemy.id && dist(enemy.x, enemy.y, other.x, other.y) <= 50 + other.radius) {
+          damageEnemy(
+            ctx,
+            other,
+            22 * getEffectiveDamageMult(ctx.player),
+            '#ff7b29',
+            angleBetween(enemy.x, enemy.y, other.x, other.y),
+            85,
+            'cinder',
+          );
+          other.igniteTimer = Math.max(other.igniteTimer, 3.0);
+          other.igniteDps = Math.max(other.igniteDps, 7);
+        }
+      }
+    }
+  }
+
+  // Depth V Velora's Frost Mirror Shatter: sends crystalline backlash damage straight into Velora!
+  if (enemy.kind === 'ice_mirror') {
+    ctx.particles.spawnShockwave(enemy.x, enemy.y, 44, '#a8f2ff', 0.28);
+    ctx.particles.spawnBurst(enemy.x, enemy.y, 16, '#d9fcff', 35, 120, 0.18, 0.44, 2);
+    const velora = ctx.room.enemies.find((o) => o.kind === 'boss_velora' && o.hp > 0);
+    if (velora) {
+      ctx.beams.push({
+        x1: enemy.x,
+        y1: enemy.y,
+        x2: velora.x,
+        y2: velora.y,
+        color: '#a8f2ff',
+        coreColor: '#ffffff',
+        width: 5,
+        life: 0.22,
+        maxLife: 0.22,
+        jagged: true,
+      });
+      damageEnemy(ctx, velora, 75, '#a8f2ff', angleBetween(enemy.x, enemy.y, velora.x, velora.y), 40, 'void');
+      ctx.particles.spawnText(velora.x, velora.y - 30, 'MIRROR BACKLASH!', '#d9fcff', 0.9);
+      if (
+        velora.bossState &&
+        (velora.bossState.action === 'mirror_beam_telegraph' || velora.bossState.action === 'mirror_beam_fire')
+      ) {
+        velora.bossState.action = 'idle';
+        velora.attackCooldown = 1.25;
+      }
+    }
+  }
+
+  // Depth VI Spore Husk Death Burst: erupts in an 8-way toxic spore ring + lingering spore cloud!
+  if (enemy.kind === 'spore_husk') {
+    ctx.sound.playHit(true);
+    ctx.shake = Math.max(ctx.shake, 3.8);
+    ctx.particles.spawnShockwave(enemy.x, enemy.y, 46, '#a3ff57', 0.28);
+    ctx.particles.spawnBurst(enemy.x, enemy.y, 18, '#a3ff57', 30, 115, 0.18, 0.44, 2);
+    ctx.particles.spawnBurst(enemy.x, enemy.y, 12, '#f576d1', 24, 95, 0.16, 0.4, 2);
+    ctx.particles.addDecal(ctx.room.decals, enemy.x, enemy.y, 'acid_stain', '#3b1540', 12);
+    ctx.particles.spawnText(enemy.x, enemy.y - 16, 'SPORE BURST!', '#c9ff73', 0.78);
+    for (let k = 0; k < 8; k++) {
+      const a = (k / 8) * Math.PI * 2 + 0.2;
+      fireEnemyBolt(ctx, enemy.x, enemy.y, a, 108, k % 2 === 0 ? '#a3ff57' : '#f576d1', '#f7ffd9', 4.0);
+    }
+    ctx.pools.push({
+      x: enemy.x,
+      y: enemy.y,
+      radius: 28,
+      kind: 'spore',
+      life: 4.0,
+      maxLife: 4.0,
+      damagePerSec: 16 * getEffectiveDamageMult(ctx.player),
+      fromPlayer: false,
+      tickTimer: 0.25,
+    });
+  }
+
+  // Depth VI Xylos's Spore Stalk Severed: sends mycelial backlash shockwave straight into Xylos!
+  if (enemy.kind === 'spore_stalk') {
+    ctx.particles.spawnShockwave(enemy.x, enemy.y, 42, '#f576d1', 0.28);
+    ctx.particles.spawnBurst(enemy.x, enemy.y, 16, '#a3ff57', 30, 110, 0.18, 0.42, 2);
+    const xylos = ctx.room.enemies.find((o) => o.kind === 'boss_xylos' && o.hp > 0);
+    if (xylos && xylos.submergeTimer <= 0) {
+      ctx.beams.push({
+        x1: enemy.x,
+        y1: enemy.y,
+        x2: xylos.x,
+        y2: xylos.y,
+        color: '#f576d1',
+        coreColor: '#d9ff8c',
+        width: 5,
+        life: 0.22,
+        maxLife: 0.22,
+        jagged: true,
+      });
+      damageEnemy(ctx, xylos, 60, '#a3ff57', angleBetween(enemy.x, enemy.y, xylos.x, xylos.y), 30, 'bile');
+      ctx.particles.spawnText(xylos.x, xylos.y - 30, 'STALK SEVERED!', '#f576d1', 0.85);
+    }
+  }
+
+  // Depth VII Astraeos's Constellation Node Shatter: snaps star-link backlash into Astraeos!
+  if (enemy.kind === 'star_node') {
+    ctx.particles.spawnShockwave(enemy.x, enemy.y, 44, '#ffe382', 0.28);
+    ctx.particles.spawnBurst(enemy.x, enemy.y, 16, '#9ce8ff', 30, 115, 0.18, 0.42, 2);
+    const astraeos = ctx.room.enemies.find((o) => o.kind === 'boss_astraeos' && o.hp > 0);
+    if (astraeos) {
+      ctx.beams.push({
+        x1: enemy.x,
+        y1: enemy.y,
+        x2: astraeos.x,
+        y2: astraeos.y,
+        color: '#ffe382',
+        coreColor: '#ffffff',
+        width: 5,
+        life: 0.22,
+        maxLife: 0.22,
+        jagged: true,
+      });
+      damageEnemy(ctx, astraeos, 55, '#ffe382', angleBetween(enemy.x, enemy.y, astraeos.x, astraeos.y), 25, 'void');
+      ctx.particles.spawnText(astraeos.x, astraeos.y - 30, 'CONSTELLATION BROKEN!', '#ffe382', 0.85);
+    }
+  }
+
+  // Depth VIII Xanathos's Imperial Stalk Node Shatter: sends crimson-gold backlash into Xanathos!
+  if (enemy.kind === 'imperial_node') {
+    ctx.particles.spawnShockwave(enemy.x, enemy.y, 44, '#ff4757', 0.28);
+    ctx.particles.spawnBurst(enemy.x, enemy.y, 16, '#edd06b', 32, 118, 0.18, 0.42, 2);
+    const xanathos = ctx.room.enemies.find((o) => o.kind === 'boss_xanathos' && o.hp > 0);
+    if (xanathos) {
+      ctx.beams.push({
+        x1: enemy.x,
+        y1: enemy.y,
+        x2: xanathos.x,
+        y2: xanathos.y,
+        color: '#ff4757',
+        coreColor: '#ffe066',
+        width: 5,
+        life: 0.22,
+        maxLife: 0.22,
+        jagged: true,
+      });
+      damageEnemy(ctx, xanathos, 65, '#edd06b', angleBetween(enemy.x, enemy.y, xanathos.x, xanathos.y), 25, 'void');
+      ctx.particles.spawnText(xanathos.x, xanathos.y - 32, 'STALK SHATTERED!', '#edd06b', 0.85);
+    }
+  }
+
+  // Slain Chest Mimic bursts into hoarded teeth + rare chance to reclaim a swallowed Eye/Relic!
+  if (enemy.kind === 'chest_mimic') {
+    const isGilded = Boolean(enemy.isGildedMimic);
+    ctx.particles.spawnShockwave(enemy.x, enemy.y, 46, '#ffe066', 0.3);
+    ctx.particles.spawnBurst(enemy.x, enemy.y, 18, '#ffe066', 30, 120, 0.18, 0.48, 2);
+    ctx.particles.spawnBurst(enemy.x, enemy.y, 12, '#8c5a32', 25, 95, 0.18, 0.42, 2);
+    ctx.particles.spawnText(enemy.x, enemy.y - 18, 'MIMIC SPOILS!', '#ffe066', 0.95);
+    const coinCount = isGilded ? 3 : 2;
+    for (let t = 0; t < coinCount; t++) {
+      ctx.room.pickups.push(
+        makePickup('tooth', enemy.x, enemy.y, ctx.rng.range(-36, 36), ctx.rng.range(-32, 32), undefined, undefined, ctx.rng),
+      );
+    }
+    if (ctx.rng.chance(isGilded ? 0.4 : 0.22)) {
+      const awayAng = angleBetween(ctx.player.x, ctx.player.y, enemy.x, enemy.y);
+      const px = clamp(enemy.x + Math.cos(awayAng) * 20, ROOM_OFFSET_X + 26, ROOM_OFFSET_X + ROOM_INNER_W - 26);
+      const py = clamp(enemy.y + Math.sin(awayAng) * 20, ROOM_OFFSET_Y + 28, ROOM_OFFSET_Y + ROOM_INNER_H - 24);
+      if (ctx.rng.chance(0.4)) {
+        ctx.room.pedestals.push(makePedestal(px, py, 'eye', pickEyeFromPool(ctx.rng, ctx.lootPool, true), undefined, undefined, ctx.rng));
+      } else {
+        ctx.room.pedestals.push(makePedestal(px, py, 'relic', pickRelicFromPool(ctx.rng, ctx.lootPool, false), undefined, undefined, ctx.rng));
+      }
+      ctx.particles.spawnText(px, py - 28, 'TREASURE RECLAIMED!', '#ffe89c', 0.9);
+    } else {
+      const bonusRoll = ctx.rng.next();
+      if (bonusRoll < 0.45) {
+        ctx.room.pickups.push(
+          makePickup('scroll', enemy.x, enemy.y, ctx.rng.range(-24, 24), -18, undefined, ctx.rng.pick(ALL_SCROLL_IDS), ctx.rng),
+        );
+      } else if (bonusRoll < 0.75) {
+        ctx.room.pickups.push(makePickup('astral_heart', enemy.x, enemy.y, ctx.rng.range(-24, 24), -18, undefined, undefined, ctx.rng));
+      } else {
+        ctx.room.pickups.push(makePickup('bomb', enemy.x, enemy.y, ctx.rng.range(-24, 24), -18, undefined, undefined, ctx.rng));
+      }
+    }
+  }
+
+  // Scarce drop roll from normal enemies (tuned for an 8-floor run!)
+  if (
+    !enemy.isBoss &&
+    !enemy.isOozeling &&
+    enemy.kind !== 'chest_mimic' &&
+    enemy.kind !== 'oculus_drone' &&
+    enemy.kind !== 'ice_mirror' &&
+    enemy.kind !== 'spore_stalk' &&
+    enemy.kind !== 'star_node' &&
+    enemy.kind !== 'imperial_node' &&
+    ctx.rng.chance(0.055 + ctx.player.stats.luck * 0.01)
+  ) {
+    const r = ctx.rng.next();
+    const kind = r < 0.6 ? 'tooth' : r < 0.82 ? 'half_heart' : r < 0.92 ? 'key' : 'bomb';
+    ctx.room.pickups.push(
+      makePickup(kind, enemy.x, enemy.y, ctx.rng.range(-30, 30), ctx.rng.range(-30, 30), undefined, undefined, ctx.rng),
+    );
+  }
+
+  // Boss death celebration!
+  if (enemy.isBoss) {
+    ctx.particles.spawnShockwave(enemy.x, enemy.y, 110, '#ffe073', 0.55);
+    if (ctx.floor.level >= MAX_FLOOR_LEVEL) {
+      ctx.room.cleared = true;
+      ctx.onVictory();
+    } else {
+      const cx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
+      const cy = ROOM_OFFSET_Y + ROOM_INNER_H / 2;
+      const dropEye = ctx.rng.chance(0.35);
+      if (dropEye) {
+        const eyeId = pickEyeFromPool(ctx.rng, ctx.lootPool, true);
+        ctx.room.pedestals.push(makePedestal(cx - 44, cy + 12, 'eye', eyeId, undefined, undefined, ctx.rng));
+      } else {
+        const relicId = pickRelicFromPool(ctx.rng, ctx.lootPool, false);
+        ctx.room.pedestals.push(makePedestal(cx - 44, cy + 12, 'relic', relicId, undefined, undefined, ctx.rng));
+      }
+      ctx.room.pickups.push(makePickup('half_heart', cx + 46, cy + 14, 0, 0, undefined, undefined, ctx.rng));
+      ctx.room.trapdoorOpen = true;
+
+      if (!ctx.player.tookRedDamageOnFloor) {
+        ctx.room.pactPortalOpen = true;
+        showBanner(ctx, 'BOSS VANQUISHED!', 'TRAPDOOR & ELDRITCH PACT OPENED', '#d68fff', 3.0);
+      } else {
+        showBanner(ctx, 'BOSS VANQUISHED!', 'DESCEND THE TRAPDOOR', '#ffe180', 2.8);
+      }
+    }
+  }
+}
+
+export function splashBilePool(ctx: CombatContext, pr: Projectile): void {
+  const tier = pr.tier ?? 1;
+  const r = tier >= 2 ? 32 : 24;
+  ctx.particles.spawnBurst(pr.x, pr.y, 12, '#62f576', 25, 85, 0.18, 0.42, 2);
+  ctx.particles.addDecal(ctx.room.decals, pr.x, pr.y, 'acid_stain', '#1f5e2c', r * 0.6);
+  scorchMyceliumInRadius(ctx, pr.x, pr.y, r);
+
+  ctx.pools.push({
+    x: pr.x,
+    y: pr.y,
+    radius: r,
+    kind: 'acid',
+    life: tier >= 2 ? 5.5 : 4.2,
+    maxLife: tier >= 2 ? 5.5 : 4.2,
+    damagePerSec: 12 * getEffectiveDamageMult(ctx.player) * (tier >= 2 ? 1.35 : 1),
+    fromPlayer: true,
+    tickTimer: 0,
+  });
+
+  if (tier >= 3) {
+    ctx.pools.push({
+      x: clamp(pr.x + ctx.rng.range(-24, 24), ROOM_OFFSET_X + 20, ROOM_OFFSET_X + ROOM_INNER_W - 20),
+      y: clamp(pr.y + ctx.rng.range(-24, 24), ROOM_OFFSET_Y + 20, ROOM_OFFSET_Y + ROOM_INNER_H - 20),
+      radius: 22,
+      kind: 'acid',
+      life: 4.5,
+      maxLife: 4.5,
+      damagePerSec: 12 * getEffectiveDamageMult(ctx.player),
+      fromPlayer: true,
+      tickTimer: 0,
+    });
+  }
+
+  for (const e of ctx.room.enemies) {
+    if (e.hp > 0 && dist(pr.x, pr.y, e.x, e.y) <= r + e.radius) {
+      damageEnemy(ctx, e, pr.damage, '#57e36c', angleBetween(pr.x, pr.y, e.x, e.y), 45, 'bile');
+      e.armorMeltTimer = 3.0;
+      e.shieldActive = false;
+    }
+  }
+}
+
+export function spawnStasisPool(ctx: CombatContext, x: number, y: number, tier = 1): void {
+  const r = tier >= 2 ? 46 : 36;
+  ctx.particles.spawnShockwave(x, y, r, '#5ee6d0', 0.26);
+  ctx.particles.spawnBurst(x, y, 10, '#a8fff0', 18, 65, 0.16, 0.36, 2);
+  ctx.pools.push({
+    x: clamp(x, ROOM_OFFSET_X + 18, ROOM_OFFSET_X + ROOM_INNER_W - 18),
+    y: clamp(y, ROOM_OFFSET_Y + 18, ROOM_OFFSET_Y + ROOM_INNER_H - 18),
+    radius: r,
+    kind: 'stasis',
+    life: tier >= 2 ? 5.2 : 4.2,
+    maxLife: tier >= 2 ? 5.2 : 4.2,
+    damagePerSec: 6 * getEffectiveDamageMult(ctx.player),
+    fromPlayer: true,
+    tickTimer: 0,
+    tier,
+  });
+}
+
+export function detonateMortar(
+  ctx: CombatContext,
+  x: number,
+  y: number,
+  dmg: number,
+  blastRadius: number,
+  breaksRocks: boolean,
+  clusters = 0,
+  tier = 1,
+): void {
+  const synPow = getSynergyPower(ctx.player);
+  const dmgMult = getEffectiveDamageMult(ctx.player);
+  ctx.sound.playBombExplode();
+  ctx.shake = Math.max(ctx.shake, blastRadius >= 50 ? 5.5 : 3.5);
+  ctx.particles.spawnShockwave(x, y, blastRadius, '#ff7333', 0.26);
+  ctx.particles.spawnBurst(x, y, 18, '#ff6324', 35, 135, 0.18, 0.44, 3);
+  ctx.particles.spawnBurst(x, y, 10, '#fff099', 20, 80, 0.15, 0.35, 2);
+  ctx.particles.addDecal(ctx.room.decals, x, y, 'crater', '#1c1218', blastRadius * 0.28);
+
+  for (let r = 0; r < ROOM_ROWS; r++) {
+    for (let c = 0; c < ROOM_COLS; c++) {
+      const tx = ROOM_OFFSET_X + c * TILE_SIZE + TILE_SIZE / 2;
+      const ty = ROOM_OFFSET_Y + r * TILE_SIZE + TILE_SIZE / 2;
+      if (dist(x, y, tx, ty) <= blastRadius) {
+        breakTile(ctx, c, r, breaksRocks);
+      }
+    }
+  }
+  scorchMyceliumInRadius(ctx, x, y, blastRadius);
+  revealNearbySecretDoors(ctx, x, y, blastRadius);
+
+  const hasBoneMortar = hasSynergy(ctx.player, 'shrapnel_shell');
+  for (const e of ctx.room.enemies) {
+    if (e.hp <= 0) continue;
+    if (dist(x, y, e.x, e.y) <= blastRadius + e.radius) {
+      damageEnemy(ctx, e, dmg, '#ff8547', angleBetween(x, y, e.x, e.y), 125, 'mortar', tier);
+      if (hasBoneMortar) {
+        e.calcify = Math.min(100, e.calcify + (e.isBoss ? 22 : 48));
+        if (e.calcify >= 100 && e.petrifiedTimer <= 0) {
+          e.petrifiedTimer = e.isBoss ? 1.2 : 2.6;
+          e.calcify = 0;
+          ctx.particles.spawnText(e.x, e.y - 16, 'PETRIFIED!', '#f0e6d2', 0.75);
+        }
+      }
+    }
+  }
+
+  // Synergy: Bone Mortar (Mortar + Ossuary) sprays 5 piercing bone shrapnel shards!
+  if (hasBoneMortar) {
+    ctx.sound.playSynergyProc();
+    for (let k = 0; k < 5; k++) {
+      const a = (k / 5) * Math.PI * 2 + ctx.rng.range(-0.15, 0.15);
+      spawnPlayerProjectile(
+        ctx,
+        x,
+        y,
+        a,
+        245,
+        11 * synPow * dmgMult,
+        '#f2e6cf',
+        '#ffffff',
+        0.55,
+        'ossuary',
+        2,
+        0,
+        true,
+        45,
+      );
+    }
+  }
+
+  // Synergy: Swarm Payload (Mortar + Hive) hatches 2 homing mini-Gazers from crater!
+  if (hasSynergy(ctx.player, 'cluster_hive')) {
+    ctx.sound.playSynergyProc();
+    for (let k = 0; k < 2; k++) {
+      const a = ctx.rng.range(0, Math.PI * 2);
+      const gz = spawnPlayerProjectile(
+        ctx,
+        x,
+        y,
+        a,
+        165,
+        11 * synPow * dmgMult,
+        '#c2f556',
+        '#ffffff',
+        1.9,
+        'hive',
+        1,
+        1,
+        false,
+        30,
+      );
+      gz.homing = true;
+      gz.isGazerSummon = true;
+      gz.radius = 4.4;
+    }
+  }
+
+  // Brimstone Iris Tier III cluster bomblets!
+  if (clusters > 0) {
+    for (let k = 0; k < clusters; k++) {
+      const a = (k / clusters) * Math.PI * 2 + ctx.rng.range(-0.25, 0.25);
+      const sub = spawnPlayerProjectile(
+        ctx,
+        x,
+        y,
+        a,
+        130,
+        dmg * 0.48,
+        '#ff8533',
+        '#fff5b8',
+        0.32,
+        'mortar',
+        1,
+        0,
+        false,
+        65,
+      );
+      sub.radius = 3.6;
+      sub.explosive = { blastRadius: 30, breaksRocks: false, clusters: 0 };
+    }
+  }
+}
+
+export function implodeGravityWell(ctx: CombatContext, pr: Projectile): void {
+  const gw = pr.gravityWell;
+  if (!gw) return;
+  const tier = pr.tier ?? 1;
+  const synPow = getSynergyPower(ctx.player);
+  const dmgMult = getEffectiveDamageMult(ctx.player);
+  const hasSupernova = hasSynergy(ctx.player, 'black_hole_bomb');
+  const hasEventHorizon = hasSynergy(ctx.player, 'event_horizon');
+  const supercharged = Boolean(gw.supercharged);
+
+  const blastR = supercharged ? 76 : hasSupernova ? 64 : tier >= 2 ? 56 : 44;
+  const burstDmg =
+    pr.damage * (tier >= 2 ? 2.1 : 1.65) +
+    (hasSupernova ? 28 * synPow * dmgMult : 0) +
+    (supercharged ? 32 * synPow * dmgMult : 0);
+
+  ctx.shake = Math.max(ctx.shake, hasSupernova || supercharged ? 6.5 : 3.2);
+  ctx.particles.spawnShockwave(
+    pr.x,
+    pr.y,
+    blastR,
+    supercharged ? '#d980ff' : hasSupernova ? '#ff7b54' : '#8c7aff',
+    0.32,
+  );
+  ctx.particles.spawnBurst(
+    pr.x,
+    pr.y,
+    hasSupernova || supercharged ? 24 : 14,
+    supercharged ? '#e099ff' : hasSupernova ? '#ff7b54' : '#a899ff',
+    35,
+    130,
+    0.18,
+    0.45,
+    3,
+  );
+
+  if (hasSupernova || supercharged) {
+    ctx.sound.playSynergyProc();
+    ctx.particles.spawnText(
+      pr.x,
+      pr.y - 14,
+      supercharged ? 'ABYSSAL COLLAPSE!' : 'SUPERNOVA!',
+      supercharged ? '#e099ff' : '#ff9966',
+      0.85,
+    );
+    for (let r = 0; r < ROOM_ROWS; r++) {
+      for (let c = 0; c < ROOM_COLS; c++) {
+        const tx = ROOM_OFFSET_X + c * TILE_SIZE + TILE_SIZE / 2;
+        const ty = ROOM_OFFSET_Y + r * TILE_SIZE + TILE_SIZE / 2;
+        if (dist(pr.x, pr.y, tx, ty) <= blastR) {
+          breakTile(ctx, c, r, hasSupernova || supercharged);
+        }
+      }
+    }
+    revealNearbySecretDoors(ctx, pr.x, pr.y, blastR);
+  }
+
+  for (const e of ctx.room.enemies) {
+    if (e.hp <= 0) continue;
+    const d = dist(pr.x, pr.y, e.x, e.y);
+    if (d <= blastR + e.radius) {
+      // Snap enemies inward on implosion!
+      if (!e.isBoss && d > 6) {
+        const pullA = angleBetween(e.x, e.y, pr.x, pr.y);
+        e.vx += Math.cos(pullA) * 95;
+        e.vy += Math.sin(pullA) * 95;
+      }
+      damageEnemy(
+        ctx,
+        e,
+        burstDmg,
+        supercharged ? '#d980ff' : hasSupernova ? '#ff8559' : '#9c8cff',
+        angleBetween(pr.x, pr.y, e.x, e.y),
+        hasSupernova ? 110 : 30,
+        'gravity',
+        tier,
+      );
+    }
+  }
+
+  if (hasEventHorizon) {
+    ctx.sound.playSynergyProc();
+    spawnStasisPool(ctx, pr.x, pr.y, Math.max(2, tier));
+  }
+}

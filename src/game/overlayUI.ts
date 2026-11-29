@@ -1,0 +1,2554 @@
+import { getVariantPortraitDataUrl } from '../art/beholderArt';
+import { getEyeOrbDataUrl, getLensDataUrl, getRelicDataUrl, getScrollDataUrl } from '../art/items';
+import { TitleBeholderStage } from '../art/titleBeholder';
+import { FullscreenTitleScene } from '../art/titleScene';
+import { ALL_EYE_IDS, CENTRAL_LENSES, evaluateSynergies, EYE_DEFINITIONS, SYNERGY_RULES } from '../content/eyes';
+import { RELIC_BY_ID, RELICS } from '../content/relics';
+import { ALL_SCROLL_IDS, CURSE_LABELS, SCROLL_DEFINITIONS } from '../content/scrolls';
+import { BEHOLDER_VARIANTS, VARIANT_BY_ID } from '../content/variants';
+import { ALL_MUSIC_TRACK_IDS, MusicPlaybackInfo, MusicTrackId, TRACK_ROLES, TRACK_TITLES } from '../engine/audio';
+import { getEffectiveDamageMult, getEffectiveFireRateMult, swapSlots } from './beholder';
+import { DEFAULT_SETTINGS, GameSettings } from './settings';
+import { SLOT_NAMES } from './tentacles';
+import { BeholderVariantId, CentralLensId, EyeId, FloorData, PlayerState, ScrollId } from './types';
+
+export interface OverlayCallbacks {
+  onStartRun: (seed?: string, variantId?: BeholderVariantId, playIntro?: boolean) => void;
+  onWatchIntro: (variantId: BeholderVariantId) => void;
+  onPreviewVariant: (variantId: BeholderVariantId) => void;
+  onResumeFromModal: () => void;
+  onWheelChanged: () => void;
+  onSettingsChanged: (settings: GameSettings) => void;
+  onTestSfx: () => void;
+  onUiClick: () => void;
+  onToggleMusic: () => boolean;
+  onToggleMute: () => boolean;
+  onRestartRun: () => void;
+  onReturnToTitle: () => void;
+  onOpenMusicStudio: () => void;
+  onStudioSelectTrack: (trackId: MusicTrackId, inCombat: boolean) => void;
+  onStudioJumpSection: (sectionIndex: number) => void;
+  onStudioRestart: () => void;
+  onStudioTogglePlay: () => boolean;
+  getMusicPlaybackInfo: () => MusicPlaybackInfo;
+  getComposedSections: (trackId: MusicTrackId) => { id: string; label: string; bars: number; startBar: number }[];
+  isComposedTrack: (trackId: MusicTrackId) => boolean;
+  getAudioStatus: () => { muted: boolean; musicEnabled: boolean; trackTitle: string };
+}
+
+type CodexTab = 'eyes' | 'relics' | 'synergies' | 'lenses';
+
+// Probe true discrete `display` transition support per animate-to-from-top-layer guide
+let cachedCanTransitionDisplay: boolean | undefined;
+function canTransitionDisplay(): boolean {
+  if (cachedCanTransitionDisplay !== undefined) return cachedCanTransitionDisplay;
+  if (!window.CSS?.supports?.('transition-behavior', 'allow-discrete') || !document.body) {
+    return false;
+  }
+  const probe = document.createElement('div');
+  probe.style.cssText = 'transition: display 1s allow-discrete !important; display: block;';
+  document.body.appendChild(probe);
+  getComputedStyle(probe).display;
+  probe.style.display = 'none';
+  cachedCanTransitionDisplay = getComputedStyle(probe).display === 'block';
+  probe.remove();
+  return cachedCanTransitionDisplay;
+}
+
+function supportsTopLayerExit(): boolean {
+  return Boolean(window.CSS?.supports?.('overlay', 'auto') && canTransitionDisplay());
+}
+
+function escapeAttr(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function formatHalfHearts(halfHearts: number): string {
+  const whole = halfHearts / 2;
+  return Number.isInteger(whole) ? `${whole}` : whole.toFixed(1);
+}
+
+export class OverlayUI {
+  private root: HTMLElement;
+  private callbacks: OverlayCallbacks;
+  private settings: GameSettings;
+
+  private wheelDialog: HTMLDialogElement;
+  private optionsDialog: HTMLDialogElement;
+  private pauseDialog: HTMLDialogElement;
+  private codexDialog: HTMLDialogElement;
+
+  private titleBeholder: TitleBeholderStage | null = null;
+  private titleScene: FullscreenTitleScene | null = null;
+  private titleKeyHandler: ((e: KeyboardEvent) => void) | null = null;
+  private studioTimer: number | null = null;
+  private selectedSlot: number | null = null;
+  private selectedVariant: BeholderVariantId = 'oculus';
+  private activePlayer: PlayerState | null = null;
+  private activeFloor: FloorData | null = null;
+  private activeKills = 0;
+  private activeSeed = '';
+  private codexTab: CodexTab = 'eyes';
+  private wheelTab: 'build' | 'recipes' = 'build';
+  private returnToPauseAfterSubdialog = false;
+
+  // Track ARIA-owned toggletip triggers for capturing `toggle` sync
+  private ownedExpandedTriggers = new WeakSet<HTMLElement>();
+  private fallbackHideTimers = new WeakMap<HTMLElement, number>();
+
+  constructor(root: HTMLElement, initialSettings: GameSettings, callbacks: OverlayCallbacks) {
+    this.root = root;
+    this.settings = { ...initialSettings };
+    this.callbacks = callbacks;
+
+    this.wheelDialog = this.createRpgDialog('ocular-wheel-dialog', 'wheel-dialog-title', 'rpg-dialog ocular-dialog rpg-scroll');
+    this.optionsDialog = this.createRpgDialog('options-dialog', 'options-dialog-title', 'rpg-dialog options-dialog');
+    this.pauseDialog = this.createRpgDialog('pause-dialog', 'pause-dialog-title', 'rpg-dialog pause-dialog rpg-scroll');
+    this.codexDialog = this.createRpgDialog('codex-dialog', 'codex-dialog-title', 'rpg-dialog codex-dialog');
+
+    this.installGlobalTooltipSupport();
+  }
+
+  private createRpgDialog(id: string, labelledBy: string, className: string): HTMLDialogElement {
+    const dlg = document.createElement('dialog');
+    dlg.id = id;
+    dlg.setAttribute('closedby', 'any');
+    dlg.setAttribute('aria-labelledby', labelledBy);
+    dlg.className = className;
+    document.body.appendChild(dlg);
+
+    // Fallback light-dismiss when native <dialog closedby="any"> is unavailable (Safari)
+    if (!('closedBy' in HTMLDialogElement.prototype)) {
+      let pressedOutside = false;
+      const isOutside = (e: PointerEvent) => {
+        const r = dlg.getBoundingClientRect();
+        return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+      };
+      dlg.addEventListener('pointerdown', (e) => {
+        pressedOutside = isOutside(e);
+      });
+      dlg.addEventListener('pointerup', (e) => {
+        if (pressedOutside && isOutside(e)) {
+          void this.closeTopLayer(dlg);
+        }
+      });
+    }
+
+    // Route Esc / cancel requests through exit-animation helper when native top-layer exit isn't supported
+    dlg.addEventListener('cancel', (event) => {
+      if (!supportsTopLayerExit()) {
+        event.preventDefault();
+        void this.closeTopLayer(dlg);
+      }
+    });
+
+    dlg.addEventListener('close', () => {
+      dlg.returnValue = '';
+      if (dlg === this.wheelDialog) {
+        this.selectedSlot = null;
+      }
+      if ((dlg === this.optionsDialog || dlg === this.codexDialog) && this.returnToPauseAfterSubdialog) {
+        this.returnToPauseAfterSubdialog = false;
+        this.openPauseMenu(this.activePlayer!, this.activeFloor!, this.activeKills, this.activeSeed);
+        return;
+      }
+      if (!this.isAnyModalOpen()) {
+        this.callbacks.onResumeFromModal();
+      }
+    });
+
+    return dlg;
+  }
+
+  private async closeTopLayer(dlg: HTMLDialogElement): Promise<void> {
+    if (!dlg.open) return;
+    if (!supportsTopLayerExit()) {
+      dlg.setAttribute('data-closing', '');
+      const animations = dlg.getAnimations({ subtree: true });
+      if (animations.length > 0) {
+        await Promise.race([
+          Promise.allSettled(animations.map((a) => a.finished)),
+          new Promise((r) => setTimeout(r, 400)),
+        ]);
+      }
+      if (!dlg.hasAttribute('data-closing')) return;
+      dlg.removeAttribute('data-closing');
+    }
+    dlg.close();
+  }
+
+  private installGlobalTooltipSupport(): void {
+    // 1. Keep aria-expanded synchronized from popover `toggle` (capture phase because toggle doesn't bubble)
+    document.addEventListener(
+      'toggle',
+      (evt) => {
+        const target = evt.target;
+        if (!(target instanceof HTMLElement) || !target.id || !target.hasAttribute('popover')) return;
+        const isOpen = target.matches(':popover-open');
+        const triggers = document.querySelectorAll<HTMLElement>(`[interestfor="${CSS.escape(target.id)}"]`);
+        triggers.forEach((tr) => {
+          if (this.ownedExpandedTriggers.has(tr)) {
+            tr.setAttribute('aria-expanded', String(isOpen));
+          }
+        });
+      },
+      true,
+    );
+
+    // 2. Where popover="hint" falls back to "manual" (e.g. Safari), upgrade clickable toggletips to "auto" in beforetoggle
+    const probe = document.createElement('div');
+    if ('popover' in probe) {
+      probe.setAttribute('popover', 'hint');
+      if (probe.popover !== 'hint') {
+        document.addEventListener(
+          'beforetoggle',
+          (e) => {
+            const evt = e as ToggleEvent;
+            const target = evt.target;
+            if (!(target instanceof HTMLElement) || !target.id) return;
+            const isToggletip =
+              target.getAttribute('popover') === 'hint' &&
+              Boolean(document.querySelector(`[popovertarget="${CSS.escape(target.id)}"]`));
+            if (evt.newState === 'open' && isToggletip) {
+              target.setAttribute('popover', 'auto');
+            }
+          },
+          true,
+        );
+      }
+    }
+  }
+
+  /**
+   * Wires explicit ARIA semantics & hover/focus fallback for `[interestfor]` + `popover="hint"`
+   * tooltips inside newly rendered containers (satisfies WCAG 1.4.13 hoverable, persistent, dismissible).
+   */
+  private wireTooltips(scope: ParentNode): void {
+    const nativeInterest = 'interestForElement' in HTMLButtonElement.prototype;
+    const triggers = scope.querySelectorAll<HTMLElement>('[interestfor]');
+
+    triggers.forEach((trigger) => {
+      const targetId = trigger.getAttribute('interestfor');
+      if (!targetId) return;
+      const hint = document.getElementById(targetId);
+      if (!hint || hint.getAttribute('popover') !== 'hint') return;
+
+      const hintText = (hint.textContent ?? '').replace(/\s+/g, ' ').trim();
+      const triggerName = (
+        trigger.getAttribute('aria-label') ||
+        trigger.textContent ||
+        trigger.getAttribute('title') ||
+        ''
+      )
+        .replace(/\s+/g, ' ')
+        .trim();
+
+      if (hintText && hintText !== triggerName) {
+        if (!hint.hasAttribute('role')) hint.setAttribute('role', 'tooltip');
+        if (!triggerName) {
+          if (!trigger.hasAttribute('aria-labelledby')) trigger.setAttribute('aria-labelledby', targetId);
+        } else if (trigger.getAttribute('popovertarget') === targetId) {
+          if (!trigger.hasAttribute('aria-expanded')) {
+            trigger.setAttribute('aria-expanded', String(hint.matches(':popover-open')));
+            this.ownedExpandedTriggers.add(trigger);
+          }
+        } else if (!trigger.hasAttribute('aria-describedby')) {
+          trigger.setAttribute('aria-describedby', targetId);
+        }
+      }
+
+      // Progressive hover/focus fallback when native `interestfor` is unavailable
+      if (!nativeInterest && !trigger.dataset.tooltipWired && 'showPopover' in hint) {
+        trigger.dataset.tooltipWired = '1';
+
+        const clearHide = () => {
+          const prev = this.fallbackHideTimers.get(hint);
+          if (prev) {
+            window.clearTimeout(prev);
+            this.fallbackHideTimers.delete(hint);
+          }
+        };
+
+        const show = () => {
+          clearHide();
+          // Close any other open hint tooltips without closing dialogs/auto popovers
+          document.querySelectorAll<HTMLElement>('[popover="hint"]').forEach((other) => {
+            if (other !== hint && other.matches(':popover-open')) {
+              try {
+                other.hidePopover();
+              } catch {
+                // ignore
+              }
+            }
+          });
+          // Position cleanly near trigger when CSS anchor positioning isn't supported
+          if (!CSS.supports('position-area: block-end')) {
+            const rect = trigger.getBoundingClientRect();
+            const approxW = 300;
+            const left = Math.max(12, Math.min(window.innerWidth - approxW - 12, rect.left + rect.width / 2 - approxW / 2));
+            const placeAbove = rect.top > 180;
+            hint.style.position = 'fixed';
+            hint.style.left = `${Math.round(left)}px`;
+            hint.style.top = placeAbove ? `${Math.max(8, Math.round(rect.top - 10))}px` : `${Math.round(rect.bottom + 8)}px`;
+            hint.style.transform = placeAbove ? 'translateY(-100%)' : 'none';
+            hint.style.margin = '0';
+          }
+          try {
+            if (!hint.matches(':popover-open')) hint.showPopover();
+          } catch {
+            // ignore
+          }
+        };
+
+        const scheduleHide = () => {
+          clearHide();
+          const timer = window.setTimeout(() => {
+            try {
+              if (hint.matches(':popover-open')) hint.hidePopover();
+            } catch {
+              // ignore
+            }
+          }, 130);
+          this.fallbackHideTimers.set(hint, timer);
+        };
+
+        trigger.addEventListener('pointerenter', show);
+        trigger.addEventListener('focus', show);
+        trigger.addEventListener('pointerleave', scheduleHide);
+        trigger.addEventListener('blur', scheduleHide);
+        hint.addEventListener('pointerenter', clearHide);
+        hint.addEventListener('pointerleave', scheduleHide);
+      }
+    });
+  }
+
+  private syncRangeSlider(slider: HTMLInputElement, labelEl: HTMLElement | null): void {
+    slider.style.setProperty('--attr-min', slider.min || '0');
+    slider.style.setProperty('--attr-max', slider.max || '100');
+    slider.style.setProperty('--control-value', slider.value);
+    slider.setAttribute('aria-valuetext', `${slider.value}%`);
+    if (labelEl) labelEl.textContent = `${slider.value}%`;
+  }
+
+  updateSettings(next: GameSettings): void {
+    this.settings = { ...next };
+  }
+
+  isWheelOpen(): boolean {
+    return this.wheelDialog.open;
+  }
+
+  isAnyModalOpen(): boolean {
+    return this.wheelDialog.open || this.optionsDialog.open || this.pauseDialog.open || this.codexDialog.open;
+  }
+
+  closeAllModals(): void {
+    this.returnToPauseAfterSubdialog = false;
+    if (this.wheelDialog.open) this.wheelDialog.close();
+    if (this.optionsDialog.open) this.optionsDialog.close();
+    if (this.pauseDialog.open) this.pauseDialog.close();
+    if (this.codexDialog.open) this.codexDialog.close();
+  }
+
+  closeWheel(): void {
+    if (this.wheelDialog.open) {
+      void this.closeTopLayer(this.wheelDialog);
+    }
+  }
+
+  clearScreenOverlay(): void {
+    this.destroyTitleBeholder();
+    this.destroyTitleScene();
+    this.detachTitleKeys();
+    this.clearStudioTimer();
+    this.root.innerHTML = '';
+  }
+
+  private clearStudioTimer(): void {
+    if (this.studioTimer !== null) {
+      window.clearInterval(this.studioTimer);
+      this.studioTimer = null;
+    }
+  }
+
+  private destroyTitleBeholder(): void {
+    if (this.titleBeholder) {
+      this.titleBeholder.destroy();
+      this.titleBeholder = null;
+    }
+  }
+
+  private destroyTitleScene(): void {
+    if (this.titleScene) {
+      this.titleScene.destroy();
+      this.titleScene = null;
+    }
+  }
+
+  private detachTitleKeys(): void {
+    if (this.titleKeyHandler) {
+      window.removeEventListener('keydown', this.titleKeyHandler);
+      this.titleKeyHandler = null;
+    }
+  }
+
+  // =========================================================================
+  // 1. FULLSCREEN MAIN MENU -> FULLSCREEN CHARACTER SELECT (2-STEP FLOW)
+  // =========================================================================
+  showTitleScreen(
+    lastSeed?: string,
+    initialVariant?: BeholderVariantId,
+    initialView: 'main' | 'select' = 'main',
+  ): void {
+    this.closeAllModals();
+    this.destroyTitleBeholder();
+    this.destroyTitleScene();
+    this.detachTitleKeys();
+    this.clearStudioTimer();
+    if (initialVariant) this.selectedVariant = initialVariant;
+
+    let currentSeed = lastSeed ?? '';
+    let activeView: 'main' | 'select' = initialView;
+    let menuIndex = 0;
+
+    // Persistent full-bleed pixel-art throne canvas shell so Main <-> Select transitions have ZERO flash!
+    this.root.innerHTML = `
+      <div class="title-screen-overlay rpg-scroll">
+        <canvas id="title-scene-canvas" width="320" height="180" aria-hidden="true"></canvas>
+        <div id="title-scrim" class="mm-scrim"></div>
+        <div id="title-view-host" style="width:100%; display:flex;"></div>
+      </div>
+    `;
+
+    const sceneCanvas = this.root.querySelector<HTMLCanvasElement>('#title-scene-canvas');
+    if (sceneCanvas) {
+      this.titleScene = new FullscreenTitleScene(sceneCanvas, this.selectedVariant, activeView === 'main');
+    }
+
+    const host = this.root.querySelector<HTMLElement>('#title-view-host')!;
+    const scrim = this.root.querySelector<HTMLElement>('#title-scrim')!;
+
+    const renderView = () => {
+      this.destroyTitleBeholder();
+      this.detachTitleKeys();
+
+      if (activeView === 'main') {
+        scrim.className = 'mm-scrim';
+        this.titleScene?.setShowHeroBeholder(true);
+        const audio = this.callbacks.getAudioStatus();
+        const commands = [
+          { id: 'mm-btn-play', label: 'PLAY', primary: true },
+          { id: 'mm-btn-intro', label: 'WATCH INTRO', primary: false },
+          { id: 'mm-btn-codex', label: 'GRIMOIRE', primary: false },
+          { id: 'mm-btn-options', label: 'OPTIONS', primary: false },
+        ];
+
+        host.innerHTML = `
+          <div class="main-menu-stage">
+            <div class="mm-hero-block">
+              <header class="mm-brand">
+                <h1 class="mm-logo">
+                  <span class="mm-logo-line">EYE</span>
+                  <span class="mm-logo-line">DESTROYER</span>
+                </h1>
+                <p class="mm-byline">A game by <strong>Beholdr</strong></p>
+              </header>
+
+              <nav class="main-menu-nav" aria-label="Main Menu">
+                ${commands
+                  .map(
+                    (cmd, idx) => `
+                  <button
+                    id="${cmd.id}"
+                    type="button"
+                    class="menu-cmd-btn ${cmd.primary ? 'primary-cmd' : ''} ${idx === menuIndex ? 'is-focused' : ''}"
+                    data-menu-idx="${idx}"
+                  >
+                    <span class="cmd-cursor" aria-hidden="true">&#9656;</span>
+                    <span>${cmd.label}</span>
+                  </button>`,
+                  )
+                  .join('')}
+              </nav>
+            </div>
+
+            <footer class="mm-footer-bar">
+              <div class="mm-foot-hint">
+                <span><kbd>&uarr;&darr;</kbd> NAVIGATE</span>
+                <span><kbd>ENTER</kbd> SELECT</span>
+              </div>
+              <div class="mm-audio-strip">
+                <button id="mm-btn-studio" type="button" class="mm-track-tag" title="Open Soundtrack Studio">&#9834; ${audio.trackTitle}</button>
+                <button id="mm-btn-bgm" type="button" class="rpg-btn tiny">BGM: ${audio.musicEnabled ? 'ON' : 'OFF'}</button>
+                <button id="mm-btn-mute" type="button" class="rpg-btn tiny">${audio.muted ? 'MUTED' : 'AUDIO: ON'}</button>
+              </div>
+            </footer>
+          </div>
+        `;
+
+        const btns = Array.from(host.querySelectorAll<HTMLButtonElement>('.menu-cmd-btn'));
+        const syncFocus = (nextIdx: number, focusDom = false) => {
+          menuIndex = ((nextIdx % btns.length) + btns.length) % btns.length;
+          btns.forEach((b, i) => b.classList.toggle('is-focused', i === menuIndex));
+          if (focusDom) btns[menuIndex]?.focus();
+        };
+
+        btns.forEach((b, idx) => {
+          b.addEventListener('pointerenter', () => syncFocus(idx, false));
+          b.addEventListener('focus', () => syncFocus(idx, false));
+        });
+
+        host.querySelector<HTMLButtonElement>('#mm-btn-play')?.addEventListener('click', () => {
+          this.callbacks.onUiClick();
+          activeView = 'select';
+          renderView();
+        });
+        host.querySelector<HTMLButtonElement>('#mm-btn-intro')?.addEventListener('click', () => {
+          this.callbacks.onUiClick();
+          this.callbacks.onWatchIntro(this.selectedVariant);
+        });
+        host.querySelector<HTMLButtonElement>('#mm-btn-codex')?.addEventListener('click', () => {
+          this.callbacks.onUiClick();
+          this.openCodex('eyes', false);
+        });
+        host.querySelector<HTMLButtonElement>('#mm-btn-options')?.addEventListener('click', () => {
+          this.callbacks.onUiClick();
+          this.openOptionsMenu(false);
+        });
+        host.querySelector<HTMLButtonElement>('#mm-btn-studio')?.addEventListener('click', () => {
+          this.callbacks.onUiClick();
+          this.callbacks.onOpenMusicStudio();
+        });
+        host.querySelector<HTMLButtonElement>('#mm-btn-bgm')?.addEventListener('click', () => {
+          this.callbacks.onToggleMusic();
+          renderView();
+        });
+        host.querySelector<HTMLButtonElement>('#mm-btn-mute')?.addEventListener('click', () => {
+          this.callbacks.onToggleMute();
+          renderView();
+        });
+
+        this.titleKeyHandler = (e: KeyboardEvent) => {
+          if (this.isAnyModalOpen()) return;
+          if (e.code === 'ArrowDown' || e.code === 'KeyS') {
+            e.preventDefault();
+            this.callbacks.onUiClick();
+            syncFocus(menuIndex + 1, true);
+          } else if (e.code === 'ArrowUp' || e.code === 'KeyW') {
+            e.preventDefault();
+            this.callbacks.onUiClick();
+            syncFocus(menuIndex - 1, true);
+          } else if (e.code === 'Enter' || e.code === 'Space') {
+            if (document.activeElement?.tagName === 'BUTTON') return;
+            e.preventDefault();
+            btns[menuIndex]?.click();
+          }
+        };
+        window.addEventListener('keydown', this.titleKeyHandler);
+        return;
+      }
+
+      // View 2: Fullscreen "Choose Your Beholder" Character Select Screen!
+      scrim.className = 'mm-scrim char-select-scrim';
+      this.titleScene?.setShowHeroBeholder(false);
+      this.titleScene?.setVariant(this.selectedVariant);
+
+      const current = VARIANT_BY_ID[this.selectedVariant];
+      const lens = CENTRAL_LENSES[current.startingLens];
+
+      const variantButtons = BEHOLDER_VARIANTS.map(
+        (v) => `
+          <button
+            type="button"
+            class="variant-crest ${v.id === this.selectedVariant ? 'active' : ''}"
+            data-variant="${v.id}"
+            aria-pressed="${v.id === this.selectedVariant ? 'true' : 'false'}"
+            style="--crest-col:${v.accentColor}"
+          >
+            <img
+              class="pixel-icon-img crest-portrait"
+              src="${getVariantPortraitDataUrl(v.id, v.startingLens)}"
+              alt=""
+              width="44"
+              height="44"
+            />
+            <span class="crest-name">${v.name}</span>
+            <span class="crest-title">${v.title}</span>
+          </button>`,
+      ).join('');
+
+      const startEyeChips = current.startingEyes
+        .map(({ id: eyeId }, idx) => {
+          const def = EYE_DEFINITIONS[eyeId];
+          const tipId = `title-eye-tip-${idx}-${eyeId}`;
+          return `
+            <button type="button" class="mini-power-chip" interestfor="${tipId}" popovertarget="${tipId}" popovertargetaction="show" style="border-color:${def.color}">
+              <img class="pixel-icon-img" src="${getEyeOrbDataUrl(eyeId)}" alt="${def.name}" width="24" height="24" />
+              <span style="color:${def.color}">${def.name}</span>
+            </button>
+            <div id="${tipId}" popover="hint" class="rpg-tooltip">
+              <div class="tip-head" style="color:${def.color}">
+                <img class="pixel-icon-img" src="${getEyeOrbDataUrl(eyeId)}" alt="" width="24" height="24" />
+                <div><strong>${def.name}</strong><small>${def.archetype.toUpperCase()} &middot; EYE RAY</small></div>
+              </div>
+              <p class="tip-body">${def.description}</p>
+              <div class="tip-stats">
+                <span>DMG ${def.baseDamage}</span>
+                <span>CD ${def.baseCooldown.toFixed(2)}s</span>
+                <span>RNG ${def.range}</span>
+              </div>
+              <div class="tip-tiers">
+                <div><strong>T2:</strong> ${def.tierBonuses[0]}</div>
+                <div><strong>T3:</strong> ${def.tierBonuses[1]}</div>
+              </div>
+            </div>`;
+        })
+        .join('');
+
+      const lensTipId = `title-lens-tip-${lens.id}`;
+      const lensChip = `
+        <button type="button" class="mini-power-chip" interestfor="${lensTipId}" popovertarget="${lensTipId}" popovertargetaction="show" style="border-color:${lens.color}">
+          <img class="pixel-icon-img" src="${getLensDataUrl(lens.id)}" alt="${lens.name}" width="24" height="24" />
+          <span style="color:${lens.color}">${lens.name}</span>
+        </button>
+        <div id="${lensTipId}" popover="hint" class="rpg-tooltip">
+          <div class="tip-head" style="color:${lens.color}">
+            <img class="pixel-icon-img" src="${getLensDataUrl(lens.id)}" alt="" width="24" height="24" />
+            <div><strong>${lens.name}</strong><small>CENTRAL EYE &middot; ${lens.maxCharge} PIPS &middot; ${lens.duration.toFixed(1)}s</small></div>
+          </div>
+          <p class="tip-body">${lens.description}</p>
+        </div>`;
+
+      const startRelicChips = current.startingRelics
+        .map((relicId, idx) => {
+          const relic = RELIC_BY_ID[relicId];
+          if (!relic) return '';
+          const tipId = `title-relic-tip-${idx}-${relicId}`;
+          return `
+            <button type="button" class="mini-power-chip" interestfor="${tipId}" popovertarget="${tipId}" popovertargetaction="show" style="border-color:${relic.color}">
+              <img class="pixel-icon-img" src="${getRelicDataUrl(relicId)}" alt="${relic.name}" width="24" height="24" />
+              <span style="color:${relic.color}">${relic.name}</span>
+            </button>
+            <div id="${tipId}" popover="hint" class="rpg-tooltip">
+              <div class="tip-head" style="color:${relic.color}">
+                <img class="pixel-icon-img" src="${getRelicDataUrl(relicId)}" alt="" width="24" height="24" />
+                <div><strong>${relic.name}</strong><small>STARTING OCULAR GRAFT</small></div>
+              </div>
+              <p class="tip-body">${relic.subtitle}</p>
+            </div>`;
+        })
+        .join('');
+
+      const fullHearts = Math.floor(current.redHp / 2);
+      const astralHearts = Math.floor(current.astralHp / 2);
+      const vitalityLabel = [
+        fullHearts > 0 ? `${fullHearts} Blood` : '',
+        astralHearts > 0 ? `${astralHearts} Astral` : '',
+        current.boneArmor > 0 ? `${current.boneArmor} Bone` : '',
+      ]
+        .filter(Boolean)
+        .join(' + ');
+
+      const traitLabel = current.passiveName;
+
+      host.innerHTML = `
+        <div class="char-select-stage">
+          <header class="cs-topbar">
+            <button id="btn-back-main" type="button" class="rpg-btn">&larr; MAIN MENU <kbd>ESC</kbd></button>
+            <div class="cs-title-group">
+              <h1 class="cs-heading">CHOOSE YOUR BEHOLDER</h1>
+              <span class="cs-sub" style="color:${current.accentColor}">${current.name} &mdash; ${current.title}</span>
+            </div>
+            <div class="header-btn-group">
+              <button id="btn-open-codex" type="button" class="rpg-btn">GRIMOIRE</button>
+              <button id="btn-open-options" type="button" class="rpg-btn">OPTIONS</button>
+            </div>
+          </header>
+
+          <div class="cs-body">
+            <div class="title-stage-grid">
+              <div class="title-portrait-col">
+                <div class="beholder-medallion" style="--crest-col:${current.accentColor}">
+                  <canvas id="title-beholder-canvas" width="128" height="78" aria-label="Animated Beholder Portrait"></canvas>
+                </div>
+
+                <div class="variant-stats-grid" style="--crest-col:${current.accentColor}">
+                  <div class="vstat-card">
+                    <span>VITALITY</span>
+                    <strong>${vitalityLabel}</strong>
+                  </div>
+                  <div class="vstat-card">
+                    <span>TRAIT</span>
+                    <strong style="color:${current.accentColor}">${traitLabel}</strong>
+                  </div>
+                  <div class="vstat-card">
+                    <span>POWER</span>
+                    <strong>${Math.round(current.damageMult * 100)}%</strong>
+                  </div>
+                  <div class="vstat-card">
+                    <span>SPEED</span>
+                    <strong>${current.speed}</strong>
+                  </div>
+                  <div class="vstat-card">
+                    <span>BLINK RATE</span>
+                    <strong>${Math.round(current.fireRateMult * 100)}%</strong>
+                  </div>
+                  <div class="vstat-card">
+                    <span>SUPPLIES</span>
+                    <strong>${current.teeth}T &middot; ${current.keys}K &middot; ${current.bombs}B</strong>
+                  </div>
+                </div>
+              </div>
+
+              <div class="title-lineage-col">
+                <div class="section-kicker">SELECT BEHOLDER LINEAGE (&larr; / &rarr;)</div>
+                <div class="variant-picker" role="group" aria-label="Choose Beholder Variant">
+                  ${variantButtons}
+                </div>
+
+                <div class="variant-dossier" style="border-left-color:${current.accentColor}">
+                  <div class="dossier-top">
+                    <strong style="color:${current.accentColor}">${current.name} &mdash; ${current.title}</strong>
+                    <span class="dossier-vit">${vitalityLabel}</span>
+                  </div>
+                  <p class="dossier-desc">${current.summary}</p>
+                  <div class="dossier-passive" style="border-color:${current.accentColor}">
+                    <span class="passive-badge" style="color:${current.accentColor}">PASSIVE &middot; ${current.passiveName.toUpperCase()}</span>
+                    <span class="passive-text">${current.passiveDesc}</span>
+                  </div>
+                  <div class="dossier-loadout">
+                    <span class="loadout-label">EXCLUSIVE CENTRAL EYE &amp; STARTING ARSENAL (HOVER FOR DETAILS):</span>
+                    <div class="loadout-chip-row">
+                      ${lensChip}
+                      ${startEyeChips}
+                      ${startRelicChips}
+                    </div>
+                  </div>
+                </div>
+
+                <div class="title-controls-strip">
+                  <span><kbd>WASD</kbd> Float</span>
+                  <span><kbd>Mouse / Arrows</kbd> Aim &amp; Fire</span>
+                  <span><kbd>Space / RMB</kbd> Central Eye</span>
+                  <span><kbd>Q / Shift</kbd> Bomb</span>
+                  <span><kbd>F</kbd> Scroll</span>
+                  <span><kbd>E</kbd> Chest / Altar</span>
+                  <span><kbd>Tab</kbd> Wheel</span>
+                  <span><kbd>Esc</kbd> Pause</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <footer class="cs-footer">
+            <div class="seed-field">
+              <label for="seed-input">DUNGEON SEED</label>
+              <input id="seed-input" type="text" maxlength="12" placeholder="RANDOM" value="${escapeAttr(currentSeed)}" />
+            </div>
+            <div class="btn-row">
+              <button id="btn-start-run" type="button" class="rpg-btn primary lg">BEGIN DESCENT &#9656;</button>
+            </div>
+          </footer>
+        </div>
+      `;
+
+      const beholderCanvas = host.querySelector<HTMLCanvasElement>('#title-beholder-canvas');
+      if (beholderCanvas) {
+        this.titleBeholder = new TitleBeholderStage(beholderCanvas, this.selectedVariant);
+      }
+
+      const seedInput = host.querySelector<HTMLInputElement>('#seed-input');
+      seedInput?.addEventListener('input', () => {
+        currentSeed = seedInput.value.trim();
+      });
+
+      const selectVariantById = (nextId: BeholderVariantId) => {
+        this.selectedVariant = nextId;
+        this.callbacks.onPreviewVariant(nextId);
+        renderView();
+        this.titleBeholder?.setVariant(nextId, true);
+      };
+
+      host.querySelectorAll<HTMLButtonElement>('.variant-crest').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const nextId = btn.dataset.variant as BeholderVariantId;
+          if (!nextId) return;
+          selectVariantById(nextId);
+        });
+      });
+
+      const startBtn = host.querySelector<HTMLButtonElement>('#btn-start-run');
+      startBtn?.focus();
+      startBtn?.addEventListener('click', () => {
+        this.callbacks.onStartRun(seedInput?.value.trim() || undefined, this.selectedVariant, true);
+      });
+
+      host.querySelector<HTMLButtonElement>('#btn-back-main')?.addEventListener('click', () => {
+        this.callbacks.onUiClick();
+        activeView = 'main';
+        renderView();
+      });
+
+      host.querySelector<HTMLButtonElement>('#btn-open-options')?.addEventListener('click', () => {
+        this.callbacks.onUiClick();
+        this.openOptionsMenu(false);
+      });
+
+      host.querySelector<HTMLButtonElement>('#btn-open-codex')?.addEventListener('click', () => {
+        this.callbacks.onUiClick();
+        this.openCodex('eyes', false);
+      });
+
+      seedInput?.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          this.callbacks.onStartRun(seedInput.value.trim() || undefined, this.selectedVariant, true);
+        }
+      });
+
+      this.titleKeyHandler = (e: KeyboardEvent) => {
+        if (this.isAnyModalOpen()) return;
+        if (document.activeElement === seedInput) return;
+        if (e.code === 'Escape') {
+          e.preventDefault();
+          this.callbacks.onUiClick();
+          activeView = 'main';
+          renderView();
+        } else if (e.code === 'ArrowRight' || e.code === 'KeyD') {
+          e.preventDefault();
+          const idx = BEHOLDER_VARIANTS.findIndex((v) => v.id === this.selectedVariant);
+          const next = BEHOLDER_VARIANTS[(idx + 1) % BEHOLDER_VARIANTS.length];
+          selectVariantById(next.id);
+        } else if (e.code === 'ArrowLeft' || e.code === 'KeyA') {
+          e.preventDefault();
+          const idx = BEHOLDER_VARIANTS.findIndex((v) => v.id === this.selectedVariant);
+          const prev = BEHOLDER_VARIANTS[(idx - 1 + BEHOLDER_VARIANTS.length) % BEHOLDER_VARIANTS.length];
+          selectVariantById(prev.id);
+        } else if (e.code === 'ArrowDown' || e.code === 'KeyS') {
+          e.preventDefault();
+          const idx = BEHOLDER_VARIANTS.findIndex((v) => v.id === this.selectedVariant);
+          const next = BEHOLDER_VARIANTS[(idx + 3) % BEHOLDER_VARIANTS.length];
+          selectVariantById(next.id);
+        } else if (e.code === 'ArrowUp' || e.code === 'KeyW') {
+          e.preventDefault();
+          const idx = BEHOLDER_VARIANTS.findIndex((v) => v.id === this.selectedVariant);
+          const prev = BEHOLDER_VARIANTS[(idx - 3 + BEHOLDER_VARIANTS.length) % BEHOLDER_VARIANTS.length];
+          selectVariantById(prev.id);
+        }
+      };
+      window.addEventListener('keydown', this.titleKeyHandler);
+
+      this.wireTooltips(host);
+    };
+
+    renderView();
+  }
+
+  // =========================================================================
+  // 2. OPTIONS MENU DIALOG (Audio Sliders, Display Toggles & Controls Ledger)
+  // =========================================================================
+  openOptionsMenu(fromPause = false): void {
+    this.returnToPauseAfterSubdialog = fromPause;
+    if (this.pauseDialog.open) this.pauseDialog.close();
+    this.renderOptionsContents();
+    if (!this.optionsDialog.open) {
+      this.optionsDialog.showModal();
+    }
+  }
+
+  private renderOptionsContents(): void {
+    const s = this.settings;
+    const audio = this.callbacks.getAudioStatus();
+
+    this.optionsDialog.innerHTML = `
+      <div class="dialog-shell rpg-scroll">
+        <header class="dialog-header">
+          <div>
+            <h1 id="options-dialog-title">GRIMOIRE OF OPTIONS</h1>
+            <p class="dialog-sub">Tune Dungeon-Synth Acoustics, Visual Comfort &amp; Bindings</p>
+          </div>
+          <form method="dialog">
+            <button type="submit" class="rpg-btn" autofocus>CLOSE [ESC]</button>
+          </form>
+        </header>
+
+        <div class="options-grid">
+          <section class="options-panel">
+            <h2>AUDIO &amp; DUNGEON-SYNTH</h2>
+            <div class="now-playing-strip">
+              <span class="np-note">&#9834;</span>
+              <span>NOW PLAYING: <strong>${audio.trackTitle}</strong></span>
+              <button id="opt-toggle-bgm" type="button" class="rpg-btn tiny">${audio.musicEnabled ? 'BGM: ON' : 'BGM: OFF'}</button>
+            </div>
+
+            <div class="slider-row">
+              <div class="slider-meta">
+                <label for="opt-master-vol">MASTER VOLUME</label>
+                <output id="opt-master-out">${s.masterVolume}%</output>
+              </div>
+              <input id="opt-master-vol" type="range" min="0" max="100" step="1" value="${s.masterVolume}" />
+            </div>
+
+            <div class="slider-row">
+              <div class="slider-meta">
+                <label for="opt-music-vol">DUNGEON-SYNTH MUSIC</label>
+                <output id="opt-music-out">${s.musicVolume}%</output>
+              </div>
+              <input id="opt-music-vol" type="range" min="0" max="100" step="1" value="${s.musicVolume}" />
+            </div>
+
+            <div class="slider-row">
+              <div class="slider-meta">
+                <label for="opt-sfx-vol">COMBAT &amp; UI SFX</label>
+                <output id="opt-sfx-out">${s.sfxVolume}%</output>
+              </div>
+              <input id="opt-sfx-vol" type="range" min="0" max="100" step="1" value="${s.sfxVolume}" />
+            </div>
+
+            <div class="audio-quick-btns">
+              <button id="opt-test-sfx" type="button" class="rpg-btn tiny">TEST SFX CHIME</button>
+              <button id="opt-toggle-mute" type="button" class="rpg-btn tiny">${audio.muted ? 'UNMUTE ALL [M]' : 'MUTE ALL [M]'}</button>
+            </div>
+          </section>
+
+          <section class="options-panel">
+            <h2>DISPLAY &amp; TOOLTIPS</h2>
+            <label class="rpg-check-row">
+              <input id="opt-tooltips" type="checkbox" ${s.showItemTooltips ? 'checked' : ''} />
+              <div>
+                <strong>In-Dungeon Item Tooltips</strong>
+                <span>Show D&amp;D stat cards when floating near Eyes, Relics, Scrolls &amp; Altars</span>
+              </div>
+            </label>
+            <label class="rpg-check-row">
+              <input id="opt-shake" type="checkbox" ${s.screenShake ? 'checked' : ''} />
+              <div>
+                <strong>Camera Impact Shake</strong>
+                <span>Visceral screen shake on explosions, boss slams &amp; crits</span>
+              </div>
+            </label>
+            <label class="rpg-check-row">
+              <input id="opt-dmg-nums" type="checkbox" ${s.showDamageNumbers ? 'checked' : ''} />
+              <div>
+                <strong>Floating Combat Numbers</strong>
+                <span>Display hit damage, crits &amp; status popups in battle</span>
+              </div>
+            </label>
+            <label class="rpg-check-row">
+              <input id="opt-hostile-outlines" type="checkbox" ${s.hostileOutlines ? 'checked' : ''} />
+              <div>
+                <strong>Hostile Danger Outlines</strong>
+                <span>Highlight lethal enemy shots, beams, pools &amp; bomb zones in crimson</span>
+              </div>
+            </label>
+            <div class="slider-row">
+              <div class="slider-meta">
+                <label for="opt-player-opacity">PLAYER ATTACK OPACITY</label>
+                <output id="opt-player-opacity-out">${s.playerShotOpacity}%</output>
+              </div>
+              <input id="opt-player-opacity" type="range" min="45" max="100" step="1" value="${s.playerShotOpacity}" />
+            </div>
+            <label class="rpg-check-row">
+              <input id="opt-crt" type="checkbox" ${s.crtScanlines ? 'checked' : ''} />
+              <div>
+                <strong>Retro CRT Scanline Overlay</strong>
+                <span>Subtle nostalgic dungeon-monitor scanline texture</span>
+              </div>
+            </label>
+          </section>
+        </div>
+
+        <section class="options-panel controls-ledger">
+          <h2>ADVENTURER'S KEYBINDING LEDGER</h2>
+          <div class="controls-grid">
+            <div><kbd>WASD</kbd> Float (Low Hover)</div>
+            <div><kbd>MOUSE</kbd> / <kbd>ARROWS</kbd> 360&deg; Aim &amp; Fire</div>
+            <div><kbd>SPACE</kbd> / <kbd>RMB</kbd> Central Eye Active</div>
+            <div><kbd>Q</kbd> / <kbd>SHIFT</kbd> Plant Alchemical Bomb</div>
+            <div><kbd>F</kbd> Cast Held Scroll / Rune</div>
+            <div><kbd>E</kbd> Unlock Chest / Scroll / Altar</div>
+            <div><kbd>TAB</kbd> / <kbd>I</kbd> 8-Stalk Ocular Wheel</div>
+            <div><kbd>ESC</kbd> / <kbd>P</kbd> Pause Menu &middot; <kbd>M</kbd>/<kbd>N</kbd> Audio</div>
+          </div>
+        </section>
+
+        <footer class="dialog-footer">
+          <button id="opt-reset-defaults" type="button" class="rpg-btn">RESET DEFAULTS</button>
+          <form method="dialog">
+            <button type="submit" class="rpg-btn primary">SAVE &amp; CLOSE</button>
+          </form>
+        </footer>
+      </div>
+    `;
+
+    const bindSlider = (
+      id: string,
+      outId: string,
+      key: 'masterVolume' | 'musicVolume' | 'sfxVolume' | 'playerShotOpacity',
+      testOnChange = false,
+    ) => {
+      const input = this.optionsDialog.querySelector<HTMLInputElement>(`#${id}`);
+      const out = this.optionsDialog.querySelector<HTMLElement>(`#${outId}`);
+      if (!input) return;
+      this.syncRangeSlider(input, out);
+      input.addEventListener('input', () => {
+        this.syncRangeSlider(input, out);
+        this.settings = { ...this.settings, [key]: Number(input.value) };
+        this.callbacks.onSettingsChanged({ ...this.settings });
+      });
+      if (testOnChange) {
+        input.addEventListener('change', () => this.callbacks.onTestSfx());
+      }
+    };
+
+    bindSlider('opt-master-vol', 'opt-master-out', 'masterVolume');
+    bindSlider('opt-music-vol', 'opt-music-out', 'musicVolume');
+    bindSlider('opt-sfx-vol', 'opt-sfx-out', 'sfxVolume', true);
+    bindSlider('opt-player-opacity', 'opt-player-opacity-out', 'playerShotOpacity');
+
+    const bindCheck = (
+      id: string,
+      key: 'showItemTooltips' | 'screenShake' | 'showDamageNumbers' | 'crtScanlines' | 'hostileOutlines',
+    ) => {
+      const box = this.optionsDialog.querySelector<HTMLInputElement>(`#${id}`);
+      box?.addEventListener('change', () => {
+        this.callbacks.onUiClick();
+        this.settings = { ...this.settings, [key]: box.checked };
+        this.callbacks.onSettingsChanged({ ...this.settings });
+      });
+    };
+
+    bindCheck('opt-tooltips', 'showItemTooltips');
+    bindCheck('opt-shake', 'screenShake');
+    bindCheck('opt-dmg-nums', 'showDamageNumbers');
+    bindCheck('opt-hostile-outlines', 'hostileOutlines');
+    bindCheck('opt-crt', 'crtScanlines');
+
+    this.optionsDialog.querySelector<HTMLButtonElement>('#opt-test-sfx')?.addEventListener('click', () => {
+      this.callbacks.onTestSfx();
+    });
+    this.optionsDialog.querySelector<HTMLButtonElement>('#opt-toggle-bgm')?.addEventListener('click', () => {
+      this.callbacks.onToggleMusic();
+      this.renderOptionsContents();
+    });
+    this.optionsDialog.querySelector<HTMLButtonElement>('#opt-toggle-mute')?.addEventListener('click', () => {
+      this.callbacks.onToggleMute();
+      this.renderOptionsContents();
+    });
+    this.optionsDialog.querySelector<HTMLButtonElement>('#opt-reset-defaults')?.addEventListener('click', () => {
+      this.callbacks.onUiClick();
+      this.settings = { ...DEFAULT_SETTINGS };
+      this.callbacks.onSettingsChanged({ ...this.settings });
+      this.renderOptionsContents();
+    });
+  }
+
+  // =========================================================================
+  // 3. FULL-SCREEN IN-GAME PAUSE MENU DIALOG (Esc / P)
+  // =========================================================================
+  openPauseMenu(player: PlayerState, floor: FloorData, kills: number, seedCode: string): void {
+    this.activePlayer = player;
+    this.activeFloor = floor;
+    this.activeKills = kills;
+    this.activeSeed = seedCode;
+
+    this.renderPauseContents();
+
+    if (!this.pauseDialog.open) {
+      this.pauseDialog.showModal();
+    }
+  }
+
+  private renderPauseContents(focusSelector?: string): void {
+    const player = this.activePlayer;
+    const floor = this.activeFloor;
+    if (!player || !floor) return;
+
+    const kills = this.activeKills;
+    const seedCode = this.activeSeed;
+    const variant = VARIANT_BY_ID[player.variantId];
+    const audio = this.callbacks.getAudioStatus();
+    const lens = CENTRAL_LENSES[player.centralLens];
+    const curseInfo = floor.curse !== 'none' ? CURSE_LABELS[floor.curse] : null;
+    const eyeCount = player.slots.filter(Boolean).length;
+
+    const dmgPct = Math.round(getEffectiveDamageMult(player) * 100);
+    const ratePct = Math.round(getEffectiveFireRateMult(player) * 100);
+    const rangePct = Math.round(player.stats.rangeMult * 100);
+
+    const vitalityParts = [
+      player.maxRedHp > 0 ? `${formatHalfHearts(player.redHp)}/${formatHalfHearts(player.maxRedHp)} Blood` : '',
+      player.astralHp > 0 ? `${formatHalfHearts(player.astralHp)} Astral` : '',
+      player.boneArmor > 0 ? `${player.boneArmor} Bone` : '',
+      player.astralMantle ? 'Mantle Ready' : '',
+    ].filter(Boolean);
+
+    const equippedEyesHtml = player.slots
+      .map((eq, idx) => {
+        if (!eq) return '';
+        const def = EYE_DEFINITIONS[eq.id];
+        const tipId = `pause-eye-tip-${idx}-${eq.id}`;
+        const tierRoman = eq.tier === 1 ? 'I' : eq.tier === 2 ? 'II' : 'III';
+        return `
+          <button type="button" class="pause-item-chip" interestfor="${tipId}" popovertarget="${tipId}" popovertargetaction="show" style="border-color:${def.color}">
+            <img class="pixel-icon-img" src="${getEyeOrbDataUrl(eq.id)}" alt="${def.name}" width="22" height="22" />
+            <span class="pause-chip-label" style="color:${def.color}">${def.tierNames[eq.tier - 1]}</span>
+            <span class="pause-chip-meta">S${idx + 1} &middot; T${tierRoman}</span>
+          </button>
+          <div id="${tipId}" popover="hint" class="rpg-tooltip">
+            <div class="tip-head" style="color:${def.color}">
+              <img class="pixel-icon-img" src="${getEyeOrbDataUrl(eq.id)}" alt="" width="24" height="24" />
+              <div><strong>${def.tierNames[eq.tier - 1]}</strong><small>STALK ${idx + 1} (${SLOT_NAMES[idx]}) &middot; TIER ${tierRoman}</small></div>
+            </div>
+            <p class="tip-body">${def.description}</p>
+            <div class="tip-stats">
+              <span>DMG ${def.baseDamage}</span>
+              <span>CD ${def.baseCooldown.toFixed(2)}s</span>
+              <span>RNG ${def.range}</span>
+            </div>
+          </div>`;
+      })
+      .filter(Boolean)
+      .join('');
+
+    const lensReady = player.centralCharge >= player.centralMaxCharge;
+    const lensTipId = `pause-lens-tip-${lens.id}`;
+    const lensChipHtml = `
+      <button type="button" class="pause-item-chip" interestfor="${lensTipId}" popovertarget="${lensTipId}" popovertargetaction="show" style="border-color:${lens.color}">
+        <img class="pixel-icon-img" src="${getLensDataUrl(lens.id)}" alt="${lens.name}" width="22" height="22" />
+        <span class="pause-chip-label" style="color:${lens.color}">${lens.name}</span>
+        <span class="pause-chip-meta">${lensReady ? 'READY' : `${player.centralCharge}/${player.centralMaxCharge}`}</span>
+      </button>
+      <div id="${lensTipId}" popover="hint" class="rpg-tooltip">
+        <div class="tip-head" style="color:${lens.color}">
+          <img class="pixel-icon-img" src="${getLensDataUrl(lens.id)}" alt="" width="24" height="24" />
+          <div><strong>${lens.name}</strong><small>CENTRAL EYE &middot; ${player.centralCharge}/${player.centralMaxCharge} PIPS</small></div>
+        </div>
+        <p class="tip-body">${lens.description}</p>
+      </div>`;
+
+    const heldScrollHtml = player.heldScroll
+      ? (() => {
+          const sDef = SCROLL_DEFINITIONS[player.heldScroll];
+          return `
+            <div class="pause-scroll-row" style="border-left-color:${sDef.color}">
+              <img class="pixel-icon-img" src="${getScrollDataUrl(player.heldScroll)}" alt="" width="24" height="24" />
+              <div>
+                <strong style="color:${sDef.color}">${sDef.name}</strong>
+                <span>${sDef.description} &middot; Cast with <kbd>F</kbd></span>
+              </div>
+            </div>`;
+        })()
+      : `<p class="pause-empty-note">No Scroll or Rune carried &mdash; find one in chambers and cast with <kbd>F</kbd>.</p>`;
+
+    const synergiesHtml =
+      player.synergies.length > 0
+        ? player.synergies
+            .map(
+              (s) =>
+                `<span class="pause-syn-badge" style="border-color:${s.color};color:${s.color}">${s.name}</span>`,
+            )
+            .join('')
+        : `<span class="pause-empty-note">Place paired eyes adjacent on the Ocular Wheel to unlock synergies.</span>`;
+
+    const relicsHtml =
+      player.relicIds.length > 0
+        ? player.relicIds
+            .map((rid, idx) => {
+              const relic = RELIC_BY_ID[rid];
+              if (!relic) return '';
+              const tipId = `pause-relic-tip-${idx}-${rid}`;
+              return `
+                <button type="button" class="pause-item-chip compact" interestfor="${tipId}" popovertarget="${tipId}" popovertargetaction="show" style="border-color:${relic.color}">
+                  <img class="pixel-icon-img" src="${getRelicDataUrl(rid)}" alt="${relic.name}" width="20" height="20" />
+                  <span style="color:${relic.color}">${relic.name}</span>
+                </button>
+                <div id="${tipId}" popover="hint" class="rpg-tooltip">
+                  <div class="tip-head" style="color:${relic.color}">
+                    <img class="pixel-icon-img" src="${getRelicDataUrl(rid)}" alt="" width="24" height="24" />
+                    <div><strong>${relic.name}</strong><small>${relic.pactOnly ? 'ELDRITCH PACT RELIC' : 'PASSIVE OCULAR GRAFT'}</small></div>
+                  </div>
+                  <p class="tip-body">${relic.subtitle}</p>
+                </div>`;
+            })
+            .join('')
+        : `<span class="pause-empty-note">No relics grafted yet.</span>`;
+
+    this.pauseDialog.innerHTML = `
+      <div class="pause-fullscreen-wrap">
+        <section class="tome-frame pause-fullscreen-frame">
+          <div class="tome-rivet tl"></div>
+          <div class="tome-rivet tr"></div>
+          <div class="tome-rivet bl"></div>
+          <div class="tome-rivet br"></div>
+
+          <header class="pause-header">
+            <div class="pause-header-left">
+              <div class="pause-eyebrow">FLOOR ${floor.level} &middot; ${floor.biomeName.toUpperCase()}</div>
+              <h1 id="pause-dialog-title">EXPEDITION PAUSED</h1>
+              ${
+                curseInfo
+                  ? `<div class="pause-curse-badge" style="border-color:${curseInfo.color};color:${curseInfo.color}">${curseInfo.name} &mdash; ${curseInfo.subtitle}</div>`
+                  : ''
+              }
+            </div>
+
+            <div class="pause-header-right">
+              <div class="pause-seed-pill"><span>SEED</span><strong>${seedCode}</strong></div>
+              <div class="pause-audio-bar">
+                <span class="pause-track-label">&#9834; ${audio.trackTitle}</span>
+                <div class="pause-audio-btns">
+                  <button id="pause-btn-bgm" type="button" class="rpg-btn tiny">BGM: ${audio.musicEnabled ? 'ON' : 'OFF'}</button>
+                  <button id="pause-btn-mute" type="button" class="rpg-btn tiny">${audio.muted ? 'MUTED' : 'AUDIO: ON'}</button>
+                </div>
+              </div>
+            </div>
+          </header>
+
+          <div class="pause-grid">
+            <nav class="pause-nav-col" aria-label="Pause Menu Commands">
+              <div class="section-kicker">COMMAND</div>
+              <div class="pause-actions">
+                <form method="dialog">
+                  <button type="submit" class="rpg-btn primary full pause-nav-btn" autofocus>
+                    <span>RESUME DESCENT</span>
+                    <kbd>ESC</kbd>
+                  </button>
+                </form>
+                <button id="pause-btn-wheel" type="button" class="rpg-btn full pause-nav-btn">
+                  <span>8-STALK OCULAR WHEEL</span>
+                  <kbd>TAB</kbd>
+                </button>
+                <button id="pause-btn-codex" type="button" class="rpg-btn full pause-nav-btn">
+                  <span>ARCANE GRIMOIRE</span>
+                  <span class="btn-sub-tag">CODEX</span>
+                </button>
+                <button id="pause-btn-options" type="button" class="rpg-btn full pause-nav-btn">
+                  <span>OPTIONS &amp; AUDIO</span>
+                  <span class="btn-sub-tag">SETTINGS</span>
+                </button>
+                <div class="pause-nav-divider"></div>
+                <button id="pause-btn-restart" type="button" class="rpg-btn full pause-nav-btn">
+                  <span>RESTART RUN</span>
+                  <span class="btn-sub-tag">SAME SEED</span>
+                </button>
+                <button id="pause-btn-title" type="button" class="rpg-btn danger full pause-nav-btn">
+                  <span>RETURN TO MAIN MENU</span>
+                  <span class="btn-sub-tag">ABANDON</span>
+                </button>
+              </div>
+            </nav>
+
+            <div class="pause-status-col">
+              <div class="section-kicker">EXPEDITION CHRONICLE</div>
+
+              <div class="pause-vitals-grid">
+                <div class="pause-vital-card">
+                  <span>BEHOLDER</span>
+                  <strong style="color:${variant.accentColor}">${variant.name}</strong>
+                  <small>${variant.title}</small>
+                </div>
+                <div class="pause-vital-card">
+                  <span>VITALITY</span>
+                  <strong>${vitalityParts.join(' &middot; ') || '0'}</strong>
+                  <small>${player.explosionImmune ? 'Blast Immune' : player.stats.trueLevitation ? 'True Flight' : 'Abyssal Hover'}</small>
+                </div>
+                <div class="pause-vital-card">
+                  <span>RESOURCES</span>
+                  <strong>${player.teeth}T &middot; ${player.keys}K &middot; ${player.bombs}B</strong>
+                  <small>${kills} Foes Vanquished</small>
+                </div>
+              </div>
+
+              <div class="pause-stat-strip">
+                <div><span>POWER</span><strong>${dmgPct}%</strong></div>
+                <div><span>BLINK</span><strong>${ratePct}%</strong></div>
+                <div><span>REACH</span><strong>${rangePct}%</strong></div>
+                <div><span>SPEED</span><strong>${Math.round(player.stats.speed)}</strong></div>
+                <div><span>FLIGHT</span><strong>${player.stats.trueLevitation ? 'TRUE' : 'HOVER'}</strong></div>
+              </div>
+
+              <div class="pause-arsenal-box">
+                <div class="pause-sub-kicker">EQUIPPED EYES (${eyeCount}/8) &amp; CENTRAL LENS</div>
+                <div class="pause-chip-row">
+                  ${equippedEyesHtml}
+                  ${lensChipHtml}
+                </div>
+
+                <div class="pause-sub-kicker">HELD SCROLL / RUNE</div>
+                ${heldScrollHtml}
+
+                <div class="pause-split-panels">
+                  <div>
+                    <div class="pause-sub-kicker">SYNERGIES (${player.synergies.length})</div>
+                    <div class="pause-chip-row">${synergiesHtml}</div>
+                  </div>
+                  <div>
+                    <div class="pause-sub-kicker">GRAFTED RELICS (${player.relicIds.length})</div>
+                    <div class="pause-chip-row">${relicsHtml}</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <footer class="pause-controls-bar">
+            <span><kbd>WASD</kbd> Move</span>
+            <span><kbd>Mouse / Arrows</kbd> Aim &amp; Fire</span>
+            <span><kbd>Space / RMB</kbd> Central Eye</span>
+            <span><kbd>Q / Shift</kbd> Plant Bomb</span>
+            <span><kbd>F</kbd> Cast Scroll</span>
+            <span><kbd>E</kbd> Interact</span>
+            <span><kbd>Tab / I</kbd> Ocular Wheel</span>
+          </footer>
+        </section>
+      </div>
+    `;
+
+    this.pauseDialog.querySelector<HTMLButtonElement>('#pause-btn-bgm')?.addEventListener('click', () => {
+      this.callbacks.onToggleMusic();
+      this.renderPauseContents('#pause-btn-bgm');
+    });
+    this.pauseDialog.querySelector<HTMLButtonElement>('#pause-btn-mute')?.addEventListener('click', () => {
+      this.callbacks.onToggleMute();
+      this.renderPauseContents('#pause-btn-mute');
+    });
+    this.pauseDialog.querySelector<HTMLButtonElement>('#pause-btn-wheel')?.addEventListener('click', () => {
+      this.callbacks.onUiClick();
+      this.pauseDialog.close();
+      this.openWheel(player, floor);
+    });
+    this.pauseDialog.querySelector<HTMLButtonElement>('#pause-btn-codex')?.addEventListener('click', () => {
+      this.callbacks.onUiClick();
+      this.openCodex('eyes', true);
+    });
+    this.pauseDialog.querySelector<HTMLButtonElement>('#pause-btn-options')?.addEventListener('click', () => {
+      this.callbacks.onUiClick();
+      this.openOptionsMenu(true);
+    });
+    this.pauseDialog.querySelector<HTMLButtonElement>('#pause-btn-restart')?.addEventListener('click', () => {
+      this.callbacks.onUiClick();
+      this.pauseDialog.close();
+      this.callbacks.onRestartRun();
+    });
+    this.pauseDialog.querySelector<HTMLButtonElement>('#pause-btn-title')?.addEventListener('click', () => {
+      this.callbacks.onUiClick();
+      this.pauseDialog.close();
+      this.callbacks.onReturnToTitle();
+    });
+
+    this.wireTooltips(this.pauseDialog);
+
+    if (focusSelector) {
+      this.pauseDialog.querySelector<HTMLElement>(focusSelector)?.focus();
+    }
+  }
+
+  // =========================================================================
+  // 4. FULL-SCREEN 8-STALK OCULAR WHEEL & SYNAPTIC SYNERGY WORKSTATION
+  // =========================================================================
+  openWheel(player: PlayerState, floor: FloorData): void {
+    this.activePlayer = player;
+    this.activeFloor = floor;
+    this.selectedSlot = null;
+    this.wheelTab = 'build';
+    this.renderWheelContents();
+    if (!this.wheelDialog.open) {
+      this.wheelDialog.showModal();
+    }
+  }
+
+  private buildEyeInspectHtml(eyeId: EyeId, tier: 1 | 2 | 3, slotIndex?: number): string {
+    const p = this.activePlayer;
+    const def = EYE_DEFINITIONS[eyeId];
+    const tierRoman = tier === 1 ? 'I' : tier === 2 ? 'II' : 'III';
+    const tierDmgScale = tier === 1 ? 1 : tier === 2 ? 1.38 : 1.78;
+    const tierCdScale = tier === 1 ? 1 : tier === 2 ? 0.88 : 0.78;
+    const effDmg = p ? Math.round(def.baseDamage * tierDmgScale * getEffectiveDamageMult(p) * 10) / 10 : def.baseDamage;
+    const effCd = p
+      ? Math.max(0.11, (def.baseCooldown * tierCdScale) / getEffectiveFireRateMult(p))
+      : def.baseCooldown;
+    const effRange = p ? Math.round(def.range * p.stats.rangeMult) : def.range;
+
+    const ownedEyes = p
+      ? new Set(p.slots.filter((s): s is NonNullable<typeof s> => s !== null).map((s) => s.id))
+      : new Set<EyeId>();
+
+    const relatedSyns = SYNERGY_RULES.filter((r) => r.eyeA === eyeId || r.eyeB === eyeId);
+    const synHtml = relatedSyns
+      .map((r) => {
+        const partnerId = r.eyeA === eyeId ? r.eyeB : r.eyeA;
+        const partnerDef = EYE_DEFINITIONS[partnerId];
+        const isActive = Boolean(p?.synergies.some((s) => s.id === r.id));
+        const hasPartner = ownedEyes.has(partnerId);
+        const stateTag = isActive ? 'ACTIVE' : hasPartner ? 'PLACE ADJACENT' : 'SEEK';
+        const stateCls = isActive ? 'is-active' : hasPartner ? 'is-ready' : 'is-locked';
+        return `
+          <span class="inspect-syn-tag ${stateCls}" style="border-color:${r.color};color:${r.color}">
+            <img class="pixel-icon-img" src="${getEyeOrbDataUrl(partnerId)}" alt="" width="16" height="16" />
+            <span>+ ${partnerDef.name} &rarr; <strong>${r.name}</strong></span>
+            <em>${stateTag}</em>
+          </span>`;
+      })
+      .join('');
+
+    return `
+      <div class="inspect-head">
+        <img class="pixel-icon-img inspect-icon" src="${getEyeOrbDataUrl(eyeId)}" alt="" width="38" height="38" />
+        <div>
+          <strong style="color:${def.color}">${def.tierNames[tier - 1]} <span class="tier-badge">TIER ${tierRoman}</span></strong>
+          <small>${def.archetype.toUpperCase()}${slotIndex !== undefined ? ` &middot; STALK ${slotIndex + 1} (${SLOT_NAMES[slotIndex]})` : ''}</small>
+        </div>
+      </div>
+      <p class="inspect-desc">${def.description}</p>
+      <div class="inspect-stat-row">
+        <span>DMG <strong>${effDmg}</strong></span>
+        <span>COOLDOWN <strong>${effCd.toFixed(2)}s</strong></span>
+        <span>RANGE <strong>${effRange}</strong></span>
+        <span>TARGETING <strong>${def.autoTrackRear ? 'AUTO-REAR' : 'AIMED'}</strong></span>
+      </div>
+      <div class="inspect-tiers">
+        <div class="${tier >= 2 ? 'unlocked' : ''}">${tier >= 2 ? '&#10003;' : '&bull;'} <strong>Tier II:</strong> ${def.tierBonuses[0]}</div>
+        <div class="${tier >= 3 ? 'unlocked' : ''}">${tier >= 3 ? '&#10003;' : '&bull;'} <strong>Tier III:</strong> ${def.tierBonuses[1]}</div>
+      </div>
+      ${synHtml ? `<div class="inspect-syns">${synHtml}</div>` : ''}
+    `;
+  }
+
+  private buildLensInspectHtml(lensId: CentralLensId, charge?: number): string {
+    const lens = CENTRAL_LENSES[lensId];
+    return `
+      <div class="inspect-head">
+        <img class="pixel-icon-img inspect-icon" src="${getLensDataUrl(lensId)}" alt="" width="38" height="38" />
+        <div>
+          <strong style="color:${lens.color}">${lens.name} <span class="tier-badge">CENTRAL EYE</span></strong>
+          <small>ACTIVATE WITH [SPACE] OR [RMB]${charge !== undefined ? ` &middot; ${charge}/${lens.maxCharge} PIPS` : ''}</small>
+        </div>
+      </div>
+      <p class="inspect-desc">${lens.description}</p>
+      <div class="inspect-stat-row">
+        <span>CHARGE <strong>${lens.maxCharge} PIPS</strong></span>
+        <span>DURATION <strong>${lens.duration.toFixed(1)}s</strong></span>
+      </div>
+    `;
+  }
+
+  private buildRelicInspectHtml(relicId: string): string {
+    const relic = RELIC_BY_ID[relicId];
+    if (!relic) return '';
+    return `
+      <div class="inspect-head">
+        <img class="pixel-icon-img inspect-icon" src="${getRelicDataUrl(relicId)}" alt="" width="38" height="38" />
+        <div>
+          <strong style="color:${relic.color}">${relic.name}</strong>
+          <small>${relic.pactOnly ? 'ELDRITCH PACT RELIC' : 'PASSIVE OCULAR GRAFT'}</small>
+        </div>
+      </div>
+      <p class="inspect-desc">${relic.subtitle}</p>
+    `;
+  }
+
+  private buildScrollInspectHtml(scrollId: ScrollId): string {
+    const def = SCROLL_DEFINITIONS[scrollId];
+    return `
+      <div class="inspect-head">
+        <img class="pixel-icon-img inspect-icon" src="${getScrollDataUrl(scrollId)}" alt="" width="38" height="38" />
+        <div>
+          <strong style="color:${def.color}">${def.name}</strong>
+          <small>${def.isRune ? 'SINGLE-USE RUNE' : 'SINGLE-USE SCROLL'} &middot; CAST WITH [F]</small>
+        </div>
+      </div>
+      <p class="inspect-desc">${def.description}</p>
+    `;
+  }
+
+  private autoLinkSynergy(player: PlayerState, eyeA: EyeId, eyeB: EyeId): boolean {
+    const idxA = player.slots.findIndex((s) => s?.id === eyeA);
+    const idxB = player.slots.findIndex((s) => s?.id === eyeB);
+    if (idxA === -1 || idxB === -1 || idxA === idxB) return false;
+    const distSlots = Math.min(Math.abs(idxA - idxB), 8 - Math.abs(idxA - idxB));
+    if (distSlots === 1) return false;
+
+    const moves: [number, number][] = [
+      [idxB, (idxA + 1) % 8],
+      [idxB, (idxA + 7) % 8],
+      [idxA, (idxB + 1) % 8],
+      [idxA, (idxB + 7) % 8],
+    ];
+    let bestMove: [number, number] = moves[0];
+    let bestScore = -999;
+
+    for (const [from, to] of moves) {
+      if (from === to) continue;
+      const sim = [...player.slots];
+      const tmp = sim[from];
+      sim[from] = sim[to];
+      sim[to] = tmp;
+      const synScore = evaluateSynergies(sim).length * 10 + (player.slots[to] === null ? 3 : 0);
+      if (synScore > bestScore) {
+        bestScore = synScore;
+        bestMove = [from, to];
+      }
+    }
+
+    swapSlots(player, bestMove[0], bestMove[1]);
+    return true;
+  }
+
+  private renderWheelContents(focusSelector?: string): void {
+    const p = this.activePlayer;
+    const f = this.activeFloor;
+    if (!p || !f) return;
+
+    const variant = VARIANT_BY_ID[p.variantId];
+    const lens = CENTRAL_LENSES[p.centralLens];
+    const dmgPct = Math.round(getEffectiveDamageMult(p) * 100);
+    const ratePct = Math.round(getEffectiveFireRateMult(p) * 100);
+    const rangePct = Math.round(p.stats.rangeMult * 100);
+    const eyeCount = p.slots.filter(Boolean).length;
+
+    const ownedEyeSlots = new Map<EyeId, number[]>();
+    p.slots.forEach((s, idx) => {
+      if (!s) return;
+      const arr = ownedEyeSlots.get(s.id) ?? [];
+      arr.push(idx);
+      ownedEyeSlots.set(s.id, arr);
+    });
+
+    const activeSynSlotIndices = new Set<number>();
+    const activeSynIds = new Set<string>();
+    for (const syn of p.synergies) {
+      activeSynSlotIndices.add(syn.slotA);
+      activeSynSlotIndices.add(syn.slotB);
+      activeSynIds.add(syn.id);
+    }
+
+    // Compute swap outcome hints when a socket is selected!
+    const swapDelta = new Map<number, 'gain' | 'break' | 'neutral'>();
+    if (this.selectedSlot !== null) {
+      const curCount = p.synergies.length;
+      for (let i = 0; i < 8; i++) {
+        if (i === this.selectedSlot) continue;
+        const sim = [...p.slots];
+        const tmp = sim[this.selectedSlot];
+        sim[this.selectedSlot] = sim[i];
+        sim[i] = tmp;
+        const nextSyns = evaluateSynergies(sim);
+        if (nextSyns.length > curCount) {
+          swapDelta.set(i, 'gain');
+        } else if (nextSyns.length < curCount) {
+          swapDelta.set(i, 'break');
+        } else {
+          swapDelta.set(i, 'neutral');
+        }
+      }
+    }
+
+    // Find owned pairs that aren't linked yet!
+    const readyToLink = SYNERGY_RULES.filter(
+      (r) => ownedEyeSlots.has(r.eyeA) && ownedEyeSlots.has(r.eyeB) && !activeSynIds.has(r.id),
+    );
+
+    // Compact 356x356 Astrolabe Wheel Geometry — fits entire screen at 720p+ with ZERO page scroll!
+    const size = 356;
+    const cx = 178;
+    const cy = 178;
+    const rad = 128;
+    const angles = [
+      -Math.PI / 2,
+      -Math.PI / 4,
+      0,
+      Math.PI / 4,
+      Math.PI / 2,
+      (3 * Math.PI) / 4,
+      Math.PI,
+      (-3 * Math.PI) / 4,
+    ];
+
+    const spokeLines = angles
+      .map((a) => {
+        const x1 = cx + Math.cos(a) * 54;
+        const y1 = cy + Math.sin(a) * 54;
+        const x2 = cx + Math.cos(a) * rad;
+        const y2 = cy + Math.sin(a) * rad;
+        return `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="#312945" stroke-width="1.5" stroke-dasharray="3 4" />`;
+      })
+      .join('');
+
+    const svgSynArcs = p.synergies
+      .map((syn) => {
+        const a1 = angles[syn.slotA];
+        const a2 = angles[syn.slotB];
+        const x1 = cx + Math.cos(a1) * rad;
+        const y1 = cy + Math.sin(a1) * rad;
+        const x2 = cx + Math.cos(a2) * rad;
+        const y2 = cy + Math.sin(a2) * rad;
+        const mx = (x1 + x2) / 2;
+        const my = (y1 + y2) / 2;
+        return `
+          <line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${syn.color}" stroke-width="10" stroke-opacity="0.28" stroke-linecap="round" />
+          <line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${syn.color}" stroke-width="3.5" stroke-linecap="round" />
+          <circle cx="${mx.toFixed(1)}" cy="${my.toFixed(1)}" r="5" fill="#0d0a17" stroke="${syn.color}" stroke-width="2" />
+          <circle cx="${mx.toFixed(1)}" cy="${my.toFixed(1)}" r="2" fill="#ffffff" />
+        `;
+      })
+      .join('');
+
+    const slotShortLabels = ['TOP', 'UP-R', 'RIGHT', 'DN-R', 'REAR', 'DN-L', 'LEFT', 'UP-L'];
+    const shortArchMap: Record<EyeId, string> = {
+      amber: 'BOLT',
+      cinder: 'FLAME',
+      rime: 'FROST',
+      bile: 'ACID',
+      tempest: 'CHAIN',
+      void: 'BEAM',
+      ossuary: 'STONE',
+      sovereign: 'SLAM',
+      enthrall: 'CHARM',
+      leech: 'DRAIN',
+      hive: 'SWARM',
+      mirror: 'BOUNCE',
+      nova: 'DISC',
+      gravity: 'WELL',
+      thorn: 'BARBS',
+      mortar: 'BLAST',
+      chronos: 'STASIS',
+      wraith: 'PHASE',
+      hex: 'CURSE',
+      halo: 'ORBIT',
+    };
+
+    const slotButtons = p.slots
+      .map((eq, i) => {
+        const a = angles[i];
+        const left = Math.round(cx + Math.cos(a) * rad - 41);
+        const top = Math.round(cy + Math.sin(a) * rad - 34);
+        const selected = this.selectedSlot === i;
+        const isLinkedSlot = activeSynSlotIndices.has(i);
+        const delta = swapDelta.get(i);
+        const def = eq ? EYE_DEFINITIONS[eq.id] : null;
+        const shortName = def ? (def.id === 'enthrall' ? 'Enthrall' : def.name.split(' ')[0]) : '';
+        const borderCol = selected
+          ? '#ffffff'
+          : delta === 'gain'
+            ? '#6bffa3'
+            : def
+              ? def.color
+              : '#4b435e';
+
+        const classes = [
+          'wheel-slot-btn',
+          selected ? 'selected' : '',
+          eq ? 'filled' : 'empty',
+          isLinkedSlot ? 'linked' : '',
+          delta === 'gain' ? 'synergy-gain' : '',
+          delta === 'break' ? 'synergy-break' : '',
+        ]
+          .filter(Boolean)
+          .join(' ');
+
+        const actionBadge =
+          delta === 'gain'
+            ? `<span class="slot-delta gain">&#9733; LINK!</span>`
+            : delta === 'break'
+              ? `<span class="slot-delta break">BREAKS</span>`
+              : '';
+
+        return `
+          <button
+            type="button"
+            class="${classes}"
+            data-slot="${i}"
+            style="left:${left}px; top:${top}px; border-color:${borderCol}; --slot-glow:${def ? def.color : '#5c5270'};"
+            aria-label="${def && eq ? `Stalk ${i + 1}: ${def.tierNames[eq.tier - 1]} Tier ${eq.tier}` : `Stalk ${i + 1}: Empty`}"
+          >
+            <span class="slot-idx">${i + 1}</span>
+            ${eq ? `<span class="slot-tier t${eq.tier}">T${eq.tier}</span>` : `<span class="slot-dir">${slotShortLabels[i]}</span>`}
+            ${actionBadge}
+            ${
+              def && eq
+                ? `<img class="pixel-icon-img" src="${getEyeOrbDataUrl(eq.id)}" alt="" width="24" height="24" />
+                   <span class="slot-name" style="color:${def.color}">${shortName}</span>
+                   <span class="slot-arch">${def.autoTrackRear ? 'AUTO' : shortArchMap[eq.id]}</span>`
+                : `<span class="slot-empty">EMPTY</span>
+                   <span class="slot-arch">SOCKET</span>`
+            }
+          </button>
+        `;
+      })
+      .join('');
+
+    const chargePips = Array.from({ length: p.centralMaxCharge }, (_, idx) => {
+      const filled = idx < p.centralCharge;
+      return `<span class="core-pip ${filled ? 'filled' : ''}" style="${filled ? `background:${lens.color};box-shadow:0 0 6px ${lens.color};` : ''}"></span>`;
+    }).join('');
+
+    const defaultSlot =
+      this.selectedSlot !== null && p.slots[this.selectedSlot]
+        ? { idx: this.selectedSlot, eq: p.slots[this.selectedSlot]! }
+        : (() => {
+            const idx = p.slots.findIndex((s) => s !== null);
+            return idx !== -1 ? { idx, eq: p.slots[idx]! } : null;
+          })();
+    const defaultInspect = defaultSlot
+      ? this.buildEyeInspectHtml(defaultSlot.eq.id, defaultSlot.eq.tier, defaultSlot.idx)
+      : this.buildLensInspectHtml(p.centralLens, p.centralCharge);
+
+    const selectedEq = this.selectedSlot !== null ? p.slots[this.selectedSlot] : null;
+    const headerPrompt =
+      this.selectedSlot !== null
+        ? `<span class="wheel-move-prompt">MOVING STALK ${this.selectedSlot + 1}${selectedEq ? ` (${EYE_DEFINITIONS[selectedEq.id].name})` : ' (Empty)'} &mdash; Click any destination socket to swap${Array.from(swapDelta.values()).includes('gain') ? ' (<strong style="color:#6bffa3">&#9733; LINK!</strong> activates a synergy!)' : ''}.</span>`
+        : `Click any two sockets to rearrange your 8 stalks &middot; Place paired eyes <strong>side-by-side</strong> on the ring to ignite Synaptic Synergies.`;
+
+    const readyBannerHtml =
+      readyToLink.length > 0
+        ? `
+          <div class="wheel-ready-banner">
+            <div class="ready-banner-head">
+              <strong>&#9889; ${readyToLink.length} SYNERGY ${readyToLink.length === 1 ? 'PAIR' : 'PAIRS'} READY TO LINK!</strong>
+              <span>You own both eyes, but they are not adjacent on the wheel yet.</span>
+            </div>
+            <div class="ready-pair-list">
+              ${readyToLink
+                .map((r) => {
+                  const sA = (ownedEyeSlots.get(r.eyeA)?.[0] ?? 0) + 1;
+                  const sB = (ownedEyeSlots.get(r.eyeB)?.[0] ?? 0) + 1;
+                  const eA = EYE_DEFINITIONS[r.eyeA];
+                  const eB = EYE_DEFINITIONS[r.eyeB];
+                  return `
+                    <div class="ready-pair-row" style="border-left-color:${r.color}">
+                      <div class="ready-pair-info">
+                        <img class="pixel-icon-img" src="${getEyeOrbDataUrl(r.eyeA)}" alt="" width="20" height="20" />
+                        <span style="color:${eA.color}">${eA.name} (S${sA})</span>
+                        <em>+</em>
+                        <img class="pixel-icon-img" src="${getEyeOrbDataUrl(r.eyeB)}" alt="" width="20" height="20" />
+                        <span style="color:${eB.color}">${eB.name} (S${sB})</span>
+                        <em>&rarr;</em>
+                        <strong style="color:${r.color}">${r.name}</strong>
+                      </div>
+                      <button type="button" class="rpg-btn tiny primary auto-link-btn" data-link-a="${r.eyeA}" data-link-b="${r.eyeB}">AUTO-LINK</button>
+                    </div>`;
+                })
+                .join('')}
+            </div>
+          </div>`
+        : '';
+
+    const activeSynHtml =
+      p.synergies.length > 0
+        ? p.synergies
+            .map((s) => {
+              const rule = SYNERGY_RULES.find((r) => r.id === s.id);
+              const iconsHtml = rule
+                ? `<div class="syn-card-icons">
+                     <img class="pixel-icon-img" src="${getEyeOrbDataUrl(rule.eyeA)}" alt="" width="24" height="24" />
+                     <span class="syn-plus">+</span>
+                     <img class="pixel-icon-img" src="${getEyeOrbDataUrl(rule.eyeB)}" alt="" width="24" height="24" />
+                   </div>`
+                : '';
+              return `
+                <button type="button" class="syn-card inspectable" data-inspect-type="synergy" data-inspect-id="${s.id}" style="border-left-color:${s.color}">
+                  ${iconsHtml}
+                  <div class="syn-card-body">
+                    <div class="syn-card-head">
+                      <strong style="color:${s.color}">${s.name}</strong>
+                      <span class="syn-stalk-pill">STALK ${s.slotA + 1} &harr; STALK ${s.slotB + 1}</span>
+                    </div>
+                    <p>${s.description}</p>
+                  </div>
+                </button>`;
+            })
+            .join('')
+        : `<p class="wheel-empty-note">No active synergies yet. Place compatible eyes in adjacent stalks on the wheel (for example: Stalk 1 &amp; Stalk 2, or Stalk 8 &amp; Stalk 1) to spark a glowing link.</p>`;
+
+    // Sort all 12 recipes cleanly: Active -> Ready -> 1/2 Owned -> Unowned
+    const sortedRecipes = [...SYNERGY_RULES].sort((a, b) => {
+      const score = (r: (typeof SYNERGY_RULES)[number]): number => {
+        if (activeSynIds.has(r.id)) return 3;
+        const hA = ownedEyeSlots.has(r.eyeA);
+        const hB = ownedEyeSlots.has(r.eyeB);
+        if (hA && hB) return 2;
+        if (hA || hB) return 1;
+        return 0;
+      };
+      return score(b) - score(a);
+    });
+
+    const recipesHtml = sortedRecipes
+      .map((r) => {
+        const hasA = ownedEyeSlots.has(r.eyeA);
+        const hasB = ownedEyeSlots.has(r.eyeB);
+        const isLinked = activeSynIds.has(r.id);
+        const isReady = hasA && hasB && !isLinked;
+        const isPartial = hasA !== hasB;
+        const eA = EYE_DEFINITIONS[r.eyeA];
+        const eB = EYE_DEFINITIONS[r.eyeB];
+
+        const statusClass = isLinked ? 'linked' : isReady ? 'ready' : isPartial ? 'partial' : 'locked';
+        const statusLabel = isLinked ? 'ACTIVE' : isReady ? 'READY!' : isPartial ? '1 / 2' : 'LOCKED';
+
+        return `
+          <div class="recipe-card ${statusClass}" data-inspect-type="synergy" data-inspect-id="${r.id}" tabindex="0" role="button" style="--syn-col:${r.color}">
+            <div class="recipe-card-top">
+              <strong style="color:${r.color}">${r.name}</strong>
+              <div class="recipe-top-right">
+                ${
+                  isReady
+                    ? `<button type="button" class="rpg-btn tiny primary auto-link-btn" data-link-a="${r.eyeA}" data-link-b="${r.eyeB}">LINK</button>`
+                    : `<span class="recipe-badge ${statusClass}">${statusLabel}</span>`
+                }
+              </div>
+            </div>
+            <div class="recipe-pair">
+              <span class="recipe-eye ${hasA ? 'owned' : ''}" style="--eye-col:${eA.color}">
+                <img class="pixel-icon-img" src="${getEyeOrbDataUrl(r.eyeA)}" alt="" width="16" height="16" />
+                ${eA.name.split(' ')[0]}
+              </span>
+              <span class="recipe-plus">+</span>
+              <span class="recipe-eye ${hasB ? 'owned' : ''}" style="--eye-col:${eB.color}">
+                <img class="pixel-icon-img" src="${getEyeOrbDataUrl(r.eyeB)}" alt="" width="16" height="16" />
+                ${eB.name.split(' ')[0]}
+              </span>
+            </div>
+            <p class="recipe-desc">${r.description}</p>
+          </div>`;
+      })
+      .join('');
+
+    const relicsHtml =
+      p.relicIds.length > 0
+        ? p.relicIds
+            .map((id) => {
+              const r = RELIC_BY_ID[id];
+              if (!r) return '';
+              return `
+                <button type="button" class="relic-pill inspectable" data-inspect-type="relic" data-inspect-id="${id}" style="border-left-color:${r.color}">
+                  <img class="pixel-icon-img" src="${getRelicDataUrl(id)}" alt="" width="26" height="26" />
+                  <div><strong style="color:${r.color}">${r.name}</strong><span>${r.subtitle}</span></div>
+                </button>`;
+            })
+            .join('')
+        : `<p class="wheel-empty-note">No Ocular Relics grafted yet. Explore Reliquaries, Shops, Secret Chambers, Hero Parties &amp; Bosses.</p>`;
+
+    const heldScrollHtml = p.heldScroll
+      ? (() => {
+          const sd = SCROLL_DEFINITIONS[p.heldScroll!];
+          return `
+            <button type="button" class="held-scroll-pill inspectable" data-inspect-type="scroll" data-inspect-id="${p.heldScroll}" style="border-left-color:${sd.color}">
+              <img class="pixel-icon-img" src="${getScrollDataUrl(p.heldScroll)}" alt="" width="24" height="24" />
+              <div>
+                <strong style="color:${sd.color}">${sd.name} <kbd>F</kbd></strong>
+                <span>${sd.description}</span>
+              </div>
+            </button>`;
+        })()
+      : '';
+
+    const recipeTabBadge =
+      readyToLink.length > 0
+        ? `<span class="tab-pill ready">&#9889; ${readyToLink.length} READY</span>`
+        : p.synergies.length > 0
+          ? `<span class="tab-pill active">${p.synergies.length} ACTIVE</span>`
+          : `<span class="tab-pill">${SYNERGY_RULES.length}</span>`;
+
+    const tabPanelContent =
+      this.wheelTab === 'recipes'
+        ? `
+          <div class="wheel-tab-pane rpg-scroll">
+            <div class="wheel-section-head">
+              <h2>ALL ${SYNERGY_RULES.length} SYNAPTIC SYNERGY RECIPES</h2>
+              <span class="wheel-section-hint">Place paired eyes side-by-side on the wheel to ignite</span>
+            </div>
+            <div class="recipe-grid">${recipesHtml}</div>
+          </div>`
+        : `
+          <div class="wheel-tab-pane rpg-scroll">
+            ${heldScrollHtml ? `<section class="wheel-section"><h2>HELD SCROLL / RUNE</h2>${heldScrollHtml}</section>` : ''}
+
+            <section class="wheel-section">
+              <div class="wheel-section-head">
+                <h2>ACTIVE SYNERGIES (${p.synergies.length})</h2>
+                <div class="wheel-section-actions">
+                  ${p.stats.twinLinkedNerve ? `<span class="syn-power-boost">TWIN-LINKED: 1.5&times;</span>` : ''}
+                  <button type="button" class="rpg-btn tiny wheel-jump-recipes">VIEW ALL ${SYNERGY_RULES.length} RECIPES &rarr;</button>
+                </div>
+              </div>
+              <div class="syn-list">${activeSynHtml}</div>
+            </section>
+
+            <section class="wheel-section">
+              <h2>GRAFTED OCULAR RELICS (${p.relicIds.length})</h2>
+              <div class="relic-grid">${relicsHtml}</div>
+            </section>
+          </div>`;
+
+    this.wheelDialog.innerHTML = `
+      <div class="wheel-fullscreen-wrap">
+        <section class="tome-frame wheel-fullscreen-frame">
+          <div class="tome-rivet tl"></div>
+          <div class="tome-rivet tr"></div>
+          <div class="tome-rivet bl"></div>
+          <div class="tome-rivet br"></div>
+
+          <header class="wheel-header">
+            <div class="wheel-header-left">
+              <div class="wheel-eyebrow">
+                FLOOR ${f.level} &middot; ${f.biomeName.toUpperCase()} &middot;
+                <span style="color:${variant.accentColor}">${variant.name}</span>
+              </div>
+              <h1 id="wheel-dialog-title">8-STALK OCULAR WHEEL</h1>
+              <p class="wheel-sub">${headerPrompt}</p>
+            </div>
+            <div class="header-btn-group">
+              <button id="wheel-open-codex" type="button" class="rpg-btn">ARCANE GRIMOIRE</button>
+              <form method="dialog">
+                <button type="submit" class="rpg-btn primary" autofocus>RESUME <kbd>TAB</kbd></button>
+              </form>
+            </div>
+          </header>
+
+          <div class="wheel-stage-layout">
+            <div class="wheel-left-col">
+              <div class="wheel-stage-box">
+                <div class="wheel-stage" style="width:${size}px; height:${size}px;">
+                  <svg class="wheel-svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" aria-hidden="true">
+                    <circle cx="${cx}" cy="${cy}" r="166" fill="none" stroke="#302845" stroke-width="1.5" />
+                    <circle cx="${cx}" cy="${cy}" r="${rad}" fill="none" stroke="#574a73" stroke-width="2" stroke-dasharray="6 6" />
+                    <circle cx="${cx}" cy="${cy}" r="62" fill="none" stroke="#3a3052" stroke-width="1.5" />
+                    ${spokeLines}
+                    ${svgSynArcs}
+                  </svg>
+                  <button type="button" class="wheel-center-core" id="wheel-central-btn" style="border-color:${lens.color}">
+                    <img class="pixel-icon-img" src="${getLensDataUrl(p.centralLens)}" alt="" width="26" height="26" />
+                    <strong style="color:${lens.color}">${lens.name}</strong>
+                    <div class="core-pip-row">${chargePips}</div>
+                    <span class="core-charge">${p.centralCharge}/${p.centralMaxCharge} PIPS &middot; [SPC]</span>
+                  </button>
+                  ${slotButtons}
+                </div>
+                <div class="wheel-legend">
+                  <span><i class="leg-dot active"></i> Active Link</span>
+                  <span><i class="leg-dot gain"></i> Swap Forms Synergy</span>
+                  <span><i class="leg-dot selected"></i> Selected</span>
+                </div>
+              </div>
+
+              <aside id="wheel-inspect-card" class="inspect-card rpg-scroll" aria-live="polite">
+                ${defaultInspect}
+              </aside>
+            </div>
+
+            <div class="wheel-ledger-col">
+              <div class="wheel-stat-strip">
+                <div><span>EYES</span><strong>${eyeCount}/8</strong></div>
+                <div><span>POWER</span><strong>${dmgPct}%</strong></div>
+                <div><span>BLINK</span><strong>${ratePct}%</strong></div>
+                <div><span>REACH</span><strong>${rangePct}%</strong></div>
+                <div><span>SPEED</span><strong>${Math.round(p.stats.speed)}</strong></div>
+                <div><span>FLIGHT</span><strong>${p.stats.trueLevitation ? 'TRUE' : 'HOVER'}</strong></div>
+              </div>
+
+              ${readyBannerHtml}
+
+              <div class="wheel-tabs" role="tablist" aria-label="Ocular Wheel Views">
+                <button
+                  type="button"
+                  role="tab"
+                  class="wheel-tab-btn ${this.wheelTab === 'build' ? 'active' : ''}"
+                  aria-selected="${this.wheelTab === 'build' ? 'true' : 'false'}"
+                  data-wheel-tab="build"
+                >
+                  <span>BUILD &amp; ACTIVE</span>
+                  <span class="tab-pill">${p.synergies.length} SYN &middot; ${p.relicIds.length} REL</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  class="wheel-tab-btn ${this.wheelTab === 'recipes' ? 'active' : ''}"
+                  aria-selected="${this.wheelTab === 'recipes' ? 'true' : 'false'}"
+                  data-wheel-tab="recipes"
+                >
+                  <span>SYNERGY RECIPES</span>
+                  ${recipeTabBadge}
+                </button>
+              </div>
+
+              ${tabPanelContent}
+            </div>
+          </div>
+        </section>
+      </div>
+    `;
+
+    const inspectCard = this.wheelDialog.querySelector<HTMLElement>('#wheel-inspect-card');
+    const setInspect = (html: string) => {
+      if (inspectCard) inspectCard.innerHTML = html;
+    };
+
+    // Tab switching (stays cleanly inside full-viewport workstation!)
+    this.wheelDialog.querySelectorAll<HTMLButtonElement>('[data-wheel-tab]').forEach((tabBtn) => {
+      tabBtn.addEventListener('click', () => {
+        const nextTab = tabBtn.dataset.wheelTab as 'build' | 'recipes' | undefined;
+        if (!nextTab || nextTab === this.wheelTab) return;
+        this.callbacks.onUiClick();
+        this.wheelTab = nextTab;
+        this.renderWheelContents(`[data-wheel-tab="${nextTab}"]`);
+      });
+    });
+
+    this.wheelDialog.querySelector<HTMLButtonElement>('.wheel-jump-recipes')?.addEventListener('click', () => {
+      this.callbacks.onUiClick();
+      this.wheelTab = 'recipes';
+      this.renderWheelContents('[data-wheel-tab="recipes"]');
+    });
+
+    // One-click AUTO-LINK buttons for unlinked owned pairs (stopPropagation prevents bubbling to recipe card)
+    this.wheelDialog.querySelectorAll<HTMLButtonElement>('.auto-link-btn').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const a = btn.dataset.linkA as EyeId | undefined;
+        const b = btn.dataset.linkB as EyeId | undefined;
+        if (!a || !b) return;
+        if (this.autoLinkSynergy(p, a, b)) {
+          this.selectedSlot = null;
+          this.callbacks.onWheelChanged();
+          this.renderWheelContents();
+        }
+      });
+    });
+
+    // Inspect Central Eye Lens on hover/focus/click
+    const centralBtn = this.wheelDialog.querySelector<HTMLButtonElement>('#wheel-central-btn');
+    const showLens = () => setInspect(this.buildLensInspectHtml(p.centralLens, p.centralCharge));
+    centralBtn?.addEventListener('pointerenter', showLens);
+    centralBtn?.addEventListener('focus', showLens);
+    centralBtn?.addEventListener('click', showLens);
+
+    // Inspect & Swap 8 Eye Sockets
+    this.wheelDialog.querySelectorAll<HTMLButtonElement>('.wheel-slot-btn').forEach((btn) => {
+      const idx = Number(btn.dataset.slot);
+      const showSlot = () => {
+        const eq = p.slots[idx];
+        if (eq) {
+          setInspect(this.buildEyeInspectHtml(eq.id, eq.tier, idx));
+        } else {
+          setInspect(`
+            <div class="inspect-head">
+              <div>
+                <strong style="color:#b8aed1">EMPTY STALK SOCKET &mdash; STALK ${idx + 1} (${SLOT_NAMES[idx]})</strong>
+                <small>ADJACENT TO STALK ${((idx + 7) % 8) + 1} &amp; STALK ${((idx + 1) % 8) + 1}</small>
+              </div>
+            </div>
+            <p class="inspect-desc">Click an occupied socket, then click here to reposition an Eye Ray and form adjacent Synaptic Synergies.</p>
+          `);
+        }
+      };
+      btn.addEventListener('pointerenter', showSlot);
+      btn.addEventListener('focus', showSlot);
+      btn.addEventListener('click', () => {
+        if (this.selectedSlot === null) {
+          this.selectedSlot = idx;
+          this.callbacks.onUiClick();
+          this.renderWheelContents(`[data-slot="${idx}"]`);
+        } else if (this.selectedSlot === idx) {
+          this.selectedSlot = null;
+          this.callbacks.onUiClick();
+          this.renderWheelContents(`[data-slot="${idx}"]`);
+        } else {
+          swapSlots(p, this.selectedSlot, idx);
+          this.selectedSlot = null;
+          this.callbacks.onWheelChanged();
+          this.renderWheelContents(`[data-slot="${idx}"]`);
+        }
+      });
+    });
+
+    // Inspect Relics, Scrolls, Active Synergies & Recipes on hover/focus/click
+    this.wheelDialog.querySelectorAll<HTMLElement>('[data-inspect-type]').forEach((el) => {
+      const type = el.dataset.inspectType;
+      const id = el.dataset.inspectId ?? '';
+      const showItem = () => {
+        if (type === 'relic') {
+          setInspect(this.buildRelicInspectHtml(id));
+        } else if (type === 'scroll') {
+          setInspect(this.buildScrollInspectHtml(id as ScrollId));
+        } else if (type === 'synergy') {
+          const rule = SYNERGY_RULES.find((r) => r.id === id);
+          if (!rule) return;
+          const eA = EYE_DEFINITIONS[rule.eyeA];
+          const eB = EYE_DEFINITIONS[rule.eyeB];
+          const isLinked = activeSynIds.has(rule.id);
+          const hasBoth = ownedEyeSlots.has(rule.eyeA) && ownedEyeSlots.has(rule.eyeB);
+          const statusNote = isLinked
+            ? 'ACTIVE ON YOUR WHEEL'
+            : hasBoth
+              ? 'OWNED — PLACE ADJACENT TO ACTIVATE'
+              : 'REQUIRES BOTH EYES ADJACENT';
+          setInspect(`
+            <div class="inspect-head">
+              <img class="pixel-icon-img inspect-icon" src="${getEyeOrbDataUrl(rule.eyeA)}" alt="" width="30" height="30" />
+              <img class="pixel-icon-img inspect-icon" src="${getEyeOrbDataUrl(rule.eyeB)}" alt="" width="30" height="30" />
+              <div>
+                <strong style="color:${rule.color}">${rule.name}</strong>
+                <small>${statusNote} &middot; ${eA.name} + ${eB.name}</small>
+              </div>
+            </div>
+            <p class="inspect-desc">${rule.description}</p>
+          `);
+        }
+      };
+      el.addEventListener('pointerenter', showItem);
+      el.addEventListener('focus', showItem);
+      el.addEventListener('click', showItem);
+    });
+
+    this.wheelDialog.querySelector<HTMLButtonElement>('#wheel-open-codex')?.addEventListener('click', () => {
+      this.callbacks.onUiClick();
+      this.wheelDialog.close();
+      this.openCodex('eyes', false);
+    });
+
+    if (focusSelector) {
+      this.wheelDialog.querySelector<HTMLElement>(focusSelector)?.focus();
+    }
+  }
+
+  // =========================================================================
+  // 5. ARCANE GRIMOIRE / CODEX DIALOG (Complete Illustrated Reference)
+  // =========================================================================
+  openCodex(tab: CodexTab = 'eyes', fromPause = false): void {
+    this.codexTab = tab;
+    this.returnToPauseAfterSubdialog = fromPause;
+    if (this.pauseDialog.open) this.pauseDialog.close();
+    this.renderCodexContents();
+    if (!this.codexDialog.open) {
+      this.codexDialog.showModal();
+    }
+  }
+
+  private renderCodexContents(): void {
+    let bodyHtml = '';
+
+    if (this.codexTab === 'eyes') {
+      bodyHtml = `<div class="codex-grid">${ALL_EYE_IDS.map((id) => {
+        const d = EYE_DEFINITIONS[id];
+        return `
+          <article class="codex-card" style="border-color:${d.color}">
+            <div class="codex-card-head">
+              <img class="pixel-icon-img" src="${getEyeOrbDataUrl(id)}" alt="${d.name}" width="26" height="26" />
+              <div>
+                <strong style="color:${d.color}">${d.name}</strong>
+                <small>${d.archetype.toUpperCase()} &middot; DMG ${d.baseDamage} &middot; CD ${d.baseCooldown.toFixed(2)}s</small>
+              </div>
+            </div>
+            <p>${d.description}</p>
+            <div class="codex-tiers">
+              <span><strong>T2:</strong> ${d.tierBonuses[0]}</span>
+              <span><strong>T3:</strong> ${d.tierBonuses[1]}</span>
+            </div>
+          </article>`;
+      }).join('')}</div>`;
+    } else if (this.codexTab === 'relics') {
+      bodyHtml = `<div class="codex-grid">${RELICS.map(
+        (r) => `
+          <article class="codex-card" style="border-color:${r.color}">
+            <div class="codex-card-head">
+              <img class="pixel-icon-img" src="${getRelicDataUrl(r.id)}" alt="${r.name}" width="26" height="26" />
+              <div>
+                <strong style="color:${r.color}">${r.name}</strong>
+                <small>${r.pactOnly ? 'ELDRITCH PACT RELIC' : 'OCULAR RELIC'}</small>
+              </div>
+            </div>
+            <p>${r.subtitle}</p>
+          </article>`,
+      ).join('')}</div>`;
+    } else if (this.codexTab === 'synergies') {
+      bodyHtml = `<div class="codex-grid">${SYNERGY_RULES.map((r) => {
+        const eA = EYE_DEFINITIONS[r.eyeA];
+        const eB = EYE_DEFINITIONS[r.eyeB];
+        return `
+          <article class="codex-card" style="border-color:${r.color}">
+            <div class="codex-card-head">
+              <img class="pixel-icon-img" src="${getEyeOrbDataUrl(r.eyeA)}" alt="" width="22" height="22" />
+              <img class="pixel-icon-img" src="${getEyeOrbDataUrl(r.eyeB)}" alt="" width="22" height="22" />
+              <div>
+                <strong style="color:${r.color}">${r.name}</strong>
+                <small>${eA.name} + ${eB.name}</small>
+              </div>
+            </div>
+            <p>${r.description}</p>
+          </article>`;
+      }).join('')}</div>`;
+    } else {
+      const lensesHtml = (Object.keys(CENTRAL_LENSES) as CentralLensId[])
+        .map((id) => {
+          const l = CENTRAL_LENSES[id];
+          return `
+            <article class="codex-card" style="border-color:${l.color}">
+              <div class="codex-card-head">
+                <img class="pixel-icon-img" src="${getLensDataUrl(id)}" alt="${l.name}" width="26" height="26" />
+                <div>
+                  <strong style="color:${l.color}">${l.name}</strong>
+                  <small>CENTRAL EYE &middot; ${l.maxCharge} PIPS &middot; ${l.duration.toFixed(1)}s</small>
+                </div>
+              </div>
+              <p>${l.description}</p>
+            </article>`;
+        })
+        .join('');
+      const scrollsHtml = ALL_SCROLL_IDS.map((id) => {
+        const sc = SCROLL_DEFINITIONS[id];
+        return `
+          <article class="codex-card" style="border-color:${sc.color}">
+            <div class="codex-card-head">
+              <img class="pixel-icon-img" src="${getScrollDataUrl(id)}" alt="${sc.name}" width="26" height="26" />
+              <div>
+                <strong style="color:${sc.color}">${sc.name}</strong>
+                <small>${sc.isRune ? 'RUNE [F]' : 'SCROLL [F]'}</small>
+              </div>
+            </div>
+            <p>${sc.description}</p>
+          </article>`;
+      }).join('');
+      bodyHtml = `
+        <h2 class="codex-subhead">CENTRAL EYE LENSES [SPACE / RMB]</h2>
+        <div class="codex-grid">${lensesHtml}</div>
+        <h2 class="codex-subhead">SCROLLS &amp; RUNES [F]</h2>
+        <div class="codex-grid">${scrollsHtml}</div>
+      `;
+    }
+
+    this.codexDialog.innerHTML = `
+      <div class="dialog-shell rpg-scroll">
+        <header class="dialog-header">
+          <div>
+            <h1 id="codex-dialog-title">ARCANE GRIMOIRE &amp; COMPENDIUM</h1>
+            <p class="dialog-sub">Complete Tome of Beholder Eye Powers, Ocular Relics, Synergies &amp; Runes</p>
+          </div>
+          <form method="dialog">
+            <button type="submit" class="rpg-btn" autofocus>CLOSE [ESC]</button>
+          </form>
+        </header>
+
+        <nav class="codex-tabs" role="tablist" aria-label="Grimoire Categories">
+          <button type="button" role="tab" aria-selected="${this.codexTab === 'eyes'}" class="codex-tab ${this.codexTab === 'eyes' ? 'active' : ''}" data-tab="eyes">EYE POWERS (${ALL_EYE_IDS.length})</button>
+          <button type="button" role="tab" aria-selected="${this.codexTab === 'relics'}" class="codex-tab ${this.codexTab === 'relics' ? 'active' : ''}" data-tab="relics">RELICS (${RELICS.length})</button>
+          <button type="button" role="tab" aria-selected="${this.codexTab === 'synergies'}" class="codex-tab ${this.codexTab === 'synergies' ? 'active' : ''}" data-tab="synergies">SYNERGIES (${SYNERGY_RULES.length})</button>
+          <button type="button" role="tab" aria-selected="${this.codexTab === 'lenses'}" class="codex-tab ${this.codexTab === 'lenses' ? 'active' : ''}" data-tab="lenses">LENSES &amp; SCROLLS</button>
+        </nav>
+
+        <div class="codex-body">${bodyHtml}</div>
+      </div>
+    `;
+
+    this.codexDialog.querySelectorAll<HTMLButtonElement>('.codex-tab').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const next = btn.dataset.tab as CodexTab;
+        if (next && next !== this.codexTab) {
+          this.callbacks.onUiClick();
+          this.codexTab = next;
+          this.renderCodexContents();
+        }
+      });
+    });
+  }
+
+  // =========================================================================
+  // 6. ILLUMINATED VICTORY / DEFEAT CHRONICLE SCREEN
+  // =========================================================================
+  showEndScreen(victory: boolean, player: PlayerState, floor: FloorData, kills: number, seedCode: string): void {
+    this.closeAllModals();
+    this.destroyTitleBeholder();
+    this.destroyTitleScene();
+    this.detachTitleKeys();
+    this.clearStudioTimer();
+    const variant = VARIANT_BY_ID[player.variantId];
+    const eyesHtml = player.slots
+      .filter((s): s is NonNullable<typeof s> => s !== null)
+      .map((s) => {
+        const d = EYE_DEFINITIONS[s.id];
+        return `<span class="end-token" style="border-color:${d.color}"><img class="pixel-icon-img" src="${getEyeOrbDataUrl(s.id)}" alt="" width="20" height="20" />${d.tierNames[s.tier - 1]} (T${s.tier})</span>`;
+      })
+      .join('');
+
+    this.root.innerHTML = `
+      <div class="title-screen-overlay end-screen-overlay rpg-scroll">
+        <section class="tome-frame end-tome">
+          <div class="tome-rivet tl"></div>
+          <div class="tome-rivet tr"></div>
+          <div class="tome-rivet bl"></div>
+          <div class="tome-rivet br"></div>
+
+          <div class="title-eyebrow" style="color:${victory ? '#ffe066' : '#ff6b6b'}">
+            ${victory ? 'THE THRONE OF THE FIRST EYE IS YOURS' : 'YOUR GAZE HAS FADED INTO DARKNESS'}
+          </div>
+          <h1 class="game-title" style="color:${victory ? '#fff0a6' : '#ff6b6b'}">
+            ${victory ? 'TYRANT ASCENDED' : 'BEHOLDER SLAIN'}
+          </h1>
+
+          <div class="summary-stats">
+            <div><span>BEHOLDER</span><strong style="color:${variant.accentColor}">${variant.name} (${variant.title})</strong></div>
+            <div><span>DEPTH REACHED</span><strong>Floor ${floor.level} &mdash; ${floor.biomeName}</strong></div>
+            <div><span>FOES VANQUISHED</span><strong>${kills}</strong></div>
+            <div><span>RUN SEED</span><strong>${seedCode}</strong></div>
+            <div><span>SYNERGIES / RELICS</span><strong>${player.synergies.length} Synergies &middot; ${player.relicIds.length} Relics</strong></div>
+          </div>
+
+          ${eyesHtml ? `<div class="end-eyes-row">${eyesHtml}</div>` : ''}
+
+          <div class="btn-row">
+            <button id="btn-new-run" type="button" class="rpg-btn primary lg">NEW RANDOM RUN</button>
+            <button id="btn-retry-seed" type="button" class="rpg-btn lg">RETRY ${seedCode}</button>
+            <button id="btn-change-variant" type="button" class="rpg-btn lg">MAIN MENU</button>
+          </div>
+        </section>
+      </div>
+    `;
+    const newBtn = this.root.querySelector<HTMLButtonElement>('#btn-new-run');
+    const retryBtn = this.root.querySelector<HTMLButtonElement>('#btn-retry-seed');
+    const changeBtn = this.root.querySelector<HTMLButtonElement>('#btn-change-variant');
+    newBtn?.focus();
+    newBtn?.addEventListener('click', () => this.callbacks.onStartRun(undefined, player.variantId, false));
+    retryBtn?.addEventListener('click', () => this.callbacks.onStartRun(seedCode, player.variantId, false));
+    changeBtn?.addEventListener('click', () => {
+      this.callbacks.onUiClick();
+      this.showTitleScreen(undefined, player.variantId, 'main');
+    });
+  }
+
+  // =========================================================================
+  // 7. SOUNDTRACK STUDIO / AUDITION PLAYER (?showcase=music or Main Menu tag)
+  // =========================================================================
+  showMusicStudio(initialTrack: MusicTrackId = 'title'): void {
+    this.closeAllModals();
+    this.destroyTitleBeholder();
+    this.destroyTitleScene();
+    this.detachTitleKeys();
+    this.clearStudioTimer();
+
+    let selectedTrack: MusicTrackId = initialTrack;
+    let combatMode = false;
+
+    const formatClock = (sec: number): string => {
+      const s = Math.max(0, Math.floor(sec));
+      const m = Math.floor(s / 60);
+      const r = s % 60;
+      return `${m}:${r < 10 ? '0' : ''}${r}`;
+    };
+
+    this.root.innerHTML = `
+      <div class="title-screen-overlay rpg-scroll">
+        <canvas id="title-scene-canvas" width="320" height="180" aria-hidden="true"></canvas>
+        <div class="mm-scrim char-select-scrim"></div>
+        <div id="studio-host" class="studio-wrap"></div>
+      </div>
+    `;
+
+    const sceneCanvas = this.root.querySelector<HTMLCanvasElement>('#title-scene-canvas');
+    if (sceneCanvas) {
+      this.titleScene = new FullscreenTitleScene(sceneCanvas, this.selectedVariant, false);
+    }
+
+    const host = this.root.querySelector<HTMLElement>('#studio-host')!;
+
+    const renderStudio = () => {
+      const info = this.callbacks.getMusicPlaybackInfo();
+      const sections = this.callbacks.getComposedSections(selectedTrack);
+      const isComposed = this.callbacks.isComposedTrack(selectedTrack);
+      const composedCount = ALL_MUSIC_TRACK_IDS.filter((id) => this.callbacks.isComposedTrack(id)).length;
+
+      const trackRows = ALL_MUSIC_TRACK_IDS.map((id, idx) => {
+        const composed = this.callbacks.isComposedTrack(id);
+        const active = id === selectedTrack;
+        return `
+          <button
+            type="button"
+            class="studio-track-item ${active ? 'active' : ''} ${composed ? 'is-composed' : ''}"
+            data-track="${id}"
+          >
+            <span class="studio-track-num">${String(idx + 1).padStart(2, '0')}</span>
+            <span class="studio-track-meta">
+              <strong>${TRACK_TITLES[id]}</strong>
+              <small>${TRACK_ROLES[id]}</small>
+            </span>
+            <span class="studio-badge ${composed ? 'new' : 'wip'}">${composed ? 'COMPOSED' : 'PLACEHOLDER'}</span>
+          </button>
+        `;
+      }).join('');
+
+      const sectionButtons =
+        sections.length > 0
+          ? sections
+              .map(
+                (sec, idx) => `
+              <button
+                type="button"
+                class="studio-sec-btn ${info.trackId === selectedTrack && info.sectionIndex === idx ? 'active' : ''}"
+                data-sec-idx="${idx}"
+              >
+                <span class="studio-sec-name">${sec.label}</span>
+                <span class="studio-sec-bars">BARS ${sec.startBar}&ndash;${sec.startBar + sec.bars - 1}</span>
+              </button>
+            `,
+              )
+              .join('')
+          : `<p class="studio-wip-note">This track is still using its legacy placeholder loop. Select <strong>01. GAZE OF THE ABYSS</strong> to audition the new multi-section studio composition!</p>`;
+
+      host.innerHTML = `
+        <section class="tome-frame studio-frame">
+          <div class="tome-rivet tl"></div>
+          <div class="tome-rivet tr"></div>
+          <div class="tome-rivet bl"></div>
+          <div class="tome-rivet br"></div>
+
+          <header class="studio-header">
+            <div>
+              <div class="section-kicker">EYE DESTROYER &middot; PROCEDURAL SOUNDTRACK (${composedCount}/${ALL_MUSIC_TRACK_IDS.length} OVERHAULED)</div>
+              <h1>SOUNDTRACK STUDIO</h1>
+            </div>
+            <div class="header-btn-group">
+              <button id="studio-btn-back" type="button" class="rpg-btn sm">&larr; MAIN MENU</button>
+            </div>
+          </header>
+
+          <div class="studio-grid">
+            <aside class="studio-list-col rpg-scroll" aria-label="Track List">
+              ${trackRows}
+            </aside>
+
+            <div class="studio-deck-col">
+              <div class="studio-now-card">
+                <div class="studio-now-top">
+                  <div>
+                    <div class="studio-now-role">${TRACK_ROLES[selectedTrack]}</div>
+                    <h2 id="studio-track-title">${TRACK_TITLES[selectedTrack]}</h2>
+                    <p id="studio-track-sub" class="studio-now-sub">${info.trackId === selectedTrack ? info.subtitle : isComposed ? 'Studio Multi-Section Composition' : 'Legacy Placeholder Loop (Pending Overhaul)'}</p>
+                  </div>
+                  <div class="studio-pills">
+                    <span id="studio-bpm-pill" class="studio-pill">${info.bpm} BPM</span>
+                    <span class="studio-badge ${isComposed ? 'new' : 'wip'}">${isComposed ? 'SEAMLESS LOOP' : 'PLACEHOLDER'}</span>
+                  </div>
+                </div>
+
+                <div class="studio-meter-box">
+                  <div class="studio-meter-row">
+                    <span id="studio-section-label" class="studio-live-sec">${info.sectionLabel}</span>
+                    <span id="studio-bar-label" class="studio-live-bar">BAR ${info.currentBar} / ${info.totalBars} &middot; ${formatClock(info.elapsedSec)} / ${formatClock(info.totalSec)}</span>
+                  </div>
+                  <div class="studio-progress-track">
+                    <div id="studio-progress-fill" class="studio-progress-fill" style="width:${Math.min(100, (info.elapsedSec / Math.max(0.1, info.totalSec)) * 100).toFixed(1)}%"></div>
+                  </div>
+                  <div class="studio-status-line">
+                    <span id="studio-state-dot" class="studio-dot ${info.isPlaying ? 'live' : ''}"></span>
+                    <span id="studio-state-text">${info.isPlaying ? 'PLAYING LIVE VIA WEB AUDIO SYNTH' : 'CLICK PLAY OR ANY MOVEMENT TO START AUDIO'}</span>
+                  </div>
+                </div>
+
+                <div class="studio-transport">
+                  <button id="studio-btn-play" type="button" class="rpg-btn primary">
+                    ${info.isPlaying ? '&#10074;&#10074; PAUSE' : '&#9654; PLAY TRACK'}
+                  </button>
+                  <button id="studio-btn-restart" type="button" class="rpg-btn">&#8634; RESTART</button>
+                  <button id="studio-btn-intensity" type="button" class="rpg-btn ${combatMode ? 'active-toggle' : ''}">
+                    INTENSITY: ${combatMode ? 'COMBAT' : 'CALM'}
+                  </button>
+                </div>
+              </div>
+
+              <div class="studio-sections-card">
+                <div class="section-kicker">JUMP TO MOVEMENT (TEST ARRANGEMENT &amp; SEAMLESS LOOP)</div>
+                <div class="studio-sections-grid">
+                  ${sectionButtons}
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      `;
+
+      host.querySelector<HTMLButtonElement>('#studio-btn-back')?.addEventListener('click', () => {
+        this.callbacks.onUiClick();
+        this.callbacks.onReturnToTitle();
+      });
+
+      host.querySelectorAll<HTMLButtonElement>('.studio-track-item').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const next = btn.dataset.track as MusicTrackId;
+          if (!next) return;
+          selectedTrack = next;
+          this.callbacks.onStudioSelectTrack(selectedTrack, combatMode);
+          renderStudio();
+        });
+      });
+
+      host.querySelector<HTMLButtonElement>('#studio-btn-play')?.addEventListener('click', () => {
+        const cur = this.callbacks.getMusicPlaybackInfo();
+        if (!cur.isPlaying) {
+          this.callbacks.onStudioSelectTrack(selectedTrack, combatMode);
+        } else {
+          this.callbacks.onStudioTogglePlay();
+        }
+        renderStudio();
+      });
+
+      host.querySelector<HTMLButtonElement>('#studio-btn-restart')?.addEventListener('click', () => {
+        this.callbacks.onStudioSelectTrack(selectedTrack, combatMode);
+        this.callbacks.onStudioRestart();
+        renderStudio();
+      });
+
+      host.querySelector<HTMLButtonElement>('#studio-btn-intensity')?.addEventListener('click', () => {
+        combatMode = !combatMode;
+        this.callbacks.onStudioSelectTrack(selectedTrack, combatMode);
+        renderStudio();
+      });
+
+      host.querySelectorAll<HTMLButtonElement>('.studio-sec-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const secIdx = Number(btn.dataset.secIdx);
+          if (!Number.isFinite(secIdx)) return;
+          this.callbacks.onStudioSelectTrack(selectedTrack, combatMode);
+          this.callbacks.onStudioJumpSection(secIdx);
+          syncLiveReadout();
+        });
+      });
+    };
+
+    const syncLiveReadout = () => {
+      const info = this.callbacks.getMusicPlaybackInfo();
+      const secEl = host.querySelector<HTMLElement>('#studio-section-label');
+      const barEl = host.querySelector<HTMLElement>('#studio-bar-label');
+      const fillEl = host.querySelector<HTMLElement>('#studio-progress-fill');
+      const dotEl = host.querySelector<HTMLElement>('#studio-state-dot');
+      const stateEl = host.querySelector<HTMLElement>('#studio-state-text');
+      const playBtn = host.querySelector<HTMLButtonElement>('#studio-btn-play');
+      const bpmEl = host.querySelector<HTMLElement>('#studio-bpm-pill');
+
+      if (secEl) secEl.textContent = info.sectionLabel;
+      if (barEl) {
+        barEl.textContent = `BAR ${info.currentBar} / ${info.totalBars} · ${formatClock(info.elapsedSec)} / ${formatClock(info.totalSec)}`;
+      }
+      if (fillEl) {
+        const pct = Math.min(100, (info.elapsedSec / Math.max(0.1, info.totalSec)) * 100);
+        fillEl.style.width = `${pct.toFixed(1)}%`;
+      }
+      if (bpmEl) bpmEl.textContent = `${info.bpm} BPM`;
+      if (dotEl) dotEl.classList.toggle('live', info.isPlaying);
+      if (stateEl) {
+        stateEl.textContent = info.isPlaying
+          ? 'PLAYING LIVE VIA WEB AUDIO SYNTH'
+          : 'CLICK PLAY OR ANY MOVEMENT TO START AUDIO';
+      }
+      if (playBtn) {
+        playBtn.innerHTML = info.isPlaying ? '&#10074;&#10074; PAUSE' : '&#9654; PLAY TRACK';
+      }
+
+      host.querySelectorAll<HTMLButtonElement>('.studio-sec-btn').forEach((btn) => {
+        const idx = Number(btn.dataset.secIdx);
+        btn.classList.toggle('active', info.trackId === selectedTrack && info.sectionIndex === idx);
+      });
+    };
+
+    renderStudio();
+    this.studioTimer = window.setInterval(syncLiveReadout, 110);
+  }
+}

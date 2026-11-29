@@ -1,0 +1,695 @@
+export const VIRTUAL_W = 640;
+export const VIRTUAL_H = 360;
+
+export const TILE_SIZE = 32;
+export const ROOM_COLS = 13;
+export const ROOM_ROWS = 7;
+
+export const ROOM_INNER_W = ROOM_COLS * TILE_SIZE; // 416
+export const ROOM_INNER_H = ROOM_ROWS * TILE_SIZE; // 224
+export const ROOM_OFFSET_X = Math.floor((VIRTUAL_W - ROOM_INNER_W) / 2); // 112
+export const ROOM_OFFSET_Y = Math.floor((VIRTUAL_H - ROOM_INNER_H) / 2); // 68
+export const WALL_THICK_X = 48;
+export const WALL_THICK_Y = 42;
+export const MAX_FLOOR_LEVEL = 8; // Full 8-depth Beholder descent!
+
+export type Direction = 'N' | 'S' | 'E' | 'W';
+
+export type EyeId =
+  | 'amber'
+  | 'cinder'
+  | 'rime'
+  | 'bile'
+  | 'tempest'
+  | 'void'
+  | 'ossuary'
+  | 'sovereign'
+  | 'enthrall'
+  | 'leech'
+  | 'hive'
+  | 'mirror'
+  | 'nova'
+  | 'gravity'
+  | 'thorn'
+  | 'mortar'
+  | 'chronos'
+  | 'wraith'
+  | 'hex'
+  | 'halo';
+
+export type BeholderVariantId = 'oculus' | 'cindermaw' | 'oracle' | 'prism_weaver' | 'specter' | 'chronarch';
+
+export type ChampionKind = 'none' | 'crimson' | 'swift' | 'arcane' | 'gilded';
+
+export type CentralLensId = 'antimagic' | 'gorgon' | 'prism' | 'cataclysm' | 'phase_rift' | 'chronostasis';
+
+export type TileKind =
+  | 'floor'
+  | 'rock'
+  | 'cracked_rock'
+  | 'pit'
+  | 'urn'
+  | 'spikes'
+  | 'toggle_spikes'
+  | 'pillar'
+  | 'barrel'
+  | 'turret'
+  | 'sarcophagus'
+  | 'brazier'
+  | 'water_n'
+  | 'water_s'
+  | 'water_e'
+  | 'water_w'
+  | 'slime_vent'
+  | 'conduit_plate'
+  | 'lava_vent'
+  | 'ice_floor'
+  | 'prism_pillar'
+  | 'spore_bulb'
+  | 'mycelium'
+  | 'warp_sigil'
+  | 'astral_beacon'
+  | 'vigilance_pillar';
+
+export type RoomType =
+  | 'start'
+  | 'combat'
+  | 'reliquary'
+  | 'shop'
+  | 'secret'
+  | 'boss'
+  | 'pact'
+  | 'altar'
+  | 'arena'
+  | 'hero_party';
+
+export type ScrollId =
+  | 'scroll_all_seeing'
+  | 'scroll_metamorphosis'
+  | 'scroll_stone'
+  | 'scroll_blink'
+  | 'scroll_pack'
+  | 'scroll_transmute';
+
+export type FloorCurse = 'none' | 'blindfolded' | 'twin_vaults' | 'powder_kegs';
+
+export interface AltarMachine {
+  id: number;
+  kind: 'reroll' | 'fusion' | 'blood_bowl';
+  x: number;
+  y: number;
+  usesLeft: number;
+  cooldown: number;
+  costTeeth?: number;
+}
+
+export interface ArenaChallengeState {
+  active: boolean;
+  completed: boolean;
+  wave: number; // 0 = idle, 1..3 = waves
+  maxWaves: number;
+  waveDelayTimer: number;
+}
+
+export interface EquippedEye {
+  id: EyeId;
+  tier: 1 | 2 | 3;
+  cooldown: number;
+  maxCooldown: number;
+  chargeTimer: number;
+  recoil: number;
+  graftFlash: number;
+  autoTargetId: number | null;
+}
+
+export interface TentacleNode {
+  x: number;
+  y: number;
+  px: number;
+  py: number;
+}
+
+export interface TentacleRig {
+  slotIndex: number;
+  nodes: TentacleNode[];
+  baseAngle: number;
+  aimAngle: number;
+  phase: number;
+  recoilOffset: number;
+  unfurlProgress: number; // 0..1
+}
+
+export interface ActiveSynergy {
+  id: string;
+  name: string;
+  slotA: number;
+  slotB: number;
+  color: string;
+  description: string;
+}
+
+export interface PlayerStats {
+  damageMult: number;
+  fireRateMult: number;
+  rangeMult: number;
+  speed: number;
+  projSpeedMult: number;
+  luck: number;
+  splitShot: boolean;
+  homing: boolean;
+  extraBounces: number;
+  trueLevitation: boolean;
+  vampiricFangs: boolean;
+  paranoidReflex: boolean;
+  inkwellGland: boolean;
+  cataractVeil: boolean;
+  thirdEyeCrown: boolean;
+  twinLinkedNerve: boolean;
+  glassLens: boolean;
+  bloodshotFury: boolean;
+  cursedMonocle: boolean;
+  polypStalk: boolean;
+}
+
+export interface PlayerState {
+  variantId: BeholderVariantId;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  aimAngle: number;
+  bobPhase: number;
+  jawOpen: number;
+  invulnTimer: number;
+  hitFlash: number;
+  biteCooldown: number;
+  tetherSlowTimer?: number;
+  warpCooldown?: number;
+  // Variant innate mechanics
+  explosionImmune: boolean;
+  astralMantle: boolean;
+  synergyMastery: boolean;
+  blastSiphon: boolean;
+  broodMastery: boolean;
+  universalRicochet: boolean;
+  clockworkOverclock: boolean;
+  overclockCounter: number;
+  phaseHitIds: Set<number>;
+  chronoEchoDamage: Map<number, number>;
+  mantleLostInRoom: boolean;
+  leechProgress: number; // 0..10 drained kills -> heals half blood heart!
+  // Vitality (in half-hearts: 2 = 1 full heart)
+  redHp: number;
+  maxRedHp: number;
+  astralHp: number;
+  boneArmor: number;
+  // Resources
+  teeth: number;
+  keys: number;
+  bombs: number;
+  heldScroll: ScrollId | null;
+  // 8-slot Ocular Wheel
+  slots: (EquippedEye | null)[];
+  synergies: ActiveSynergy[];
+  // Central Eye Active
+  centralLens: CentralLensId;
+  centralCharge: number; // pips
+  centralMaxCharge: number;
+  centralMotes: number; // boss-damage partial charge (0..100 -> +1 pip)
+  centralActiveTimer: number;
+  centralMaxActiveTimer: number;
+  centralAimAngle: number;
+  // Relics & stats
+  relicIds: string[];
+  stats: PlayerStats;
+  // Track damage on current floor for Pact Shrine chance
+  tookRedDamageOnFloor: boolean;
+  // Polyp 9th phantom eye for current room
+  polypEyeId: EyeId | null;
+  polypCooldown: number;
+}
+
+export interface Projectile {
+  id: number;
+  fromPlayer: boolean;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  damage: number;
+  color: string;
+  coreColor: string;
+  life: number;
+  maxLife: number;
+  eyeId?: EyeId;
+  tier?: number;
+  bouncesLeft: number;
+  piercing: boolean;
+  homing: boolean;
+  lobArc?: {
+    startX: number;
+    startY: number;
+    targetX: number;
+    targetY: number;
+    elapsed: number;
+    duration: number;
+    peakHeight: number;
+    poolKind?: 'slime' | 'napalm' | 'spore';
+  };
+  splinterOnHit?: boolean;
+  bounceDmgScale?: number;
+  isGazerSummon?: boolean;
+  knockback: number;
+  hitEnemyIds: Set<number>;
+  magicBullet?: boolean;
+  ignoreTile?: { col: number; row: number };
+  ignoreObstacles?: boolean;
+  ignoreShield?: boolean;
+  prismBounces?: number;
+  warpedOnce?: boolean;
+  vampiricOwnerId?: number;
+  timeFreeze?: {
+    phase: 'out' | 'paused' | 'snap';
+    timer: number;
+    speed: number;
+  };
+  dropsStasis?: boolean;
+  boomerang?: {
+    returning: boolean;
+    stallTimer: number;
+    outDist: number;
+    maxDist: number;
+    speed: number;
+    spinAngle: number;
+    apexBurstDone?: boolean;
+  };
+  gravityWell?: {
+    pullRadius: number;
+    pulseTimer: number;
+    supercharged?: boolean;
+  };
+  explosive?: {
+    blastRadius: number;
+    breaksRocks: boolean;
+    clusters?: number;
+  };
+  orbital?: {
+    angle: number;
+    radius: number;
+    angularSpeed: number;
+    blocksLeft: number;
+    zapTimer: number;
+    hitResetTimer: number;
+  };
+}
+
+export interface BeamEffect {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  color: string;
+  coreColor: string;
+  width: number;
+  life: number;
+  maxLife: number;
+  jagged?: boolean;
+  hostile?: boolean;
+}
+
+export interface GroundPool {
+  x: number;
+  y: number;
+  radius: number;
+  kind: 'acid' | 'napalm' | 'ink' | 'slime' | 'stasis' | 'spore';
+  life: number;
+  maxLife: number;
+  damagePerSec: number;
+  fromPlayer: boolean;
+  tickTimer: number;
+  tier?: number;
+}
+
+export interface LiveBomb {
+  id: number;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  fuse: number;
+  maxFuse: number;
+  radius: number;
+  fromPlayer: boolean;
+}
+
+export type BossActionKind =
+  | 'idle'
+  | 'dash_telegraph'
+  | 'dashing'
+  | 'crypt_slam'
+  | 'jump_rise'
+  | 'jump_fall'
+  | 'cistern_surge'
+  | 'conduit_telegraph'
+  | 'conduit_surge'
+  | 'anvil_leap_rise'
+  | 'anvil_leap_fall'
+  | 'censer_orbit'
+  | 'forge_breath'
+  | 'mirror_beam_telegraph'
+  | 'mirror_beam_fire'
+  | 'blizzard_spiral'
+  | 'burrow_dive'
+  | 'burrow_emerge'
+  | 'mycelial_wave'
+  | 'biolum_barrage'
+  | 'astral_ring_telegraph'
+  | 'astral_ring_fire'
+  | 'constellation_telegraph'
+  | 'constellation_fire'
+  | 'gravity_pulse'
+  | 'eye_curtain'
+  | 'laser_telegraph'
+  | 'laser_sweep'
+  | 'blink_charge'
+  | 'phase_transform'
+  | 'mimic_cast';
+
+export interface BossState {
+  action: BossActionKind;
+  actionTimer: number;
+  maxActionTimer: number;
+  targetX: number;
+  targetY: number;
+  jumpHeight: number;
+  laserAngle: number;
+  laserSweepDir: number;
+  laserArms: number;
+  prevPhase: number;
+  mimicEyeId?: EyeId;
+  subTick: number;
+  patternIndex: number;
+  shieldTimer?: number;
+}
+
+export type HeroActionKind =
+  | 'idle'
+  | 'charge_windup'
+  | 'charge'
+  | 'meteor_cast'
+  | 'heal_channel'
+  | 'smoke_vanish'
+  | 'snipe_aim'
+  | 'rage_leap';
+
+export interface HeroState {
+  role: 'frontline' | 'backline';
+  shortTag: string;
+  accentColor: string;
+  action: HeroActionKind;
+  actionTimer: number;
+  maxActionTimer: number;
+  targetX: number;
+  targetY: number;
+  targetX2?: number;
+  targetY2?: number;
+  healTargetId?: number;
+  aimAngle: number;
+  enraged: boolean;
+  vanishTimer: number;
+  radiantShieldTimer: number;
+  subTick: number;
+}
+
+export type HeroEnemyKind =
+  | 'hero_fighter'
+  | 'hero_barbarian'
+  | 'hero_wizard'
+  | 'hero_cleric'
+  | 'hero_rogue'
+  | 'hero_ranger';
+
+export type EnemyKind =
+  | 'crawler'
+  | 'cultist'
+  | 'slime'
+  | 'bat'
+  | 'bone_archer'
+  | 'grave_wisp'
+  | 'mire_lurker'
+  | 'shellback'
+  | 'alchemist'
+  | 'automaton'
+  | 'oculus_drone'
+  | 'cinder_gargoyle'
+  | 'slag_juggernaut'
+  | 'censer_priest'
+  | 'rime_specter'
+  | 'glacier_sentinel'
+  | 'frost_weaver'
+  | 'ice_mirror'
+  | 'spore_husk'
+  | 'mind_leech'
+  | 'fungal_shaman'
+  | 'spore_stalk'
+  | 'chronomancer'
+  | 'prismatic_phantom'
+  | 'elder_gazer'
+  | 'star_node'
+  | 'tyrant_knight'
+  | 'death_kiss'
+  | 'void_herald'
+  | 'imperial_node'
+  | 'chest_mimic'
+  | 'myconid'
+  | 'knight'
+  | 'gazer'
+  | 'warlock'
+  | 'boss_ossuary'
+  | 'boss_matriarch'
+  | 'boss_malakor'
+  | 'boss_ignis'
+  | 'boss_velora'
+  | 'boss_xylos'
+  | 'boss_astraeos'
+  | 'boss_xanathos'
+  | HeroEnemyKind;
+
+export interface Enemy {
+  id: number;
+  kind: EnemyKind;
+  name: string;
+  isBoss: boolean;
+  isHero?: boolean;
+  floorLevel: number;
+  champion: ChampionKind;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  hp: number;
+  maxHp: number;
+  speed: number;
+  flying: boolean;
+  armored: boolean;
+  shieldActive: boolean;
+  stateTimer: number;
+  attackCooldown: number;
+  telegraphTimer: number;
+  telegraphAngle: number;
+  phase: number;
+  animTimer: number;
+  hitFlash: number;
+  spawnTimer: number; // Brief materialization grace on room entry (cannot move/shoot/damage)
+  // Status effects
+  chillTimer: number;
+  igniteTimer: number;
+  igniteDps: number;
+  calcify: number; // 0..100
+  petrifiedTimer: number;
+  charmedTimer: number;
+  nullifiedTimer: number;
+  blindTimer: number;
+  armorMeltTimer: number;
+  wallSlamTimer: number;
+  wallSlamTier: number;
+  bleedTimer: number;
+  bleedDps: number;
+  hexTimer: number;
+  hexTier: number;
+  stasisTimer: number;
+  stasisAmp: boolean;
+  hasteTimer: number;
+  // Depth II specialist states (Mire Lurker dive, Shellback spiked-shell spin, Matriarch Oozeling merge)
+  submergeTimer: number;
+  shellTimer: number;
+  shellHits: number;
+  isOozeling?: boolean;
+  // Depth V Frost Weaver floor snowflake rune telegraph
+  runeTimer?: number;
+  runeX?: number;
+  runeY?: number;
+  // Depth VI Mind-Leech elastic psychic tether & Fungal Shaman healing wave
+  tetherActive?: boolean;
+  healPulseTimer?: number;
+  // Depth VII Prismatic Phantom burst-damage blink tracker
+  blinkDamageAccum?: number;
+  // Gilded Mimic boosted spoils flag
+  isGildedMimic?: boolean;
+  // Boss & Hero Party extras
+  beamAngle: number;
+  beamActiveTimer: number;
+  recentDamageTaken: number; // Smooths extreme burst DPS on bosses without capping fun
+  bossState?: BossState;
+  heroState?: HeroState;
+  mimicEye?: EyeId;
+}
+
+export type PickupKind =
+  | 'red_heart'
+  | 'half_heart'
+  | 'astral_heart'
+  | 'bone_armor'
+  | 'tooth'
+  | 'tooth_pile'
+  | 'key'
+  | 'bomb'
+  | 'charge_mote'
+  | 'scroll';
+
+export interface Pickup {
+  id: number;
+  kind: PickupKind;
+  scrollId?: ScrollId;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  bobPhase: number;
+  price?: number; // If inside shop
+}
+
+export interface Pedestal {
+  id: number;
+  x: number;
+  y: number;
+  itemType: 'eye' | 'relic' | 'lens';
+  itemId: string;
+  priceTeeth?: number;
+  priceHearts?: number; // Pact Shrine blood cost in half-hearts (e.g. 2 = 1 heart container)
+  taken: boolean;
+  bobPhase: number;
+}
+
+export interface DoorState {
+  dir: Direction;
+  targetGx: number;
+  targetGy: number;
+  targetType: RoomType;
+  locked: boolean;
+  secretHidden: boolean;
+  open: boolean;
+}
+
+export interface FloorDecal {
+  x: number;
+  y: number;
+  kind: 'ink' | 'scorch' | 'crater' | 'bone' | 'acid_stain';
+  color: string;
+  radius: number;
+  seed: number;
+}
+
+export interface RoomChest {
+  id: number;
+  x: number;
+  y: number;
+  locked: boolean;
+  opened: boolean;
+  isMimic: boolean;
+  tier: 'iron' | 'gilded';
+  tellPhase: number;
+}
+
+export interface RoomData {
+  gx: number;
+  gy: number;
+  type: RoomType;
+  visited: boolean;
+  cleared: boolean;
+  clearRewardGiven?: boolean;
+  tiles: TileKind[][]; // [row][col], 7 x 13
+  doors: Partial<Record<Direction, DoorState>>;
+  enemies: Enemy[];
+  pickups: Pickup[];
+  pedestals: Pedestal[];
+  machines: AltarMachine[];
+  chests: RoomChest[];
+  arena?: ArenaChallengeState;
+  hazardClock: number;
+  turretTimer: number;
+  sarcophagusTimer: number;
+  slimeVentTimer: number;
+  lavaVentTimer: number;
+  vigilanceCooldown?: number;
+  decals: FloorDecal[];
+  trapdoorOpen: boolean;
+  pactPortalOpen: boolean;
+  bossName?: string;
+  bossSubtitle?: string;
+  bossIntroShown?: boolean;
+  heroPartyName?: string;
+  heroPartyLevel?: number;
+  heroPartyRoster?: { id: number; kind: HeroEnemyKind; shortTag: string; accentColor: string; maxHp: number }[];
+  roomSeed: number;
+}
+
+export interface FloorData {
+  level: number; // 1..4
+  biomeName: string;
+  curse: FloorCurse;
+  mapRevealed: boolean;
+  rooms: Map<string, RoomData>;
+  currentGx: number;
+  currentGy: number;
+  bossGx: number;
+  bossGy: number;
+}
+
+export interface Particle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  life: number;
+  maxLife: number;
+  size: number;
+  color: string;
+  gravity: number;
+  glow: boolean;
+}
+
+export interface Shockwave {
+  x: number;
+  y: number;
+  radius: number;
+  maxRadius: number;
+  life: number;
+  maxLife: number;
+  color: string;
+}
+
+export interface FloatingText {
+  x: number;
+  y: number;
+  vy: number;
+  text: string;
+  color: string;
+  life: number;
+  maxLife: number;
+}
+
+export type GameScreen = 'title' | 'intro' | 'playing' | 'gameover' | 'victory' | 'music_studio';
