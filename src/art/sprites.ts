@@ -261,6 +261,14 @@ function buildEyeTips(): Record<EyeId, HTMLCanvasElement> {
     leech: buildOrb('#4d0d1a', '#c91e3b', '#ff758c', '#1a0308', 'slit'),
     hive: buildOrb('#384d18', '#8ad93b', '#e6ff8a', '#141f07', 'bubble'),
     mirror: buildOrb('#2e5969', '#6fd9eb', '#e8fdff', '#0d2630', 'diamond'),
+    nova: buildOrb('#6e3610', '#ff9c38', '#fff5b8', '#291003', 'spark'),
+    gravity: buildOrb('#271c59', '#7a6bff', '#eee3ff', '#0b061f', 'spiral'),
+    thorn: buildOrb('#1d4f20', '#63c752', '#ff8a9e', '#0a1f0c', 'slit'),
+    mortar: buildOrb('#6b220a', '#ff6324', '#fff29e', '#240802', 'bubble'),
+    chronos: buildOrb('#1b544d', '#5ee6d0', '#fff7cc', '#07211e', 'ring'),
+    wraith: buildOrb('#1e574c', '#78f5d6', '#f0fffb', '#081f1b', 'slit'),
+    hex: buildOrb('#5c122e', '#e03a77', '#ffd4e6', '#210510', 'diamond'),
+    halo: buildOrb('#23406e', '#78b8ff', '#fff8cc', '#0a1830', 'ring'),
   };
 }
 

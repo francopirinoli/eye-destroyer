@@ -465,7 +465,7 @@ export function hitPlayer(ctx: CombatContext, halfHearts = 1): void {
       const a = (i / 8) * Math.PI * 2;
       const sx = ctx.player.x + Math.cos(a) * 11;
       const sy = ctx.player.y + Math.sin(a) * 11;
-      spawnPlayerProjectile(ctx, sx, sy, a, 240, 8, '#f0e6d2', '#ffffff', 0.55, undefined, 1, 0, false, 95);
+      spawnPlayerProjectile(ctx, sx, sy, a, 240, 8, '#f0e6d2', '#ffffff', 0.55, 'ossuary', 1, 0, false, 95);
     }
   } else {
     ctx.particles.spawnBurst(ctx.player.x, ctx.player.y, 14, '#e03c3c', 45, 130, 0.25, 0.5, 2);
