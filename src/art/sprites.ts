@@ -269,6 +269,16 @@ function buildEyeTips(): Record<EyeId, HTMLCanvasElement> {
     wraith: buildOrb('#1e574c', '#78f5d6', '#f0fffb', '#081f1b', 'slit'),
     hex: buildOrb('#5c122e', '#e03a77', '#ffd4e6', '#210510', 'diamond'),
     halo: buildOrb('#23406e', '#78b8ff', '#fff8cc', '#0a1830', 'ring'),
+    midas: buildOrb('#785012', '#ffd54f', '#fff9d6', '#382205', 'ring'),
+    spore: buildOrb('#2d5214', '#b8ff57', '#f580d8', '#142608', 'bubble'),
+    parasite: buildOrb('#591b3c', '#e66ba8', '#ffe073', '#210716', 'bubble'),
+    prism_lance: buildOrb('#1f5975', '#6bf0ff', '#ff94e8', '#0c2338', 'diamond'),
+    echo_orb: buildOrb('#243873', '#91b8ff', '#ffffff', '#0d1633', 'ring'),
+    quasar: buildOrb('#5e1659', '#ff6be6', '#fff2a8', '#240724', 'spark'),
+    cinder_mine: buildOrb('#361b17', '#ff7a29', '#ffe87a', '#1c0806', 'spark'),
+    vortex_chain: buildOrb('#124a42', '#5ef0c2', '#ffffff', '#06211d', 'spiral'),
+    seraph: buildOrb('#876419', '#fff099', '#ffffff', '#402c06', 'spark'),
+    abyss_maw: buildOrb('#420c1d', '#d9386b', '#ffccd9', '#1a030a', 'slit'),
   };
 }
 

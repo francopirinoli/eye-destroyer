@@ -167,9 +167,67 @@ export const VARIANT_VISUALS: Record<BeholderVariantId, VariantVisualPalette> = 
     fangBright: '#f5e7c4',
     fangShade: '#9e8452',
   },
+  mimic_maw: {
+    skin: ['#261209', '#4a2410', '#733b19', '#a65a26', '#ffd966'],
+    stalkDark: '#4d2712',
+    stalkMid: '#945b1e',
+    stalkHighlight: '#ffe880',
+    budFill: '#693c14',
+    budHighlight: '#ffd54f',
+    lidDark: '#5e3214',
+    lidLight: '#cfa036',
+    ambientColor: '#ffd54f',
+    mawInner: '#360914',
+    tongueDark: '#b81d38',
+    tongueBright: '#ff637d',
+    fangBright: '#fff4a8',
+    fangShade: '#d9a42e',
+  },
+  mycelia: {
+    skin: ['#1c0f24', '#381e47', '#59336e', '#8c5ca3', '#d4ff66'],
+    stalkDark: '#2e1a3d',
+    stalkMid: '#5a3a70',
+    stalkHighlight: '#b8ff57',
+    budFill: '#452859',
+    budHighlight: '#f580d8',
+    lidDark: '#3d204d',
+    lidLight: '#98f03e',
+    ambientColor: '#b8ff57',
+    mawInner: '#1a0c21',
+    tongueDark: '#9e2b77',
+    tongueBright: '#f580d8',
+    fangBright: '#e8ffc2',
+    fangShade: '#8abf54',
+  },
+  unblinking: {
+    skin: ['#090717', '#191433', '#31265c', '#6a53a8', '#ffe896'],
+    stalkDark: '#241c45',
+    stalkMid: '#5b478f',
+    stalkHighlight: '#ffe896',
+    budFill: '#3b2e66',
+    budHighlight: '#fff4bd',
+    lidDark: '#2e2452',
+    lidLight: '#e8b948',
+    ambientColor: '#ffe382',
+    mawInner: '#060412',
+    tongueDark: '#5e3ba8',
+    tongueBright: '#ffe896',
+    fangBright: '#fff9d6',
+    fangShade: '#cfa03c',
+  },
 };
 
-const ALL_VARIANTS: BeholderVariantId[] = ['oculus', 'cindermaw', 'oracle', 'prism_weaver', 'specter', 'chronarch'];
+const ALL_VARIANTS: BeholderVariantId[] = [
+  'oculus',
+  'cindermaw',
+  'oracle',
+  'prism_weaver',
+  'specter',
+  'chronarch',
+  'mimic_maw',
+  'mycelia',
+  'unblinking',
+];
 
 export type BeholderMoodSet = {
   idle: HTMLCanvasElement;
@@ -190,10 +248,220 @@ export interface BeholderArtBank {
   eyeCupClosedByVariant: Record<BeholderVariantId, HTMLCanvasElement>;
 }
 
+function buildMimicChestBody(mood: 'idle' | 'firing' | 'roar' | 'wince'): HTMLCanvasElement {
+  const c = makeCanvas(34, 34);
+  const ctx = c.getContext('2d')!;
+  ctx.imageSmoothingEnabled = false;
+
+  const woodBright = '#a66238';
+  const woodLight = '#8c4e2a';
+  const woodMid = '#6b381e';
+  const woodDark = '#472212';
+  const woodAbyss = '#2b130a';
+  const goldHi = '#fff5b8';
+  const goldBright = '#ffd959';
+  const goldMid = '#cfa030';
+  const goldDark = '#7d5212';
+
+  const lidY = mood === 'roar' ? 1 : mood === 'firing' ? 1 : 2;
+  const baseY = mood === 'roar' ? 24 : mood === 'firing' ? 23 : mood === 'wince' ? 21 : 22;
+
+  // 1. Gaping Cavernous Dark-Crimson Mimic Interior between Raised Lid & Chest Box
+  ctx.fillStyle = '#14040a';
+  ctx.fillRect(4, lidY + 5, 26, baseY - lidY - 3);
+  ctx.fillStyle = '#290712';
+  ctx.fillRect(6, lidY + 6, 22, Math.max(2, baseY - lidY - 5));
+  // Shadowed mahogany inner chest sidewalls & iron corner hinges
+  ctx.fillStyle = woodDark;
+  ctx.fillRect(3, lidY + 6, 2, baseY - lidY - 5);
+  ctx.fillRect(29, lidY + 6, 2, baseY - lidY - 5);
+  ctx.fillStyle = woodAbyss;
+  ctx.fillRect(4, lidY + 7, 1, baseY - lidY - 7);
+  ctx.fillRect(29, lidY + 7, 1, baseY - lidY - 7);
+
+  // Gleaming hoarded gold coins & ruby gems tucked inside the chest corners!
+  ctx.fillStyle = goldMid;
+  ctx.fillRect(5, baseY - 4, 3, 3);
+  ctx.fillRect(26, baseY - 4, 3, 3);
+  ctx.fillStyle = goldBright;
+  ctx.fillRect(5, baseY - 4, 2, 2);
+  ctx.fillRect(26, baseY - 3, 2, 2);
+  ctx.fillStyle = '#ff3852';
+  ctx.fillRect(7, baseY - 3, 2, 2);
+  ctx.fillStyle = goldHi;
+  ctx.fillRect(5, baseY - 4, 1, 1);
+  ctx.fillRect(27, baseY - 3, 1, 1);
+
+  // 2. Arched Domed Wooden Treasure-Chest Lid (Raised open overhead!)
+  ctx.fillStyle = woodBright;
+  ctx.fillRect(6, lidY, 22, 1);
+  ctx.fillStyle = woodLight;
+  ctx.fillRect(4, lidY + 1, 26, 2);
+  ctx.fillStyle = woodMid;
+  ctx.fillRect(3, lidY + 3, 28, 3);
+  // Horizontal oak plank groove & shadowed lip
+  ctx.fillStyle = woodDark;
+  ctx.fillRect(3, lidY + 3, 28, 1);
+  ctx.fillRect(3, lidY + 5, 28, 1);
+  // Gilded upper lid lip trim
+  ctx.fillStyle = goldMid;
+  ctx.fillRect(3, lidY + 6, 28, 1);
+  ctx.fillStyle = goldHi;
+  ctx.fillRect(5, lidY + 6, 24, 1);
+
+  // Twin thick riveted forged-gold vertical straps arching over the domed chest lid!
+  for (const bx of [6, 25]) {
+    ctx.fillStyle = goldDark;
+    ctx.fillRect(bx, lidY, 3, 7);
+    ctx.fillStyle = goldMid;
+    ctx.fillRect(bx, lidY, 2, 7);
+    ctx.fillStyle = goldBright;
+    ctx.fillRect(bx, lidY, 2, 3);
+    ctx.fillStyle = goldHi;
+    ctx.fillRect(bx, lidY, 1, 2);
+    // Dark metal rivets on straps
+    ctx.fillStyle = INK;
+    ctx.fillRect(bx + 1, lidY + 2, 1, 1);
+    ctx.fillRect(bx + 1, lidY + 5, 1, 1);
+  }
+  // Ornate gilded corner edge brackets on lid
+  for (const cx of [3, 29]) {
+    ctx.fillStyle = goldDark;
+    ctx.fillRect(cx, lidY + 2, 2, 5);
+    ctx.fillStyle = goldMid;
+    ctx.fillRect(cx, lidY + 2, 1, 4);
+    ctx.fillStyle = goldHi;
+    ctx.fillRect(cx, lidY + 2, 1, 1);
+  }
+  // Royal gilded clasp & ruby crest atop the center of the chest lid
+  ctx.fillStyle = goldDark;
+  ctx.fillRect(14, lidY, 6, 4);
+  ctx.fillStyle = goldBright;
+  ctx.fillRect(15, lidY, 4, 3);
+  ctx.fillStyle = '#e02844';
+  ctx.fillRect(16, lidY + 1, 2, 2);
+  ctx.fillStyle = goldHi;
+  ctx.fillRect(16, lidY + 1, 1, 1);
+
+  // 3. Upper Jagged Razor Mimic Fangs hanging beneath lid flanks (framing the BIG Central Eye!)
+  const upperFangY = lidY + 7;
+  for (const fx of [5, 8, 24, 27]) {
+    ctx.fillStyle = '#fff8dc';
+    ctx.fillRect(fx, upperFangY, 2, mood === 'roar' ? 3 : 2);
+    ctx.fillStyle = '#d4b87a';
+    ctx.fillRect(fx + 1, upperFangY + 1, 1, mood === 'roar' ? 2 : 1);
+  }
+
+  // 4. Expressive Mimic Maw: Lashing Crimson Tongue + Jagged Lower Ivory-Gold Fangs!
+  if (mood === 'firing') {
+    ctx.fillStyle = '#9e1932';
+    ctx.fillRect(13, 19, 8, 5);
+    ctx.fillStyle = '#eb4667';
+    ctx.fillRect(14, 20, 6, 3);
+    ctx.fillStyle = '#ff99ad';
+    ctx.fillRect(15, 20, 2, 1);
+  } else if (mood === 'roar') {
+    ctx.fillStyle = '#8a142a';
+    ctx.fillRect(12, 18, 10, 7);
+    ctx.fillStyle = '#e8385b';
+    ctx.fillRect(13, 19, 8, 5);
+    ctx.fillStyle = '#ff8fa6';
+    ctx.fillRect(14, 20, 3, 2);
+    ctx.fillRect(18, 21, 2, 2);
+  }
+
+  // 5. Sturdy Lower Wooden Treasure-Chest Box (baseY .. 31)
+  const boxH = Math.max(7, 32 - baseY);
+  ctx.fillStyle = woodDark;
+  ctx.fillRect(3, baseY, 28, boxH);
+  ctx.fillStyle = woodMid;
+  ctx.fillRect(4, baseY + 1, 26, boxH - 2);
+  ctx.fillStyle = woodLight;
+  ctx.fillRect(5, baseY + 1, 24, 2);
+  // Horizontal oak plank seam + deep bottom shadow
+  ctx.fillStyle = woodAbyss;
+  if (baseY + 4 < 31) ctx.fillRect(4, baseY + 4, 26, 1);
+  ctx.fillRect(3, 31, 28, 1);
+
+  // Gilded horizontal chest lip along top of lower box
+  ctx.fillStyle = goldDark;
+  ctx.fillRect(3, baseY, 28, 1);
+  ctx.fillStyle = goldBright;
+  ctx.fillRect(4, baseY, 26, 1);
+
+  // Matching twin forged-gold vertical straps & bottom corner caps on chest box!
+  for (const bx of [6, 25]) {
+    ctx.fillStyle = goldDark;
+    ctx.fillRect(bx, baseY, 3, boxH);
+    ctx.fillStyle = goldMid;
+    ctx.fillRect(bx, baseY, 2, boxH - 1);
+    ctx.fillStyle = goldBright;
+    ctx.fillRect(bx, baseY, 1, Math.min(4, boxH - 1));
+    ctx.fillStyle = INK;
+    ctx.fillRect(bx + 1, Math.min(30, baseY + 3), 1, 1);
+  }
+  for (const cx of [3, 29]) {
+    ctx.fillStyle = goldDark;
+    ctx.fillRect(cx, baseY, 2, boxH);
+    ctx.fillStyle = goldMid;
+    ctx.fillRect(cx, baseY + 1, 1, boxH - 2);
+    ctx.fillStyle = goldHi;
+    ctx.fillRect(cx, baseY + 1, 1, 2);
+  }
+
+  // Lower Row of Sharp Ivory Mimic Fangs biting up from the chest rim!
+  const lowerFangs = mood === 'wince' ? [6, 9, 12, 16, 20, 23, 26] : [6, 9, 13, 19, 23, 26];
+  const fangH = mood === 'roar' ? 3 : 2;
+  for (const fx of lowerFangs) {
+    ctx.fillStyle = INK;
+    ctx.fillRect(fx - 1, baseY - fangH - 1, 4, fangH + 1);
+    ctx.fillStyle = '#fff8dc';
+    ctx.fillRect(fx, baseY - fangH, 2, fangH);
+    ctx.fillStyle = '#d4b87a';
+    ctx.fillRect(fx + 1, baseY - fangH + 1, 1, Math.max(1, fangH - 1));
+  }
+
+  // Prominent Sculpted Gold Padlock & Keyhole Plate centered on front chest wall!
+  const lockY = Math.min(25, baseY + 1);
+  ctx.fillStyle = INK;
+  ctx.fillRect(13, lockY - 1, 8, 7);
+  ctx.fillStyle = goldDark;
+  ctx.fillRect(14, lockY, 6, 5);
+  ctx.fillStyle = goldBright;
+  ctx.fillRect(14, lockY, 5, 4);
+  ctx.fillStyle = goldHi;
+  ctx.fillRect(14, lockY, 4, 1);
+  // Crisp dark keyhole slot dead-center
+  ctx.fillStyle = INK;
+  ctx.fillRect(16, lockY + 1, 2, 2);
+  ctx.fillRect(16, lockY + 3, 2, 2);
+  ctx.fillStyle = '#ff3852';
+  ctx.fillRect(16, lockY + 1, 1, 1);
+
+  // If roaring/firing, let the crimson tongue tip spill playfully over the very top of the lock lip!
+  if (mood === 'roar') {
+    ctx.fillStyle = '#e8385b';
+    ctx.fillRect(15, baseY - 1, 4, 2);
+    ctx.fillStyle = '#ff99ad';
+    ctx.fillRect(16, baseY - 1, 2, 1);
+  }
+
+  // Subtle recessed dark halo behind the BIG Central Mimic Eye (drawn live at eyeCx=17, eyeCy=13)
+  ctx.fillStyle = INK;
+  ctx.fillRect(9, 8, 16, 11);
+  ctx.fillRect(8, 9, 18, 9);
+
+  drawOutline(c);
+  return c;
+}
+
 function buildBeholderBody(
   variantId: BeholderVariantId,
   mood: 'idle' | 'firing' | 'roar' | 'wince',
 ): HTMLCanvasElement {
+  if (variantId === 'mimic_maw') {
+    return buildMimicChestBody(mood);
+  }
   const W = 34;
   const H = 34;
   const c = makeCanvas(W, H);
@@ -237,6 +505,29 @@ function buildBeholderBody(
         const ny = dy / (12.2 + gearTooth);
         distSq = nx * nx + ny * ny;
         inside = distSq <= 1.0;
+      } else if (variantId === 'mycelia') {
+        // Iconic wide umbrella mushroom-cap dome overhanging a narrower asymmetrical fungal stalk-body!
+        if (dy < -1.5) {
+          const capNx = dx / 15.2;
+          const capNy = (dy + 3.2) / 10.2;
+          distSq = capNx * capNx + capNy * capNy;
+          inside = distSq <= 1.0 && dy < 0.2;
+        } else {
+          const asym = Math.sin(dy * 0.65) * 0.85;
+          const bodyNx = (dx - asym * 0.4) / 11.4;
+          const bodyNy = (dy - 1.5) / 11.2;
+          distSq = bodyNx * bodyNx + bodyNy * bodyNy;
+          inside = distSq <= 1.0;
+        }
+      } else if (variantId === 'unblinking') {
+        // Biblical Ophanim: floating dark cosmic core framed inside a concentric notched golden-obsidian halo ring!
+        const r = Math.hypot(dx, dy);
+        const ang = Math.atan2(dy, dx);
+        const ringNotch = Math.cos(ang * 8) > 0.65 ? 1.1 : 0;
+        const inCore = r <= 9.2;
+        const inHalo = r >= 11.4 && r <= 13.6 + ringNotch;
+        inside = inCore || inHalo;
+        distSq = (r / 14.2) * (r / 14.2);
       } else {
         const ang = Math.atan2(dy, dx);
         const bump =
@@ -277,6 +568,36 @@ function buildBeholderBody(
           else if (mLit > 0.32) ctx.fillStyle = cLight;
           else if (mLit > -0.04) ctx.fillStyle = cMid;
           else if (mLit > -0.36) ctx.fillStyle = cDark;
+          else ctx.fillStyle = cAbyss;
+        }
+      } else if (variantId === 'mycelia') {
+        if (dy < -1.5) {
+          // Lush magenta-plum mushroom cap dome shaded cleanly with underside gill rim!
+          const capLit = -nx * 0.45 - ((dy + 5) / 10) * 0.65;
+          if (dy > -3.2) ctx.fillStyle = '#33173d';
+          else if (capLit > 0.48) ctx.fillStyle = '#e868c0';
+          else if (capLit > 0.12) ctx.fillStyle = '#b53a8f';
+          else if (capLit > -0.22) ctx.fillStyle = '#73215e';
+          else ctx.fillStyle = '#401238';
+        } else {
+          const bt = bayerThreshold(x, y) * 0.18;
+          if (lit > 0.55 + bt) ctx.fillStyle = cLight;
+          else if (lit > 0.05 + bt) ctx.fillStyle = cMid;
+          else if (lit > -0.32 + bt) ctx.fillStyle = cDark;
+          else ctx.fillStyle = cAbyss;
+        }
+      } else if (variantId === 'unblinking') {
+        const r = Math.hypot(dx, dy);
+        if (r >= 11.4) {
+          // Outer golden-brass Ophanim Halo ring with bright celestial specular glint
+          ctx.fillStyle = lit > 0.25 ? '#fff6bd' : lit > -0.18 ? '#e8b948' : '#8c621c';
+        } else {
+          // Deep starry obsidian-violet core sphere
+          const starSpark = (x * 17 + y * 31) % 29 === 0;
+          if (starSpark) ctx.fillStyle = '#ffe896';
+          else if (lit > 0.45) ctx.fillStyle = cLight;
+          else if (lit > 0.05) ctx.fillStyle = cMid;
+          else if (lit > -0.35) ctx.fillStyle = cDark;
           else ctx.fillStyle = cAbyss;
         }
       } else {
@@ -466,10 +787,66 @@ function buildBeholderBody(
     ctx.fillRect(14, 28, 6, 3);
     ctx.fillStyle = '#5ee6d0';
     ctx.fillRect(16, 29, 2, 2);
+  } else if (variantId === 'mycelia') {
+    // Bioluminescent chartreuse toadstool spots scattered asymmetrically across the mushroom cap!
+    ctx.fillStyle = '#b8ff57';
+    ctx.fillRect(7, 6, 3, 3);
+    ctx.fillRect(15, 4, 4, 3);
+    ctx.fillRect(24, 7, 3, 3);
+    ctx.fillRect(11, 10, 2, 2);
+    ctx.fillRect(21, 11, 2, 2);
+    ctx.fillStyle = '#f2ffbd';
+    ctx.fillRect(8, 6, 1, 1);
+    ctx.fillRect(16, 4, 2, 1);
+    ctx.fillRect(25, 7, 1, 1);
+    // Glowing underside mushroom gills
+    ctx.fillStyle = '#e8ffc2';
+    for (let gx = 4; gx <= 29; gx += 3) {
+      ctx.fillRect(gx, 14, 1, 1);
+    }
+    // Dangling bioluminescent mycelial root hyphae beneath body
+    ctx.fillStyle = '#8abf54';
+    ctx.fillRect(10, 28, 2, 3);
+    ctx.fillRect(15, 29, 2, 4);
+    ctx.fillRect(19, 29, 2, 3);
+    ctx.fillRect(23, 28, 1, 3);
+    ctx.fillStyle = '#d4ff66';
+    ctx.fillRect(10, 30, 1, 1);
+    ctx.fillRect(15, 32, 1, 1);
+    ctx.fillRect(20, 31, 1, 1);
+  } else if (variantId === 'unblinking') {
+    // Seraphic golden-ivory Ophanim ring eyes studded around the halo + luminous wing tips!
+    const ringNodes: [number, number][] = [
+      [17, 3],
+      [27, 7],
+      [30, 17],
+      [27, 26],
+      [17, 30],
+      [7, 26],
+      [4, 17],
+      [7, 7],
+    ];
+    for (const [nx, ny] of ringNodes) {
+      ctx.fillStyle = INK;
+      ctx.fillRect(nx - 1, ny - 1, 3, 3);
+      ctx.fillStyle = '#9ce8ff';
+      ctx.fillRect(nx, ny, 1, 1);
+    }
+    // Delicate seraphic white-gold top & bottom diamond crests
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(16, 0, 2, 2);
+    ctx.fillRect(16, 32, 2, 2);
+    ctx.fillRect(0, 16, 2, 2);
+    ctx.fillRect(32, 16, 2, 2);
   }
 
   // 3. Sculpted Brow Ridge & Cheek Folds
-  if (variantId !== 'prism_weaver') {
+  if (variantId === 'unblinking') {
+    // Minimalist gilded celestial inner iris frame (no fleshy brow/cheeks!)
+    ctx.fillStyle = '#ffe896';
+    ctx.fillRect(11, 8, 12, 1);
+    ctx.fillRect(11, 18, 12, 1);
+  } else if (variantId !== 'prism_weaver') {
     ctx.fillStyle = cAbyss;
     ctx.fillRect(9, 7, 16, 2);
     ctx.fillRect(8, 8, 3, 2);
@@ -502,8 +879,21 @@ function buildBeholderBody(
   ctx.fillStyle = cLight;
   ctx.fillRect(10, 19, 14, 1);
 
-  // 5. Expressive Gaping Toothy Maw (4 distinct states tinted per variant!)
-  if (mood === 'idle') {
+  // 5. Expressive Gaping Toothy Maw (The Unblinking uses a glowing Paradox Sigil Core instead of a fleshy mouth!)
+  if (variantId === 'unblinking') {
+    ctx.fillStyle = INK;
+    ctx.fillRect(12, 20, 10, 5);
+    ctx.fillStyle = mood === 'roar' ? '#ffffff' : mood === 'firing' ? '#ffe896' : '#9ce8ff';
+    ctx.fillRect(15, 21, 4, 3);
+    ctx.fillStyle = '#e8b948';
+    ctx.fillRect(13, 22, 2, 1);
+    ctx.fillRect(19, 22, 2, 1);
+    if (mood === 'roar' || mood === 'firing') {
+      ctx.fillStyle = '#c77dff';
+      ctx.fillRect(14, 21, 1, 3);
+      ctx.fillRect(19, 21, 1, 3);
+    }
+  } else if (mood === 'idle') {
     ctx.fillStyle = INK;
     ctx.fillRect(10, 21, 14, 6);
     ctx.fillRect(11, 20, 12, 8);
@@ -570,7 +960,7 @@ function buildBeholderBody(
   }
 
   // Lower lip rim highlight
-  if (variantId !== 'specter') {
+  if (variantId !== 'specter' && variantId !== 'unblinking') {
     ctx.fillStyle = cMid;
     ctx.fillRect(11, 28, 12, 1);
   }
@@ -608,7 +998,17 @@ function buildCompactEyeCups(): {
       | 'chronos'
       | 'wraith'
       | 'hex'
-      | 'halo',
+      | 'halo'
+      | 'midas'
+      | 'spore'
+      | 'parasite'
+      | 'prism_lance'
+      | 'echo_orb'
+      | 'quasar'
+      | 'cinder_mine'
+      | 'vortex_chain'
+      | 'seraph'
+      | 'abyss_maw',
   ): HTMLCanvasElement => {
     const pal: Record<string, string> = {
       K: INK,
@@ -841,6 +1241,116 @@ function buildCompactEyeCups(): {
         '.KfffffK.',
         '..KKKKK..',
       ],
+      midas: [
+        '..KKKKK..',
+        '.KbbbbbK.',
+        'KbmmwmmbK',
+        'KbmwbwmbK',
+        'KbmwwwmbK',
+        'KbmwbwmbK',
+        'KbmmwmmbK',
+        '.KdddddK.',
+        '..KKKKK..',
+      ],
+      spore: [
+        '.KKKKKKK.',
+        'KmbwmbwmK',
+        'KmmmmmmmK',
+        '.KdbbbdfK',
+        'KfbwKwbfK',
+        'KfbwwwbfK',
+        'KfdbbbdfK',
+        '.KfffffK.',
+        '..KKKKK..',
+      ],
+      parasite: [
+        '..KKKKK..',
+        '.KllfffK.',
+        'KldmKmbfK',
+        'KfmwKbmfK',
+        'KfbKmKwfK',
+        'KfmwKbmfK',
+        'KfdbmmbfK',
+        '.KfffffK.',
+        '..KKKKK..',
+      ],
+      prism_lance: [
+        '...KKK...',
+        '..KbwmK..',
+        '.KbbwmmK.',
+        'KbbwwwmmK',
+        'KbwwKwwmK',
+        'KbbwwwmmK',
+        '.KbbwmmK.',
+        '..KbwmK..',
+        '...KKK...',
+      ],
+      echo_orb: [
+        '..KKKKK..',
+        '.KlbwblK.',
+        'KlbbwbbfK',
+        'KfbwKwbfK',
+        'KfwKwKwfK',
+        'KfbwKwbfK',
+        'KfbbwbbfK',
+        '.KfffffK.',
+        '..KKKKK..',
+      ],
+      quasar: [
+        '.b.KKK...',
+        '.KllfffK.',
+        'KlbmmbbfK',
+        'KfbmwmbfK',
+        'KfwmwmwfK',
+        'KfbmwmbfK',
+        'KfbbmmbfK',
+        '.KfffffK.',
+        '...KKK.b.',
+      ],
+      cinder_mine: [
+        'K..KKK..K',
+        '.KdddddK.',
+        'KdmmbmmfK',
+        'KdmwbwmfK',
+        'KdbwKwbfK',
+        'KdmwbwmfK',
+        'KdmmbmmfK',
+        '.KdddddK.',
+        'K..KKK..K',
+      ],
+      vortex_chain: [
+        '..KKKKK..',
+        '.KllfffK.',
+        'KlbwbbbfK',
+        'KfwmKbmfK',
+        'KfbbwbbwK',
+        'KfmbKmwfK',
+        'KfbbbwbfK',
+        '.KfffffK.',
+        '..KKKKK..',
+      ],
+      seraph: [
+        'w.KKKKK.w',
+        'wwKbbbwKw',
+        '.KbwwwbK.',
+        'KbbwKwbbK',
+        'KbwwKwwbK',
+        'KbbwKwbbK',
+        '.KbbbbbK.',
+        '..KmmmK..',
+        '...KKK...',
+      ],
+      abyss_maw: [
+        '..KKKKK..',
+        '.KwwKwwK.',
+        'KdmKKKmdK',
+        'KfmbbbmsK',
+        'KfmbwbmfK',
+        'KfmbbbmsK',
+        'KdwKwKwdK',
+        '.KwwKwwK.',
+        '..KKKKK..',
+      ],
     };
     return bake(grids[style], pal);
   };
@@ -889,6 +1399,16 @@ function buildCompactEyeCups(): {
       wraith: makeCup('#1e544c', '#63f0d2', '#dcfff7', 'wraith'),
       hex: makeCup('#52122d', '#de3372', '#ffadcc', 'hex'),
       halo: makeCup('#203e75', '#63a6ff', '#e0f0ff', 'halo'),
+      midas: makeCup('#7a5314', '#ebb52d', '#fff4a8', 'midas'),
+      spore: makeCup('#2e5214', '#98f03e', '#f580d8', 'spore'),
+      parasite: makeCup('#5c1c3e', '#e05ca3', '#ffe073', 'parasite'),
+      prism_lance: makeCup('#1f5975', '#ff70e0', '#70f5ff', 'prism_lance'),
+      echo_orb: makeCup('#243873', '#7ea8ff', '#e8f2ff', 'echo_orb'),
+      quasar: makeCup('#5e1659', '#ff5ce0', '#fff099', 'quasar'),
+      cinder_mine: makeCup('#381c18', '#ff6a1f', '#ffe87a', 'cinder_mine'),
+      vortex_chain: makeCup('#124a42', '#4ae8b8', '#d6fff2', 'vortex_chain'),
+      seraph: makeCup('#876419', '#ffdf6b', '#ffffff', 'seraph'),
+      abyss_maw: makeCup('#420c1d', '#d92b5e', '#ffb3c6', 'abyss_maw'),
     },
     eyeCupClosed: eyeCupClosedByVariant.oculus,
     eyeCupClosedByVariant,
@@ -1032,6 +1552,151 @@ export function drawVariantCentralEye(
     ctx.fillRect(eyeCx, eyeCy + 2, 1, 1);
     ctx.fillRect(eyeCx - 4, eyeCy, 1, 1);
     ctx.fillRect(eyeCx + 3, eyeCy, 1, 1);
+    return;
+  }
+
+  // --- MIMIC-MAW: HUGE Predatory Beholder Eye Peering Out of the Open Gilded Treasure Chest! ---
+  if (variantId === 'mimic_maw') {
+    // Deep recessed dark-gold fleshy socket framing a BIG 14x9 eyeball!
+    ctx.fillStyle = INK;
+    ctx.fillRect(eyeCx - 7, eyeCy - 4, 14, 9);
+    ctx.fillRect(eyeCx - 8, eyeCy - 3, 16, 7);
+
+    if (hurting || isBlinking) {
+      // Heavy gilded-crimson mimic eyelid slams shut across the giant eye!
+      ctx.fillStyle = '#73381d';
+      ctx.fillRect(eyeCx - 7, eyeCy - 4, 14, 9);
+      ctx.fillStyle = '#cfa030';
+      ctx.fillRect(eyeCx - 7, eyeCy - 4, 14, 2);
+      ctx.fillStyle = INK;
+      ctx.fillRect(eyeCx - 7, eyeCy, 14, 1);
+      ctx.fillStyle = '#ffe885';
+      ctx.fillRect(eyeCx - 2, eyeCy - 1, 4, 1);
+      return;
+    }
+
+    // Large glowing warm ivory-amber sclera (14x9 rounded!)
+    ctx.fillStyle = '#fff4d4';
+    ctx.fillRect(eyeCx - 6, eyeCy - 4, 12, 9);
+    ctx.fillRect(eyeCx - 7, eyeCy - 3, 14, 7);
+    // Warm golden-amber shading under upper chest lid rim
+    ctx.fillStyle = '#e0b86e';
+    ctx.fillRect(eyeCx - 6, eyeCy - 4, 12, 2);
+    ctx.fillRect(eyeCx - 7, eyeCy - 3, 14, 1);
+    ctx.fillStyle = '#cfa052';
+    ctx.fillRect(eyeCx - 6, eyeCy + 4, 12, 1);
+
+    // Subtle bloodshot gold-crimson veins when wounded
+    if (wounded) {
+      ctx.fillStyle = '#d92638';
+      ctx.fillRect(eyeCx - 7, eyeCy - 1, 2, 1);
+      ctx.fillRect(eyeCx - 6, eyeCy + 1, 2, 1);
+      ctx.fillRect(eyeCx + 5, eyeCy - 1, 2, 1);
+      ctx.fillRect(eyeCx + 5, eyeCy + 1, 2, 1);
+    }
+
+    // HUGE luminous 7x7 molten-gold & ruby-rimmed predator iris!
+    const mIx = eyeCx + Math.max(-2, Math.min(2, lookX));
+    const mIy = eyeCy + Math.max(-1, Math.min(1, lookY));
+    if (centralActive) {
+      ctx.fillStyle = lensCol;
+      ctx.fillRect(mIx - 3, mIy - 3, 7, 7);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(mIx - 2, mIy - 2, 5, 5);
+      ctx.fillStyle = '#ffd54f';
+      ctx.fillRect(mIx - 1, mIy - 1, 3, 3);
+    } else {
+      // Ruby outer iris ring
+      ctx.fillStyle = '#b81d38';
+      ctx.fillRect(mIx - 3, mIy - 3, 7, 7);
+      // Radiant molten-gold inner iris disc
+      ctx.fillStyle = '#ff9c24';
+      ctx.fillRect(mIx - 3, mIy - 2, 7, 5);
+      ctx.fillRect(mIx - 2, mIy - 3, 5, 7);
+      ctx.fillStyle = '#ffe366';
+      ctx.fillRect(mIx - 2, mIy - 2, 5, 5);
+      // Piercing dark vertical mimic/dragon slit pupil!
+      ctx.fillStyle = INK;
+      ctx.fillRect(mIx, mIy - 3, 1, 7);
+      ctx.fillRect(mIx - 1, mIy - 1, 2, 3);
+      // Crisp twin white specular gleams
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(mIx - 2, mIy - 2, 2, 2);
+      ctx.fillRect(mIx + 2, mIy + 1, 1, 1);
+    }
+
+    // Fierce narrow squinting lid shadow while firing
+    if (isFiring && !centralActive) {
+      ctx.fillStyle = '#5c2d16';
+      ctx.fillRect(eyeCx - 7, eyeCy - 4, 14, 2);
+      ctx.fillStyle = INK;
+      ctx.fillRect(eyeCx - 7, eyeCy - 2, 14, 1);
+    }
+    return;
+  }
+
+  // --- MYCELIA: Bioluminescent Clustered Fungal Spore-Eye! ---
+  if (variantId === 'mycelia') {
+    ctx.fillStyle = '#240f2e';
+    ctx.fillRect(eyeCx - 6, eyeCy - 3, 12, 7);
+    ctx.fillStyle = '#401b52';
+    ctx.fillRect(eyeCx - 5, eyeCy - 2, 10, 5);
+
+    if (hurting || isBlinking) {
+      ctx.fillStyle = '#6e2d5e';
+      ctx.fillRect(eyeCx - 5, eyeCy - 2, 10, 5);
+      ctx.fillStyle = '#b8ff57';
+      ctx.fillRect(eyeCx - 4, eyeCy, 8, 1);
+      return;
+    }
+
+    // Central luminous chartreuse spore-pupil flanked by twin tiny magenta symbiotic eye-buds!
+    ctx.fillStyle = centralActive ? '#ffffff' : '#b8ff57';
+    ctx.fillRect(ix - 2, iy - 2, 5, 5);
+    ctx.fillStyle = '#e8ffc2';
+    ctx.fillRect(ix - 1, iy - 1, 3, 3);
+    ctx.fillStyle = '#1f0b26';
+    ctx.fillRect(ix, iy, 1, 1);
+    // Flanking mini symbiotic spore-eyes pulsing softly
+    const pulseCol = Math.sin(time * 7) > 0 ? '#ff80df' : '#d44cb0';
+    ctx.fillStyle = pulseCol;
+    ctx.fillRect(eyeCx - 5, eyeCy - 1, 2, 2);
+    ctx.fillRect(eyeCx + 3, eyeCy, 2, 2);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(eyeCx - 5, eyeCy - 1, 1, 1);
+    ctx.fillRect(eyeCx + 3, eyeCy, 1, 1);
+    return;
+  }
+
+  // --- THE UNBLINKING: Surreal Fractured Cosmic Paradox Iris (NEVER BLINKS!) ---
+  if (variantId === 'unblinking') {
+    ctx.fillStyle = '#070512';
+    ctx.fillRect(eyeCx - 6, eyeCy - 3, 12, 7);
+    // Faint violet-gold cosmic nebula sheen inside the endless socket
+    ctx.fillStyle = centralActive ? lensCol : '#3b2473';
+    ctx.fillRect(eyeCx - 5, eyeCy - 2, 10, 5);
+
+    if (hurting) {
+      // Even when struck, it never blinks — it flashes stark geometric diamond starlight!
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(eyeCx - 5, eyeCy, 10, 1);
+      ctx.fillRect(eyeCx, eyeCy - 3, 1, 7);
+      return;
+    }
+
+    // Dazzling fractured vertical cosmic slit iris + prismatic flare!
+    ctx.fillStyle = '#9d66ff';
+    ctx.fillRect(ix - 3, iy - 2, 7, 5);
+    ctx.fillStyle = centralActive ? '#ffffff' : '#ffe382';
+    ctx.fillRect(ix - 2, iy - 2, 5, 5);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(ix - 1, iy - 2, 3, 5);
+    ctx.fillStyle = '#090517';
+    ctx.fillRect(ix, iy - 2, 1, 5);
+    // Twin radiant horizontal paradox cross-sparks
+    ctx.fillStyle = Math.sin(time * 9) > 0 ? '#9ce8ff' : '#ffe382';
+    ctx.fillRect(ix - 4, iy, 1, 1);
+    ctx.fillRect(ix + 4, iy, 1, 1);
     return;
   }
 
@@ -1219,17 +1884,18 @@ export function drawBeholderFaceAndMutations(
   }
 
   // Third-Eye Crown -> Ornate floating golden circlet perched above the Beholder's brow!
-  if (player.stats.thirdEyeCrown) {
+  if (player.stats.thirdEyeCrown || player.stats.crownOfXanathos) {
+    const isXanathos = player.stats.crownOfXanathos;
     const crY = bodyY - 2 + Math.round(Math.sin(time * 5) * 1);
     ctx.fillStyle = INK;
     ctx.fillRect(bodyX + 10, crY + 2, 14, 5);
     ctx.fillRect(bodyX + 15, crY, 4, 3);
-    ctx.fillStyle = '#e8b63d';
+    ctx.fillStyle = isXanathos ? '#ffe382' : '#e8b63d';
     ctx.fillRect(bodyX + 11, crY + 3, 12, 3);
     ctx.fillRect(bodyX + 11, crY + 1, 2, 3);
     ctx.fillRect(bodyX + 16, crY + 1, 2, 4);
     ctx.fillRect(bodyX + 21, crY + 1, 2, 3);
-    ctx.fillStyle = '#5ce1ff';
+    ctx.fillStyle = isXanathos ? '#c77dff' : '#5ce1ff';
     ctx.fillRect(bodyX + 16, crY + 3, 2, 2);
   }
 

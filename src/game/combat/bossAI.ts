@@ -309,7 +309,7 @@ export function updateBossAI(
       bs.action = 'idle';
       b.attackCooldown = 0.55;
       for (let k = 0; k < 16; k++) {
-        fireEnemyBolt(ctx, b.x, b.y, (k / 16) * Math.PI * 2, 128, '#c85cff', '#ffffff', 4.5);
+        fireEnemyBolt(ctx, b.x, b.y, (k / 16) * Math.PI * 2, 128, '#c85cff', '#ffffff', 5.2, undefined, false, 0, undefined, 2);
       }
     }
     return;
@@ -346,11 +346,11 @@ export function updateBossAI(
         }
         if (b.phase === 2) {
           for (let k = 0; k < 4; k++) {
-            fireEnemyBolt(ctx, b.x, b.y, (k * Math.PI) / 2, 162, '#ff684d', '#fff0c2', 4.2);
+            fireEnemyBolt(ctx, b.x, b.y, (k * Math.PI) / 2, 162, '#ff684d', '#fff0c2', 5.2, undefined, false, 0, undefined, 2);
           }
         }
         if (dist(b.x, b.y, ctx.player.x, ctx.player.y) <= 58) {
-          hitPlayer(ctx, 1);
+          hitPlayer(ctx, 2);
         }
         b.attackCooldown = b.phase === 2 ? 1.15 : 1.45;
       }
@@ -474,7 +474,7 @@ export function updateBossAI(
         for (let k = 0; k < bubbles; k++) {
           const frac = (k / (bubbles - 1)) * 2 - 1;
           const ang = bs.laserAngle + frac * 0.82;
-          fireEnemyBolt(ctx, b.x, b.y, ang, 96, '#58f26c', '#ecffd9', 5.2, undefined, false, 2);
+          fireEnemyBolt(ctx, b.x, b.y, ang, 96, '#58f26c', '#ecffd9', 5.5, undefined, false, 2, undefined, 2);
         }
         b.attackCooldown = b.phase === 2 ? 1.15 : 1.45;
       }
@@ -537,8 +537,8 @@ export function updateBossAI(
             fireEnemyBolt(ctx, b.x, b.y, (k / 12) * Math.PI * 2 + b.animTimer, 118, '#57eb6c', '#e6ffdb', 4.5);
           }
         }
-        if (dist(b.x, b.y, ctx.player.x, ctx.player.y) <= 34) {
-          hitPlayer(ctx, 1);
+        if (dist(b.x, b.y, ctx.player.x, ctx.player.y) <= 38) {
+          hitPlayer(ctx, 2);
         }
         b.attackCooldown = b.phase === 2 ? 1.15 : 1.45;
       }
@@ -698,7 +698,7 @@ export function updateBossAI(
       });
       const seg = pointToSegmentDistSq(ctx.player.x, ctx.player.y, b.x, b.y - 4, end.x, end.y);
       if (seg.distSq <= (ctx.player.radius + 5) * (ctx.player.radius + 5)) {
-        hitPlayer(ctx, 1);
+        hitPlayer(ctx, 2);
       }
       if (bs.actionTimer <= 0) {
         bs.action = 'idle';
@@ -869,8 +869,8 @@ export function updateBossAI(
           fireAxes(bs.patternIndex % 2 === 1 ? Math.PI / 4 : 0);
         }
 
-        if (dist(b.x, b.y, ctx.player.x, ctx.player.y) <= 36) {
-          hitPlayer(ctx, 1);
+        if (dist(b.x, b.y, ctx.player.x, ctx.player.y) <= 40) {
+          hitPlayer(ctx, 2);
         }
         b.attackCooldown = b.phase === 2 ? 1.05 : 1.35;
       }
@@ -901,7 +901,7 @@ export function updateBossAI(
         const cx = b.x + Math.cos(a) * orbitR;
         const cy = b.y + Math.sin(a) * (orbitR * 0.82);
         if (dist(cx, cy, ctx.player.x, ctx.player.y) <= 10 + ctx.player.radius) {
-          hitPlayer(ctx, 1);
+          hitPlayer(ctx, 2);
         }
         if (emitSpark) {
           fireEnemyBolt(ctx, cx, cy, a, 108, '#ff7b29', '#fff5bd', 3.6);
@@ -1017,7 +1017,7 @@ export function updateBossAI(
         });
         const seg = pointToSegmentDistSq(ctx.player.x, ctx.player.y, x1, y1, x2, y2);
         if (seg.distSq <= (ctx.player.radius + 4) * (ctx.player.radius + 4)) {
-          hitPlayer(ctx, 1);
+          hitPlayer(ctx, 2);
         }
       };
 
@@ -1136,8 +1136,8 @@ export function updateBossAI(
           const a = (k / ring) * Math.PI * 2 + toPlayerAng;
           fireEnemyBolt(ctx, b.x, b.y, a, 118, k % 2 === 0 ? '#a3ff57' : '#f576d1', '#f7ffd9', 4.2);
         }
-        if (dist(b.x, b.y, ctx.player.x, ctx.player.y) <= 38) {
-          hitPlayer(ctx, 1);
+        if (dist(b.x, b.y, ctx.player.x, ctx.player.y) <= 42) {
+          hitPlayer(ctx, 2);
         }
         ensureXylosStalks(ctx, b, 2);
         b.attackCooldown = b.phase === 2 ? 0.95 : 1.25;
@@ -1173,9 +1173,9 @@ export function updateBossAI(
           const a = bs.laserAngle + (k / arms) * Math.PI * 2;
           fireEnemyBolt(ctx, b.x, b.y, a, 124, k % 2 === 0 ? '#f576d1' : '#a3ff57', '#ffffff', 4.0);
         }
-        // Slow drifting bioluminescent spore mines
+        // Slow drifting bioluminescent spore mines (full heart heavy hit!)
         if (Math.floor(bs.actionTimer * 6) % 3 === 0) {
-          fireEnemyBolt(ctx, b.x, b.y, toPlayerAng + ctx.rng.range(-0.6, 0.6), 56, '#e65cb8', '#d9ff8c', 5.2, undefined, false, 0, 4.2);
+          fireEnemyBolt(ctx, b.x, b.y, toPlayerAng + ctx.rng.range(-0.6, 0.6), 56, '#e65cb8', '#d9ff8c', 5.5, undefined, false, 0, 4.2, 2);
         }
       }
       if (bs.actionTimer <= 0) {
@@ -1273,7 +1273,7 @@ export function updateBossAI(
         });
         const seg = pointToSegmentDistSq(ctx.player.x, ctx.player.y, b.x, b.y, end.x, end.y);
         if (seg.distSq <= (ctx.player.radius + 4) * (ctx.player.radius + 4)) {
-          hitPlayer(ctx, 1);
+          hitPlayer(ctx, 2);
         }
       }
       // Phase II synchronized twin-arc bolts spraying between the orbital beam quadrants!
@@ -1332,7 +1332,7 @@ export function updateBossAI(
           });
           const seg = pointToSegmentDistSq(ctx.player.x, ctx.player.y, a.x, a.y, c.x, c.y);
           if (seg.distSq <= (ctx.player.radius + 4) * (ctx.player.radius + 4)) {
-            hitPlayer(ctx, 1);
+            hitPlayer(ctx, 2);
           }
         }
       }
@@ -1468,7 +1468,7 @@ export function updateBossAI(
       });
       const seg = pointToSegmentDistSq(ctx.player.x, ctx.player.y, b.x, b.y, end.x, end.y);
       if (seg.distSq <= (ctx.player.radius + 5) * (ctx.player.radius + 5)) {
-        hitPlayer(ctx, 1);
+        hitPlayer(ctx, 2);
       }
     }
     if (bs.actionTimer <= 0) {
@@ -1568,7 +1568,7 @@ export function updateBossAI(
           ctx.beams.push({ x1: b.x, y1: b.y, x2: end.x, y2: end.y, color: def.color, coreColor: '#ffffff', width: 6, life: 0.24, maxLife: 0.24, hostile: true });
           const seg = pointToSegmentDistSq(ctx.player.x, ctx.player.y, b.x, b.y, end.x, end.y);
           if (seg.distSq <= (ctx.player.radius + 5) * (ctx.player.radius + 5)) {
-            hitPlayer(ctx, 1);
+            hitPlayer(ctx, 2);
           }
         }
         for (let k = 0; k < 8; k++) {

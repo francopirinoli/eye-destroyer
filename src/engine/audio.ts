@@ -400,6 +400,58 @@ export class SoundEngine {
         this.tone('sine', this.jitter(880), 1320, 0.16, 0.16, 0, 0.8);
         this.tone('triangle', this.jitter(1320), 1760, 0.14, 0.1, 0.02, 0.85);
         break;
+      case 'midas':
+        // Crisp metallic gold coin ping & chime!
+        this.tone('sine', this.jitter(1760), 2340, 0.09, 0.15, 0, 0.65);
+        this.tone('triangle', this.jitter(2640), 1980, 0.075, 0.1, 0.014, 0.7);
+        break;
+      case 'spore':
+        // Soft hollow fungal puff pop!
+        this.tone('sine', this.jitter(240), 480, 0.12, 0.18, 0, 0.35);
+        this.noise(0.08, 0.13, 1450, 'bandpass', 0.01, 2.0, 0.4);
+        break;
+      case 'parasite':
+        // Wet chittering brood larva hiss!
+        this.tone('sawtooth', this.jitter(420), 680, 0.09, 0.12, 0, 0.3, 1600);
+        this.tone('triangle', this.jitter(640), 340, 0.08, 0.1, 0.025, 0.3);
+        break;
+      case 'prism_lance':
+        // Razor hyper-prism crystal laser rail crack!
+        this.tone('sawtooth', this.jitter(1920), 640, 0.14, 0.17, 0, 0.7, 4200);
+        this.tone('sine', this.jitter(2880), 1440, 0.11, 0.12, 0.012, 0.75);
+        this.noise(0.06, 0.12, 3600, 'highpass', 0, 1.2, 0.5);
+        break;
+      case 'echo_orb':
+        // Dual shimmering temporal echo ping!
+        this.tone('sine', this.jitter(740), 1110, 0.12, 0.15, 0, 0.7);
+        this.tone('sine', this.jitter(740), 1110, 0.11, 0.08, 0.06, 0.8);
+        break;
+      case 'quasar':
+        // Sweeping neon plasma crescent whoosh!
+        this.tone('sawtooth', this.jitter(290), 760, 0.12, 0.16, 0, 0.45, 2100);
+        this.noise(0.09, 0.16, 1950, 'bandpass', 0, 1.3, 0.45);
+        break;
+      case 'cinder_mine':
+        // Mechanical iron mine clank + ember hiss!
+        this.tone('square', this.jitter(220), 95, 0.11, 0.15, 0, 0.3, 900);
+        this.noise(0.08, 0.14, 1100, 'bandpass', 0.01, 1.4, 0.35);
+        break;
+      case 'vortex_chain':
+        // Metallic harpoon zip & ghostly chain rattle!
+        this.tone('sawtooth', this.jitter(1120), 440, 0.1, 0.14, 0, 0.5, 2800);
+        this.noise(0.075, 0.15, 2800, 'bandpass', 0.01, 2.4, 0.45);
+        break;
+      case 'seraph':
+        // Radiant heavenly chord pillar strike!
+        this.tone('sine', this.jitter(660), 1320, 0.2, 0.17, 0, 0.8);
+        this.tone('triangle', this.jitter(990), 1980, 0.18, 0.12, 0.015, 0.85);
+        this.noise(0.08, 0.11, 3200, 'highpass', 0, 1.0, 0.6);
+        break;
+      case 'abyss_maw':
+        // Snapping abyssal jaws crunch!
+        this.tone('sawtooth', this.jitter(190), 68, 0.13, 0.21, 0, 0.35, 780);
+        this.noise(0.065, 0.19, 1350, 'bandpass', 0.015, 1.5, 0.3);
+        break;
       default:
         this.tone('triangle', this.jitter(460), 200, 0.08, 0.18);
     }
@@ -453,7 +505,19 @@ export class SoundEngine {
   }
 
   playCentralEye(
-    lensId: 'antimagic' | 'gorgon' | 'prism' | 'cataclysm' | 'phase_rift' | 'chronostasis' = 'antimagic',
+    lensId:
+      | 'antimagic'
+      | 'gorgon'
+      | 'prism'
+      | 'cataclysm'
+      | 'phase_rift'
+      | 'chronostasis'
+      | 'avarice_maw'
+      | 'bloom_rift'
+      | 'paradox_collapse'
+      | 'mirror_clone'
+      | 'blood_eclipse'
+      | 'tectonic_gaze' = 'antimagic',
   ): void {
     if (lensId === 'gorgon') {
       // Deep stony petrification rumble + crystal freeze snap!
@@ -482,6 +546,37 @@ export class SoundEngine {
       this.tone('sine', 560, 84, 0.48, 0.22, 0.02, 0.85);
       this.tone('triangle', 1320, 1315, 0.32, 0.16, 0.12, 0.9);
       this.tone('sine', 1980, 1975, 0.24, 0.1, 0.18, 0.9);
+    } else if (lensId === 'avarice_maw') {
+      // Devouring Vault: metallic vault-slam suction + cascading gold coin chimes!
+      this.tone('sawtooth', 175, 390, 0.24, 0.22, 0, 0.55, 1100);
+      this.tone('sine', 1480, 2220, 0.18, 0.18, 0.04, 0.75);
+      this.tone('triangle', 1975, 2960, 0.22, 0.14, 0.1, 0.8);
+      this.noise(0.18, 0.14, 3400, 'highpass', 0.02, 1.3, 0.6);
+    } else if (lensId === 'bloom_rift') {
+      // Fungal Overgrowth: resonant spore puff bloom + organic wet harmonic swell!
+      this.noise(0.28, 0.24, 720, 'bandpass', 0, 1.2, 0.65);
+      this.tone('triangle', 210, 460, 0.34, 0.22, 0, 0.75);
+      this.tone('sine', 420, 680, 0.32, 0.16, 0.06, 0.8);
+    } else if (lensId === 'paradox_collapse') {
+      // Ophanim Overdrive: angelic brass celestial choir chord + mechanical wheel spin!
+      this.tone('sawtooth', 293.66, 587.33, 0.34, 0.22, 0, 0.75, 1900);
+      this.tone('triangle', 440, 880, 0.38, 0.18, 0.04, 0.85);
+      this.tone('sine', 659.25, 1318.5, 0.4, 0.16, 0.08, 0.9);
+    } else if (lensId === 'mirror_clone') {
+      // Astral Doppelganger: crystalline twin mirror shimmer!
+      this.tone('sine', 880, 1760, 0.24, 0.18, 0, 0.85);
+      this.tone('sine', 1320, 660, 0.28, 0.16, 0.04, 0.85);
+      this.noise(0.14, 0.12, 3600, 'highpass', 0, 1.4, 0.7);
+    } else if (lensId === 'blood_eclipse') {
+      // Sanguine Eclipse: ominous dark choral sub-pulse + crimson siphon sweep!
+      this.tone('sawtooth', 146.83, 73.42, 0.44, 0.28, 0, 0.75, 620);
+      this.tone('triangle', 220, 311.13, 0.36, 0.2, 0.05, 0.8);
+      this.noise(0.26, 0.18, 920, 'bandpass', 0.02, 1.5, 0.65);
+    } else if (lensId === 'tectonic_gaze') {
+      // Tectonic Rupture: seismic earthquake fissure crack + volcanic geyser rumble!
+      this.tone('sawtooth', 105, 32, 0.5, 0.32, 0, 0.6, 420);
+      this.noise(0.42, 0.32, 340, 'lowpass', 0, 0.9, 0.6);
+      this.noise(0.18, 0.22, 1950, 'bandpass', 0.03, 1.8, 0.5);
     } else {
       // Antimagic Cone: majestic sweeping golden dispel chord!
       this.tone('sine', 220, 660, 0.26, 0.24, 0, 0.65);

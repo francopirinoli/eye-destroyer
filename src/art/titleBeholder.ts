@@ -13,6 +13,9 @@ const VARIANT_CROWN_EYES: Record<BeholderVariantId, EyeId[]> = {
   prism_weaver: ['mirror', 'rime', 'mirror', 'halo', 'rime', 'mirror', 'amber', 'rime'],
   specter: ['wraith', 'leech', 'void', 'hex', 'ossuary', 'wraith', 'leech', 'gravity'],
   chronarch: ['chronos', 'gravity', 'amber', 'tempest', 'chronos', 'halo', 'gravity', 'sovereign'],
+  mimic_maw: ['midas', 'sovereign', 'midas', 'abyss_maw', 'sovereign', 'midas', 'cinder_mine', 'amber'],
+  mycelia: ['spore', 'parasite', 'hive', 'bile', 'spore', 'parasite', 'thorn', 'spore'],
+  unblinking: ['prism_lance', 'echo_orb', 'seraph', 'quasar', 'echo_orb', 'prism_lance', 'vortex_chain', 'chronos'],
 };
 
 function drawDisc(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: number, color: string): void {
@@ -113,7 +116,13 @@ export class TitleBeholderStage {
               ? '#110b1c'
               : this.variantId === 'chronarch'
                 ? '#081217'
-                : '#0e0b16';
+                : this.variantId === 'mimic_maw'
+                  ? '#170f08'
+                  : this.variantId === 'mycelia'
+                    ? '#110a1a'
+                    : this.variantId === 'unblinking'
+                      ? '#0a081c'
+                      : '#0e0b16';
     const brickFill =
       this.variantId === 'cindermaw'
         ? '#241216'
@@ -125,7 +134,13 @@ export class TitleBeholderStage {
               ? '#1e1430'
               : this.variantId === 'chronarch'
                 ? '#132730'
-                : '#171224';
+                : this.variantId === 'mimic_maw'
+                  ? '#2b1b0e'
+                  : this.variantId === 'mycelia'
+                    ? '#211430'
+                    : this.variantId === 'unblinking'
+                      ? '#171236'
+                      : '#171224';
 
     ctx.fillStyle = bgFill;
     ctx.fillRect(0, 0, W, H);
@@ -326,6 +341,41 @@ export class TitleBeholderStage {
         ctx.fillStyle = i % 2 === 0 ? '#ffe382' : '#5ee6d0';
         ctx.fillRect(gx, gy, 2, 2);
       }
+    } else if (this.variantId === 'mimic_maw') {
+      // Orbiting gleaming gold tooth-coins glittering around Mimic-Maw!
+      for (let i = 0; i < 4; i++) {
+        const a = t * 2.1 + (i * Math.PI) / 2;
+        const gx = Math.round(bodyCx + Math.cos(a) * 19);
+        const gy = Math.round(bodyCy + Math.sin(a) * 9);
+        ctx.fillStyle = INK;
+        ctx.fillRect(gx - 1, gy - 1, 4, 4);
+        ctx.fillStyle = '#ffd54f';
+        ctx.fillRect(gx, gy, 2, 2);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(gx, gy, 1, 1);
+      }
+    } else if (this.variantId === 'mycelia') {
+      // Drifting bioluminescent chartreuse & magenta spores circling Mycelia!
+      for (let i = 0; i < 5; i++) {
+        const a = t * 1.7 + (i * Math.PI * 2) / 5;
+        const sx = Math.round(bodyCx + Math.cos(a) * 20);
+        const sy = Math.round(bodyCy - 2 + Math.sin(a * 1.3) * 11);
+        ctx.fillStyle = i % 2 === 0 ? '#b8ff57' : '#f580d8';
+        ctx.fillRect(sx, sy, 2, 2);
+      }
+    } else if (this.variantId === 'unblinking') {
+      // Concentric rotating biblical Ophanim golden rings around The Unblinking!
+      ctx.save();
+      ctx.strokeStyle = '#ffe382';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(bodyCx, bodyCy - 1, 21, t * 1.9, t * 1.9 + Math.PI * 1.45);
+      ctx.stroke();
+      ctx.strokeStyle = '#9ce8ff';
+      ctx.beginPath();
+      ctx.arc(bodyCx, bodyCy - 1, 24, -t * 1.4, -t * 1.4 + Math.PI * 1.2);
+      ctx.stroke();
+      ctx.restore();
     }
 
     // Ornate carved corner brackets matching variant accent

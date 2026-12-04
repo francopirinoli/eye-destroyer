@@ -1,10 +1,11 @@
 import { getBiome } from '../art/palette';
 import { ENEMY_ARCHETYPES, FLOOR_BOSSES, spawnEnemy } from '../content/enemies';
-import { ALL_EYE_IDS } from '../content/eyes';
+import { ALL_CENTRAL_LENS_IDS, ALL_EYE_IDS } from '../content/eyes';
 import { HERO_CLASS_META, rollHeroPartyPlan } from '../content/heroParties';
 import { RELICS } from '../content/relics';
 import { ALL_SCROLL_IDS } from '../content/scrolls';
 import { SeededRNG } from '../engine/rng';
+import { progression } from './progression';
 import {
   CentralLensId,
   Direction,
@@ -875,17 +876,39 @@ export interface LootPoolState {
 }
 
 export function pickEyeFromPool(rng: SeededRNG, pool: LootPoolState, preferNew = true): EyeId {
-  const unseen = ALL_EYE_IDS.filter((id) => !pool.seenEyes.has(id));
-  const chosen = preferNew && unseen.length > 0 ? rng.pick(unseen) : rng.pick(ALL_EYE_IDS);
+  const unlocked = ALL_EYE_IDS.filter((id) => progression.isEyeUnlocked(id));
+  const eligible = unlocked.length > 0 ? unlocked : ALL_EYE_IDS;
+  const unseen = eligible.filter((id) => !pool.seenEyes.has(id));
+  const chosen = preferNew && unseen.length > 0 ? rng.pick(unseen) : rng.pick(eligible);
   pool.seenEyes.add(chosen);
   return chosen;
 }
 
 export function pickRelicFromPool(rng: SeededRNG, pool: LootPoolState, pactOnly = false): string {
-  const candidates = RELICS.filter((r) => (pactOnly ? true : !r.pactOnly) && !pool.seenRelics.has(r.id));
-  const fallback = RELICS.filter((r) => (pactOnly ? true : !r.pactOnly));
-  const chosen = (candidates.length > 0 ? rng.pick(candidates) : rng.pick(fallback)).id;
+  const unlocked = RELICS.filter((r) => (pactOnly ? true : !r.pactOnly) && progression.isRelicUnlocked(r.id));
+  const eligible = unlocked.length > 0 ? unlocked : RELICS.filter((r) => (pactOnly ? true : !r.pactOnly));
+  const candidates = eligible.filter((r) => !pool.seenRelics.has(r.id));
+  const chosen = (candidates.length > 0 ? rng.pick(candidates) : rng.pick(eligible)).id;
   pool.seenRelics.add(chosen);
+  return chosen;
+}
+
+export function pickScrollFromPool(rng: SeededRNG): ScrollId {
+  const unlocked = ALL_SCROLL_IDS.filter((id) => progression.isScrollUnlocked(id));
+  return rng.pick(unlocked.length > 0 ? unlocked : ALL_SCROLL_IDS);
+}
+
+export function pickLensFromPool(
+  rng: SeededRNG,
+  pool: LootPoolState,
+  excludeId?: CentralLensId,
+): CentralLensId | null {
+  const unlocked = ALL_CENTRAL_LENS_IDS.filter((id) => progression.isLensUnlocked(id) && id !== excludeId);
+  const unseen = unlocked.filter((id) => !pool.seenLenses.has(id));
+  const list = unseen.length > 0 ? unseen : unlocked;
+  if (list.length === 0) return null;
+  const chosen = rng.pick(list);
+  pool.seenLenses.add(chosen);
   return chosen;
 }
 
@@ -1043,7 +1066,7 @@ function populateSpecialRoom(
     room.pickups.push(makePickup('red_heart', cx - 102, cy + 16, 0, 0, 5, undefined, rng));
     room.pickups.push(makePickup('astral_heart', cx - 60, cy + 16, 0, 0, 8, undefined, rng));
     room.pickups.push(makePickup(rng.chance(0.55) ? 'key' : 'bomb', cx - 18, cy + 16, 0, 0, 6, undefined, rng));
-    room.pickups.push(makePickup('scroll', cx + 26, cy + 16, 0, 0, 8, rng.pick(ALL_SCROLL_IDS), rng));
+    room.pickups.push(makePickup('scroll', cx + 26, cy + 16, 0, 0, 8, pickScrollFromPool(rng), rng));
 
     const sellEye = rng.chance(0.5);
     if (sellEye) {

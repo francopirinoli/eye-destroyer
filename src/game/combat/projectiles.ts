@@ -1,5 +1,6 @@
 import { clamp, dist } from '../../engine/math';
 import { syncRoomDoorStates } from '../dungeon';
+import { progression } from '../progression';
 import {
   Direction,
   EyeId,
@@ -69,6 +70,7 @@ export function revealNearbySecretDoors(
       door.secretHidden = false;
       door.locked = false;
       syncRoomDoorStates(ctx.room, ctx.floor.rooms);
+      progression.recordEvent({ type: 'secret_room_opened' });
       ctx.sound.playPickup(true);
       ctx.particles.spawnBurst(dc.x, dc.y, 18, '#c77dff', 30, 110, 0.3, 0.65, 3);
       showBanner(ctx, 'SECRET CHAMBER REVEALED', 'HIDDEN PASSAGE BREACHED', '#d699ff', 2.0);
@@ -139,6 +141,8 @@ export function spawnPlayerProjectile(
   const effSpeed = p.astralMantle && speed > 0 ? speed * 1.25 : speed;
   // Blind Oracle Hive Mind: +35% Gazer summon damage!
   const effDamage = p.broodMastery && eyeId === 'hive' ? damage * 1.35 : damage;
+  const baseRadius = p.stats.glassLens ? 5.2 : 3.8;
+  const effRadius = (p.capacitorDischargeWindow ?? 0) > 0 ? baseRadius * 1.38 : baseRadius;
   const proj: Projectile = {
     id: nextProjId++,
     fromPlayer: true,
@@ -146,7 +150,7 @@ export function spawnPlayerProjectile(
     y,
     vx: Math.cos(angle) * effSpeed,
     vy: Math.sin(angle) * effSpeed,
-    radius: p.stats.glassLens ? 5.2 : 3.8,
+    radius: effRadius,
     damage: effDamage,
     color,
     coreColor,
@@ -156,10 +160,11 @@ export function spawnPlayerProjectile(
     tier,
     bouncesLeft: bounces + totalExtraBounces,
     bounceDmgScale: prismBonus > 0 ? 1.2 : undefined,
-    piercing,
+    piercing: piercing || p.stats.demonIrisPact,
     homing: p.stats.homing,
+    ignoreObstacles: p.stats.spectralCornea,
     splinterOnHit,
-    knockback,
+    knockback: knockback * p.stats.knockbackMult,
     hitEnemyIds: new Set<number>(),
   };
   ctx.projectiles.push(proj);
@@ -224,6 +229,7 @@ export function fireEnemyBolt(
   ignoreObstacles = false,
   bounces = 0,
   lifeOverride?: number,
+  halfHearts = 1,
 ): void {
   const life = lifeOverride ?? (bounces > 0 ? 4.8 : 3.6);
   ctx.projectiles.push({
@@ -234,7 +240,7 @@ export function fireEnemyBolt(
     vx: Math.cos(angle) * speed,
     vy: Math.sin(angle) * speed,
     radius,
-    damage: 1,
+    damage: halfHearts,
     color,
     coreColor,
     life,

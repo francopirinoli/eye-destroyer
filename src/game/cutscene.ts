@@ -93,6 +93,27 @@ const VARIANT_CONFIG: Record<BeholderVariantId, VariantCutsceneConfig> = {
     propKind: 'clockwork',
     impactColor: '#5ee6d0',
   },
+  mimic_maw: {
+    openingCaption: 'ONCE, EVERY VAULT AND HOARD BELONGED TO YOUR MAW...',
+    crownEyes: ['midas', 'sovereign', 'cinder_mine', 'abyss_maw', 'midas', 'sovereign', 'amber', 'nova'],
+    volleyColors: ['#ffd54f', '#ffe885', '#ff596c', '#fff4a8', '#ff9c38'],
+    propKind: 'hoard',
+    impactColor: '#ffd54f',
+  },
+  mycelia: {
+    openingCaption: 'ONCE, YOUR SPORE-COLONY RULED EVERY ROTTING DEPTH...',
+    crownEyes: ['spore', 'parasite', 'hive', 'bile', 'thorn', 'spore', 'parasite', 'enthrall'],
+    volleyColors: ['#b8ff57', '#f580d8', '#62f576', '#e8ffc2', '#d44cb0'],
+    propKind: 'runes',
+    impactColor: '#b8ff57',
+  },
+  unblinking: {
+    openingCaption: 'ONCE, YOUR OPHANIM WHEELS WATCHED OVER ALL REALITY...',
+    crownEyes: ['prism_lance', 'echo_orb', 'seraph', 'quasar', 'vortex_chain', 'chronos', 'prism_lance', 'echo_orb'],
+    volleyColors: ['#ffe382', '#9ce8ff', '#ffffff', '#c77dff', '#ff70e0'],
+    propKind: 'prisms',
+    impactColor: '#ffe382',
+  },
 };
 
 interface FlyingOrb {

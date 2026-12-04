@@ -20,12 +20,14 @@ import { CENTRAL_LENSES, EYE_DEFINITIONS, SYNERGY_RULES } from '../content/eyes'
 import { isHeroKind } from '../content/heroParties';
 import { RELIC_BY_ID } from '../content/relics';
 import { SCROLL_DEFINITIONS } from '../content/scrolls';
+import { UnlockDefinition } from '../content/unlocks';
 import { clamp, dist } from '../engine/math';
 import { ParticleSystem } from '../engine/particles';
 import {
   getAstralBeaconPulse,
   getConduitPairs,
   getConduitPhase,
+  getEffectiveShopPrice,
   getToggleSpikePhase,
   getVigilanceSweepAngle,
   getWarpSigilPairs,
@@ -71,6 +73,7 @@ export interface RenderState {
   bombs: LiveBomb[];
   particles: ParticleSystem;
   banner: CombatBanner | null;
+  unlockToast?: { def: UnlockDefinition; timer: number; maxTimer: number } | null;
   bossIntroTimer: number;
   bossIntroName: string;
   bossIntroSub: string;
@@ -478,7 +481,7 @@ export class GameRenderer {
     }
 
     for (const ped of state.room.pedestals) {
-      drawList.push({ y: ped.y + 4, draw: () => this.drawPedestal(ctx, ped, state.room.type, state.time) });
+      drawList.push({ y: ped.y + 4, draw: () => this.drawPedestal(ctx, ped, state.room.type, state.player, state.time) });
     }
     for (const ch of state.room.chests) {
       drawList.push({ y: ch.y + 4, draw: () => this.drawChest(ctx, ch, state.player, state.time) });
@@ -491,7 +494,22 @@ export class GameRenderer {
     }
     for (const e of state.room.enemies) {
       if (e.hp <= 0) continue;
-      drawList.push({ y: e.y, draw: () => this.drawEnemy(ctx, e, state.time) });
+      drawList.push({ y: e.y, draw: () => this.drawEnemy(ctx, e, state.time, state.room) });
+    }
+    if (state.player.mirrorClone && state.player.mirrorClone.life > 0) {
+      const mc = state.player.mirrorClone;
+      drawList.push({
+        y: mc.y,
+        draw: () => this.drawMirrorClone(ctx, state.player, mc, state.time),
+      });
+    }
+    if (state.player.ophanimTurrets && state.player.ophanimTurrets.length > 0) {
+      for (const tur of state.player.ophanimTurrets) {
+        drawList.push({
+          y: tur.y,
+          draw: () => this.drawOphanimTurret(ctx, tur, state.time),
+        });
+      }
     }
     drawList.push({
       y: state.player.y,
@@ -744,8 +762,8 @@ export class GameRenderer {
 
     // Pass 1: Friendly / non-damaging pools underneath; Pass 2: Lethal player-damaging pools ON TOP!
     const ordered = [...pools].sort((a, b) => {
-      const aHurts = a.kind === 'spore' || (!a.fromPlayer && !player.stats.trueLevitation) ? 1 : 0;
-      const bHurts = b.kind === 'spore' || (!b.fromPlayer && !player.stats.trueLevitation) ? 1 : 0;
+      const aHurts = (!a.fromPlayer && a.kind === 'spore') || (!a.fromPlayer && !player.stats.trueLevitation) ? 1 : 0;
+      const bHurts = (!b.fromPlayer && b.kind === 'spore') || (!b.fromPlayer && !player.stats.trueLevitation) ? 1 : 0;
       return aHurts - bHurts;
     });
 
@@ -754,7 +772,46 @@ export class GameRenderer {
       const r = Math.round(pool.radius);
       const px = Math.round(pool.x);
       const py = Math.round(pool.y);
-      const hurtsPlayer = pool.kind === 'spore' || (!pool.fromPlayer && !player.stats.trueLevitation);
+      const hurtsPlayer =
+        pool.kind === 'mycelium_bloom'
+          ? false
+          : (!pool.fromPlayer && pool.kind === 'spore') || (!pool.fromPlayer && !player.stats.trueLevitation);
+
+      if (pool.kind === 'mycelium_bloom') {
+        // Friendly Living Mycelium Carpet (bloom_rift): bioluminescent fungal bed that slows/poisons foes!
+        ctx.save();
+        ctx.globalAlpha = alpha * 0.36;
+        ctx.fillStyle = '#2d8c3c';
+        ctx.beginPath();
+        ctx.arc(px, py, r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = alpha * 0.28;
+        ctx.fillStyle = '#8ef542';
+        ctx.beginPath();
+        ctx.arc(px, py, Math.round(r * 0.68), 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = alpha * 0.68;
+        ctx.strokeStyle = Math.floor(time * 6 + px) % 2 === 0 ? '#72f2b3' : '#f576d1';
+        ctx.lineWidth = 1.25;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.arc(px, py, r, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        // Tiny bioluminescent fungal fruiting caps & hyphae specks
+        for (let m = 0; m < 6; m++) {
+          const ma = m * 1.05 + px * 0.08;
+          const mr = r * (0.28 + (m % 3) * 0.24);
+          const mx = Math.round(px + Math.cos(ma) * mr);
+          const my = Math.round(py + Math.sin(ma) * mr);
+          ctx.fillStyle = m % 2 === 0 ? '#b8ff57' : '#ff8ae0';
+          ctx.fillRect(mx - 1, my - 1, 2, 2);
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(mx, my - 1, 1, 1);
+        }
+        ctx.restore();
+        continue;
+      }
 
       if (pool.kind === 'stasis') {
         ctx.save();
@@ -799,8 +856,8 @@ export class GameRenderer {
         ctx.beginPath();
         ctx.arc(px + Math.round(Math.sin(time * 3 + px) * 4), py + Math.round(Math.cos(time * 2.6 + py) * 3), Math.round(r * 0.72), 0, Math.PI * 2);
         ctx.fill();
-        ctx.globalAlpha = alpha * 0.92;
-        if (hostileOutlines) {
+        ctx.globalAlpha = pool.fromPlayer ? alpha * 0.65 : alpha * 0.92;
+        if (hostileOutlines && !pool.fromPlayer) {
           ctx.strokeStyle = '#0b0812';
           ctx.lineWidth = 3;
           ctx.beginPath();
@@ -1431,6 +1488,7 @@ export class GameRenderer {
     ctx: CanvasRenderingContext2D,
     ped: RoomData['pedestals'][0],
     roomType: RoomData['type'],
+    player: PlayerState,
     time: number,
   ): void {
     const px = Math.round(ped.x);
@@ -1498,25 +1556,57 @@ export class GameRenderer {
 
     drawPixelText(ctx, label, px, py - 35 + bob, glowCol, 1, 'center');
 
+    // Explicit [E] SWAP prompt floating above Central Eye Lens pedestals when player approaches!
+    const effPedPrice = ped.priceTeeth ? getEffectiveShopPrice(player, ped.priceTeeth) : undefined;
+    if (ped.itemType === 'lens' && dist(player.x, player.y, ped.x, ped.y) <= 48) {
+      const promptBob = Math.round(Math.sin(time * 7) * 1.5);
+      const canAfford =
+        (!effPedPrice || player.teeth >= effPedPrice) &&
+        (!ped.priceHearts ||
+          (player.maxRedHp >= ped.priceHearts &&
+            (player.maxRedHp - ped.priceHearts > 0 || player.astralHp > 0)));
+      const prompt = effPedPrice
+        ? `[E] BUY & SWAP (${effPedPrice}T)`
+        : ped.priceHearts
+          ? '[E] PACT & SWAP'
+          : '[E] SWAP CENTRAL EYE';
+      drawPixelText(ctx, prompt, px, py - 45 + promptBob, canAfford ? '#ffe073' : '#ff7878', 1, 'center');
+    }
+
     // Ornate Price Plaque underneath Shop / Pact pedestals
-    if (ped.priceTeeth) {
+    if (effPedPrice) {
       ctx.fillStyle = '#0b0812';
       ctx.fillRect(px - 22, py + 12, 44, 11);
-      ctx.strokeStyle = '#a87d2e';
+      ctx.strokeStyle = player.stats.goldenToothCrown ? '#6ef582' : '#a87d2e';
       ctx.lineWidth = 1;
       ctx.strokeRect(px - 21.5, py + 12.5, 43, 10);
-      drawPixelText(ctx, `${ped.priceTeeth}T`, px, py + 14, '#ffe073', 1, 'center');
+      drawPixelText(ctx, `${effPedPrice}T`, px, py + 14, player.stats.goldenToothCrown ? '#9effa8' : '#ffe073', 1, 'center');
     } else if (ped.priceHearts) {
+      const toothPact = player.greedScale ? ped.priceHearts * 5 : 0;
+      const canGoldPact = player.greedScale && player.teeth >= toothPact;
+      const plaqueW = player.greedScale ? 64 : 52;
       ctx.fillStyle = '#14060d';
-      ctx.fillRect(px - 26, py + 12, 52, 11);
-      ctx.strokeStyle = '#a8293b';
+      ctx.fillRect(px - plaqueW / 2, py + 12, plaqueW, 11);
+      ctx.strokeStyle = canGoldPact ? '#e8b948' : '#a8293b';
       ctx.lineWidth = 1;
-      ctx.strokeRect(px - 25.5, py + 12.5, 51, 10);
-      drawPixelText(ctx, '-1 HEART', px, py + 14, '#ff6373', 1, 'center');
+      ctx.strokeRect(px - plaqueW / 2 + 0.5, py + 12.5, plaqueW - 1, 10);
+      drawPixelText(
+        ctx,
+        player.greedScale ? `${toothPact}T / -1H` : '-1 HEART',
+        px,
+        py + 14,
+        canGoldPact ? '#ffe073' : '#ff6373',
+        1,
+        'center',
+      );
     }
   }
 
   private drawPickup(ctx: CanvasRenderingContext2D, pk: RoomData['pickups'][0], player: PlayerState, time: number): void {
+    // Flashing scatter warning on Mimic-Maw spilled Gold Teeth right before they vanish!
+    if (pk.despawnTimer !== undefined && pk.despawnTimer < 2.2 && Math.floor(time * 14) % 2 === 0) {
+      return;
+    }
     const x = Math.round(pk.x);
     const y = Math.round(pk.y + Math.sin(pk.bobPhase) * 1.8);
     const animIdx = Math.floor(time * 4.5 + pk.id) % 2;
@@ -1529,13 +1619,16 @@ export class GameRenderer {
       ctx.fillRect(x - 4, Math.round(pk.y) + 5, 8, 3);
     }
 
+    const effPrice = pk.price ? getEffectiveShopPrice(player, pk.price) : undefined;
+    const priceCol = player.stats.goldenToothCrown ? '#9effa8' : '#ffd559';
+
     const pks = this.items.pickups;
     if (pk.kind === 'tooth_pile') {
       const spr = pks.tooth[animIdx];
       ctx.drawImage(spr, x - 8, y - 4);
       ctx.drawImage(spr, x - 1, y - 5);
       ctx.drawImage(spr, x - 4, y - 2);
-      if (pk.price) drawPixelText(ctx, `${pk.price}T`, x, Math.round(pk.y) + 11, '#ffd559', 1, 'center');
+      if (effPrice) drawPixelText(ctx, `${effPrice}T`, x, Math.round(pk.y) + 11, priceCol, 1, 'center');
       return;
     }
 
@@ -1547,10 +1640,10 @@ export class GameRenderer {
       // Show crisp [E] SWAP prompt when player already holds a scroll and approaches!
       if (player.heldScroll !== null && dist(player.x, player.y, pk.x, pk.y) <= 38) {
         const promptBob = Math.round(Math.sin(time * 7) * 1.5);
-        const prompt = pk.price ? `[E] BUY ${pk.price}T` : '[E] SWAP';
+        const prompt = effPrice ? `[E] BUY ${effPrice}T` : '[E] SWAP';
         drawPixelText(ctx, prompt, x, y - 24 + promptBob, '#ffffff', 1, 'center');
-      } else if (pk.price) {
-        drawPixelText(ctx, `${pk.price}T`, x, Math.round(pk.y) + 11, '#ffd559', 1, 'center');
+      } else if (effPrice) {
+        drawPixelText(ctx, `${effPrice}T`, x, Math.round(pk.y) + 11, priceCol, 1, 'center');
       }
       return;
     }
@@ -1565,9 +1658,9 @@ export class GameRenderer {
     else if (pk.kind === 'charge_mote') icon = pks.charge_mote[animIdx];
 
     ctx.drawImage(icon, x - Math.floor(icon.width / 2), y - Math.floor(icon.height / 2));
-    if (pk.price) {
+    if (effPrice) {
       const priceY = isLargeWorldIcon ? Math.round(pk.y) + 13 : Math.round(pk.y) + 11;
-      drawPixelText(ctx, `${pk.price}T`, x, priceY, '#ffd559', 1, 'center');
+      drawPixelText(ctx, `${effPrice}T`, x, priceY, priceCol, 1, 'center');
     }
   }
 
@@ -1584,27 +1677,29 @@ export class GameRenderer {
     const bombSpr = this.items.pickups.bomb_live[Math.floor(time * 14) % 2];
 
     if (b.fuse < 0.75) {
+      const blastR = b.fromPlayer && player.stats.blackPowderSac ? Math.round(54 * 1.35) : 54;
+      const dangerR = Math.round(blastR * 0.72);
       const urgency = clamp(1 - b.fuse / 0.75, 0, 1);
       ctx.save();
-      // Outer amber blast ring (breaks rocks / damages enemies at r = 54)
+      // Outer amber blast ring (breaks rocks / damages enemies)
       ctx.strokeStyle = flash ? 'rgba(255, 224, 128, 0.68)' : `rgba(255, 138, 66, ${(0.18 + urgency * 0.28).toFixed(2)})`;
       ctx.lineWidth = 1;
       ctx.setLineDash([4, 4]);
       ctx.beginPath();
-      ctx.arc(x, y, 54, 0, Math.PI * 2);
+      ctx.arc(x, y, blastR, 0, Math.PI * 2);
       ctx.stroke();
 
-      // Inner crimson player-damage danger zone (r = 39 = blastR * 0.72) when NOT blast-immune!
+      // Inner crimson player-damage danger zone when NOT blast-immune!
       if (!player.explosionImmune && hostileOutlines) {
         ctx.fillStyle = `rgba(255, 41, 69, ${(0.06 + urgency * 0.1).toFixed(2)})`;
         ctx.beginPath();
-        ctx.arc(x, y, 39, 0, Math.PI * 2);
+        ctx.arc(x, y, dangerR, 0, Math.PI * 2);
         ctx.fill();
         ctx.strokeStyle = flash ? '#fff0f2' : '#ff2945';
         ctx.lineWidth = 1.5;
         ctx.setLineDash([5, 3]);
         ctx.beginPath();
-        ctx.arc(x, y, 39, 0, Math.PI * 2);
+        ctx.arc(x, y, dangerR, 0, Math.PI * 2);
         ctx.stroke();
       }
       ctx.setLineDash([]);
@@ -1619,6 +1714,58 @@ export class GameRenderer {
     }
   }
 
+  private drawMirrorClone(
+    ctx: CanvasRenderingContext2D,
+    player: PlayerState,
+    mc: NonNullable<PlayerState['mirrorClone']>,
+    time: number,
+  ): void {
+    const px = Math.round(mc.x);
+    const py = Math.round(mc.y);
+    const hoverY = Math.sin(time * 5.2 + 1.4) * 2.0;
+    const variantBodies = this.beholderArt.bodiesByVariant[player.variantId] ?? this.beholderArt.bodies;
+    const bodySpr = variantBodies.firing;
+    ctx.save();
+    ctx.globalAlpha = 0.52 + 0.12 * Math.sin(time * 14);
+    ctx.fillStyle = 'rgba(72, 210, 255, 0.22)';
+    ctx.beginPath();
+    ctx.arc(px, py - 6, 19, 0, Math.PI * 2);
+    ctx.fill();
+    this.drawSpriteMasked(ctx, bodySpr, px - 17, Math.round(py - 24 + hoverY), 'rgba(130, 238, 255, 0.78)');
+    ctx.strokeStyle = '#c77dff';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(px, py - 8, 17, time * 4, time * 4 + Math.PI * 1.3);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  private drawOphanimTurret(
+    ctx: CanvasRenderingContext2D,
+    tur: NonNullable<PlayerState['ophanimTurrets']>[0],
+    time: number,
+  ): void {
+    const tx = Math.round(tur.x);
+    const ty = Math.round(tur.y + Math.sin(time * 6 + tx) * 2);
+    const orb = this.items.eyeOrbs[tur.eyeId];
+    ctx.save();
+    // Concentric spinning golden Ophanim halo ring
+    ctx.strokeStyle = '#ffd54f';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(tx, ty - 4, 12, time * 5, time * 5 + Math.PI * 1.5);
+    ctx.stroke();
+    ctx.strokeStyle = '#fff5bd';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(tx, ty - 4, 9, -time * 7, -time * 7 + Math.PI * 1.35);
+    ctx.stroke();
+    if (orb) {
+      ctx.drawImage(orb, tx - 8, ty - 12);
+    }
+    ctx.restore();
+  }
+
   private drawBeholder(
     ctx: CanvasRenderingContext2D,
     player: PlayerState,
@@ -1627,7 +1774,9 @@ export class GameRenderer {
     isFiring: boolean,
   ): void {
     ctx.save();
-    if (player.invulnTimer > 0 && Math.floor(time * 20) % 2 === 0 && player.hitFlash <= 0) {
+    if ((player.shadowVeilTimer ?? 0) > 0) {
+      ctx.globalAlpha = 0.34 + 0.08 * Math.sin(time * 16);
+    } else if (player.invulnTimer > 0 && Math.floor(time * 20) % 2 === 0 && player.hitFlash <= 0) {
       ctx.globalAlpha = 0.45;
     }
 
@@ -1652,6 +1801,23 @@ export class GameRenderer {
         ctx.fillStyle = '#ecfff8';
         ctx.fillRect(rx, ry - 1, 1, 1);
       }
+    }
+
+    // Mycelia Rooted Stance glowing floor mycelium anchor ring beneath shadow!
+    if (player.fungalColony && player.rootedStance) {
+      ctx.save();
+      ctx.globalAlpha = 0.55 + 0.18 * Math.sin(time * 7);
+      ctx.strokeStyle = '#b8ff57';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.ellipse(px, py + 6, 18, 8, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = '#f580d8';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.ellipse(px, py + 6, 13, 5, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
     }
 
     // Back-half sleek procedural tentacles (Slots 0, 1, 7)
@@ -1742,6 +1908,117 @@ export class GameRenderer {
         const gy = Math.round(bodyY + 16 + Math.sin(a) * 10);
         ctx.fillStyle = i % 2 === 0 ? '#ffe382' : '#5ee6d0';
         ctx.fillRect(gx, gy, 2, 2);
+      }
+    } else if (player.variantId === 'mimic_maw') {
+      // Orbiting gleaming gold coin sparks reflecting Mimic-Maw's unspent hoard!
+      const coinSparks = Math.min(5, 2 + Math.floor(player.teeth / 8));
+      for (let i = 0; i < coinSparks; i++) {
+        const a = time * 2.1 + (i * Math.PI * 2) / coinSparks;
+        const gx = Math.round(px + Math.cos(a) * 18);
+        const gy = Math.round(bodyY + 16 + Math.sin(a) * 9);
+        ctx.fillStyle = '#0b0812';
+        ctx.fillRect(gx - 1, gy - 1, 3, 3);
+        ctx.fillStyle = '#ffd54f';
+        ctx.fillRect(gx, gy, 2, 1);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(gx, gy, 1, 1);
+      }
+    } else if (player.variantId === 'mycelia') {
+      // Drifting bioluminescent chartreuse & magenta spores circling Mycelia!
+      for (let i = 0; i < 4; i++) {
+        const a = time * 1.8 + (i * Math.PI) / 2;
+        const sx = Math.round(px + Math.cos(a) * 18);
+        const sy = Math.round(bodyY + 12 + Math.sin(a * 1.4) * 9);
+        ctx.fillStyle = i % 2 === 0 ? '#b8ff57' : '#f580d8';
+        ctx.fillRect(sx, sy, 2, 2);
+      }
+    } else if (player.variantId === 'unblinking') {
+      // Concentric rotating biblical Ophanim rings + gleaming golden Aperture Targeting Arc!
+      const spin = player.ophanimSpinAngle ?? time * 1.2;
+      const cyOph = Math.round(py - 8 + hoverY);
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255, 227, 130, 0.72)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(px, cyOph, 19, spin, spin + Math.PI * 1.4);
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(156, 232, 255, 0.55)';
+      ctx.beginPath();
+      ctx.arc(px, cyOph, 22, -spin * 0.7, -spin * 0.7 + Math.PI * 1.2);
+      ctx.stroke();
+      // Golden Aperture Focusing Bracket aligned with player.aimAngle (+65% power zone!)
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(px, cyOph, 21, player.aimAngle - 0.42, player.aimAngle + 0.42);
+      ctx.stroke();
+      ctx.strokeStyle = '#ffe382';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.arc(px, cyOph, 24, player.aimAngle - 0.34, player.aimAngle + 0.34);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Sanguine Eclipse (+45% Blood Power) crimson aura ring!
+    if ((player.bloodEclipseBuffTimer ?? 0) > 0) {
+      ctx.save();
+      ctx.globalAlpha = 0.7;
+      ctx.strokeStyle = Math.floor(time * 12) % 2 === 0 ? '#ff3852' : '#ff9e4d';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(px, Math.round(py - 6 + hoverY), 21, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Scroll of Aberration: orbiting Tier-II phantom Eye Stalks!
+    if (player.chaosPhantomEyes && player.chaosPhantomEyes.length > 0) {
+      for (const pe of player.chaosPhantomEyes) {
+        const orbA = player.bobPhase * 0.7 + pe.angleOffset;
+        const ox = Math.round(px + Math.cos(orbA) * 20);
+        const oy = Math.round(py - 10 + Math.sin(orbA) * 12);
+        const cup = this.beholderArt.eyeCups[pe.eyeId];
+        ctx.save();
+        ctx.globalAlpha = 0.82;
+        ctx.strokeStyle = '#df9eff';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.arc(ox, oy, 6, 0, Math.PI * 2);
+        ctx.stroke();
+        if (cup) ctx.drawImage(cup, ox - 4, oy - 4);
+        ctx.restore();
+      }
+    }
+
+    // Optic Capacitor charged cyan halo spark!
+    if (player.stats.opticCapacitor && player.capacitorCharged) {
+      ctx.save();
+      ctx.globalAlpha = 0.72 + 0.2 * Math.sin(time * 16);
+      ctx.strokeStyle = '#5ce1ff';
+      ctx.lineWidth = 1.25;
+      ctx.beginPath();
+      ctx.arc(px, Math.round(py - 8 + hoverY), 19, time * 5, time * 5 + Math.PI * 1.15);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Twin Orbiters Relic (parasitic_twins): 2 permanent orbiting mini-Gazer familiars!
+    if (player.stats.parasiticTwins) {
+      for (let k = 0; k < 2; k++) {
+        const orbA = player.bobPhase * 0.9 + k * Math.PI;
+        const ox = Math.round(px + Math.cos(orbA) * 22);
+        const oy = Math.round(py - 6 + Math.sin(orbA) * 14);
+        ctx.fillStyle = '#0b0812';
+        ctx.fillRect(ox - 4, oy - 4, 9, 8);
+        ctx.fillStyle = '#70d93b';
+        ctx.fillRect(ox - 3, oy - 3, 7, 6);
+        ctx.fillStyle = '#c9ff73';
+        ctx.fillRect(ox - 2, oy - 3, 5, 2);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(ox - 1, oy - 1, 3, 3);
+        ctx.fillStyle = '#0b0812';
+        ctx.fillRect(ox + Math.round(Math.cos(player.aimAngle)), oy + Math.round(Math.sin(player.aimAngle)), 1, 2);
       }
     }
 
@@ -1849,7 +2126,7 @@ export class GameRenderer {
     return frames[Math.floor(e.animTimer * 6.5) % cycleLen];
   }
 
-  private drawEnemy(ctx: CanvasRenderingContext2D, e: Enemy, time: number): void {
+  private drawEnemy(ctx: CanvasRenderingContext2D, e: Enemy, time: number, room: RoomData): void {
     const spr = this.getEnemySprite(e, time);
     const ex = Math.round(e.x);
     const ey = Math.round(e.y);
@@ -2097,6 +2374,8 @@ export class GameRenderer {
       spriteTint = 'rgba(82, 220, 255, 0.42)';
     } else if (e.stasisTimer > 0) {
       spriteTint = 'rgba(94, 230, 208, 0.36)';
+    } else if ((e.gildedTimer ?? 0) > 0) {
+      spriteTint = 'rgba(255, 213, 79, 0.42)';
     }
 
     if (e.kind === 'shellback' && e.shellTimer > 0) {
@@ -2169,6 +2448,54 @@ export class GameRenderer {
       ctx.fillRect(ex + 4, ey - 2 + dy, 2, 2);
       ctx.fillStyle = '#ff8a9e';
       ctx.fillRect(ex + 4, ey - 2 + dy, 1, 1);
+    }
+
+    if ((e.gildedTimer ?? 0) > 0) {
+      // Gleaming Gilded Iris gold glint star
+      const gx = ex - 5 + Math.round(Math.sin(time * 9 + e.id) * 3);
+      const gy = drawY + 2;
+      ctx.fillStyle = '#ffd54f';
+      ctx.fillRect(gx - 1, gy, 3, 1);
+      ctx.fillRect(gx, gy - 1, 1, 3);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(gx, gy, 1, 1);
+    }
+
+    if ((e.parasiteTimer ?? 0) > 0) {
+      // Wriggling latched Brood Larva grubs orbiting enemy silhouette
+      const stacks = Math.min(3, Math.max(1, e.parasiteStacks ?? 1));
+      for (let s = 0; s < stacks; s++) {
+        const a = time * 5.5 + e.id + (s * Math.PI * 2) / stacks;
+        const lx = Math.round(ex + Math.cos(a) * (e.radius + 2));
+        const ly = Math.round(ey - 2 + Math.sin(a) * (e.radius * 0.65));
+        ctx.fillStyle = '#0b0812';
+        ctx.fillRect(lx - 2, ly - 1, 4, 3);
+        ctx.fillStyle = '#e66ba8';
+        ctx.fillRect(lx - 1, ly, 2, 1);
+        ctx.fillStyle = '#ffe073';
+        ctx.fillRect(lx, ly, 1, 1);
+      }
+    }
+
+    if ((e.soulTetherTimer ?? 0) > 0 && e.soulTetherId) {
+      // Crackling spectral Soul Tether chain linking paired foes!
+      const partner = room.enemies.find((o) => o.id === e.soulTetherId && o.hp > 0);
+      if (partner && e.id < partner.id) {
+        ctx.save();
+        ctx.strokeStyle = '#5ef0c2';
+        ctx.lineWidth = 2;
+        ctx.globalAlpha = 0.72 + 0.2 * Math.sin(time * 14);
+        ctx.beginPath();
+        ctx.moveTo(ex, ey - 2);
+        const mx = (ex + partner.x) * 0.5 + Math.sin(time * 18 + e.id) * 3;
+        const my = (ey - 2 + partner.y - 2) * 0.5 + Math.cos(time * 16 + e.id) * 3;
+        ctx.quadraticCurveTo(mx, my, partner.x, partner.y - 2);
+        ctx.stroke();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.restore();
+      }
     }
 
     if (
@@ -2344,12 +2671,19 @@ export class GameRenderer {
         } else if (ped.itemType === 'lens') {
           const lensId = ped.itemId as CentralLensId;
           const lens = CENTRAL_LENSES[lensId];
+          const curLens = CENTRAL_LENSES[player.centralLens];
+          const chargeMax = player.stats.thirdEyeCrown ? Math.max(2, lens.maxCharge - 1) : lens.maxCharge;
+          const stored = ped.storedCharge !== undefined ? Math.min(chargeMax, ped.storedCharge) : chargeMax;
           best = {
             x: ped.x,
             y: ped.y - 34,
-            title: `${lens.name.toUpperCase()} (CENTRAL)`,
+            title: `${lens.name.toUpperCase()} (CENTRAL EYE)`,
             color: lens.color,
-            meta: `${lens.maxCharge} PIPS | ${lens.duration.toFixed(1)}S ACTIVE [SPACE]`,
+            meta: `[E] SWAP | ${stored}/${chargeMax} PIPS | ${lens.duration.toFixed(1)}S [SPACE]`,
+            callout: {
+              text: `DROPS ${curLens.name.toUpperCase()} (${player.centralCharge}/${player.centralMaxCharge})`,
+              color: '#ffe873',
+            },
             desc: lens.description.toUpperCase(),
             icon: this.items.lenses[lensId],
           };
@@ -2619,11 +2953,24 @@ export class GameRenderer {
     const ready = p.centralCharge >= p.centralMaxCharge;
 
     // Central Eye Medallion with brass rivets & real 16x16 Lens sprite!
-    this.drawRpgFrame(ctx, 6, 6, 24, 24, ready ? lens.color : '#4f4663', ready ? '#ffe380' : '#8a7a52');
+    this.drawRpgFrame(
+      ctx,
+      6,
+      6,
+      24,
+      24,
+      p.centralOvercharge ? '#fff08a' : ready ? lens.color : '#4f4663',
+      ready || p.centralOvercharge ? '#ffe380' : '#8a7a52',
+    );
     ctx.save();
     if (!ready) ctx.globalAlpha = 0.5;
     ctx.drawImage(this.items.lenses[p.centralLens], 10, 10);
     ctx.restore();
+    if (p.centralOvercharge) {
+      ctx.fillStyle = '#0b0812';
+      ctx.fillRect(19, 4, 13, 9);
+      drawPixelText(ctx, '2X', 26, 5, '#fff08a', 1, 'center');
+    }
 
     // Carved Vertical Charge Gauge beside medallion
     ctx.fillStyle = '#0b0812';
@@ -2659,7 +3006,9 @@ export class GameRenderer {
       hx += 12;
     }
     for (let i = 0; i < astralCount; i++) {
-      ctx.drawImage(pks.heart_astral[pulseIdx], hx, hy);
+      const rem = p.astralHp - i * 2;
+      const spr = rem >= 2 ? pks.heart_astral[pulseIdx] : pks.heart_astral_half[pulseIdx];
+      ctx.drawImage(spr, hx, hy);
       hx += 12;
     }
     for (let i = 0; i < p.boneArmor; i++) {
@@ -2903,6 +3252,37 @@ export class GameRenderer {
       for (let li = 0; li < shownLines.length; li++) {
         drawPixelText(ctx, shownLines[li], textCenterX, byBan + 15 + li * 10, '#dfd4be', 1, 'center');
       }
+      ctx.restore();
+    }
+
+    // --- ISAAC-STYLE GOLDEN "SECRET UNLOCKED!" ACHIEVEMENT PARCHMENT TOAST ---
+    if (state.unlockToast && state.unlockToast.timer > 0) {
+      const { def, timer, maxTimer } = state.unlockToast;
+      const enterT = clamp((maxTimer - timer) / 0.28, 0, 1);
+      const exitT = clamp(timer / 0.35, 0, 1);
+      const alpha = Math.min(enterT, exitT);
+      const slideY = Math.round((1 - alpha) * 16);
+      const uw = 296;
+      const uh = 38;
+      const ux = Math.floor((VIRTUAL_W - uw) / 2);
+      const hasBottomBar = Boolean(activeBoss) || (!activeBoss && state.room.type === 'hero_party' && activeHeroCount > 0);
+      const uy = (hasBottomBar ? 286 : 310) + slideY;
+
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      this.drawRpgFrame(ctx, ux, uy, uw, uh, '#f2c249', '#fff2a6');
+
+      // Subtle gilded inner corner rivets & animated sparkle glint
+      ctx.fillStyle = '#ffe880';
+      ctx.fillRect(ux + 5, uy + 5, 2, 2);
+      ctx.fillRect(ux + uw - 7, uy + 5, 2, 2);
+      ctx.fillRect(ux + 5, uy + uh - 7, 2, 2);
+      ctx.fillRect(ux + uw - 7, uy + uh - 7, 2, 2);
+
+      const glint = Math.sin(state.time * 10) > 0;
+      drawPixelText(ctx, '* SECRET UNLOCKED! *', ux + uw / 2, uy + 4, glint ? '#fff4b0' : '#ffd54f', 1, 'center');
+      drawPixelText(ctx, def.name, ux + uw / 2, uy + 15, '#ffffff', 1, 'center');
+      drawPixelText(ctx, `NEW: ${def.rewardName.toUpperCase()}`, ux + uw / 2, uy + 26, def.color, 1, 'center');
       ctx.restore();
     }
 

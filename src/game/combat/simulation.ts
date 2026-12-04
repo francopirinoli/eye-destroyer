@@ -13,6 +13,8 @@ import {
   detonateBarrel,
   detonateBrazier,
   detonateMortar,
+  detonatePyreMine,
+  detonateSporeMine,
   explodeBomb,
   hitPlayer,
   implodeGravityWell,
@@ -44,6 +46,10 @@ function updateProjectiles(ctx: CombatContext, dt: number, chronoActive: boolean
         splashBilePool(ctx, pr);
       } else if (pr.gravityWell && pr.fromPlayer) {
         implodeGravityWell(ctx, pr);
+      } else if (pr.sporeMine && pr.fromPlayer) {
+        detonateSporeMine(ctx, pr, false);
+      } else if (pr.pyreMine && pr.fromPlayer) {
+        detonatePyreMine(ctx, pr);
       } else if (pr.explosive && pr.fromPlayer) {
         detonateMortar(ctx, pr.x, pr.y, pr.damage, pr.explosive.blastRadius, pr.explosive.breaksRocks, pr.explosive.clusters ?? 0, pr.tier ?? 1);
       } else if (pr.dropsStasis && pr.fromPlayer) {
@@ -51,6 +57,87 @@ function updateProjectiles(ctx: CombatContext, dt: number, chronoActive: boolean
       }
       ctx.projectiles.splice(i, 1);
       continue;
+    }
+
+    // Paradox Echo Temporal Afterimage: hovers briefly at muzzle, then snaps into full-speed launch!
+    if (pr.echoGhost && pr.fromPlayer) {
+      if (pr.echoGhost.waitTimer > 0) {
+        pr.echoGhost.waitTimer -= dt;
+        if (pr.echoGhost.waitTimer <= 0) {
+          pr.vx = pr.echoGhost.launchVx;
+          pr.vy = pr.echoGhost.launchVy;
+          pr.dropsStasis = pr.echoGhost.dropStasis;
+          pr.echoGhost = undefined;
+          ctx.particles.spawnShockwave(pr.x, pr.y, 14, '#91b8ff', 0.16);
+          ctx.particles.spawnBurst(pr.x, pr.y, 5, '#ffffff', 18, 55, 0.1, 0.22, 2);
+        }
+        continue;
+      }
+    }
+
+    // Mycelial Cap Spore Puffball Mine: decelerates into a hovering mine & proximity-detonates!
+    if (pr.sporeMine && pr.fromPlayer) {
+      const sm = pr.sporeMine;
+      pr.vx *= Math.pow(0.18, dt);
+      pr.vy *= Math.pow(0.18, dt);
+      if (!sm.armed) {
+        sm.armTimer -= dt;
+        if (sm.armTimer <= 0) sm.armed = true;
+      } else {
+        let triggered = false;
+        for (const e of ctx.room.enemies) {
+          if (e.hp > 0 && e.spawnTimer <= 0 && e.submergeTimer <= 0 && dist(pr.x, pr.y, e.x, e.y) <= 34 + e.radius) {
+            triggered = true;
+            break;
+          }
+        }
+        if (triggered) {
+          detonateSporeMine(ctx, pr, false);
+          ctx.projectiles.splice(i, 1);
+          continue;
+        }
+      }
+    }
+
+    // Pyre Mine Proximity Trap: glides out, locks to floor, arms, and blasts when an enemy approaches!
+    if (pr.pyreMine && pr.fromPlayer) {
+      const pm = pr.pyreMine;
+      pr.vx *= Math.pow(0.06, dt);
+      pr.vy *= Math.pow(0.06, dt);
+      if (!pm.armed) {
+        pm.armTimer -= dt;
+        if (pm.armTimer <= 0) {
+          pm.armed = true;
+          ctx.particles.spawnShockwave(pr.x, pr.y, 16, '#ff7a29', 0.16);
+        }
+      } else {
+        let triggered = false;
+        for (const e of ctx.room.enemies) {
+          if (e.hp > 0 && e.spawnTimer <= 0 && e.submergeTimer <= 0 && dist(pr.x, pr.y, e.x, e.y) <= 42 + e.radius) {
+            triggered = true;
+            break;
+          }
+        }
+        if (triggered) {
+          detonatePyreMine(ctx, pr);
+          ctx.projectiles.splice(i, 1);
+          continue;
+        }
+      }
+    }
+
+    // Quasar Whip Tier III: cleaving plasma crescent vaporizes hostile bullets on contact!
+    if (pr.isQuasarWave && pr.fromPlayer && (pr.tier ?? 1) >= 3) {
+      for (let j = ctx.projectiles.length - 1; j >= 0; j--) {
+        if (j === i) continue;
+        const other = ctx.projectiles[j];
+        if (other.fromPlayer || other.lobArc) continue;
+        if (dist(pr.x, pr.y, other.x, other.y) <= pr.radius + other.radius + 3) {
+          ctx.particles.spawnBurst(other.x, other.y, 4, '#ff8cf0', 18, 60, 0.1, 0.22, 2);
+          ctx.projectiles.splice(j, 1);
+          if (j < i) i--;
+        }
+      }
     }
 
     // Orbital Guardian Spheres (Halo Sentinel): orbit Beholder, block enemy bullets & zap foes!
@@ -61,7 +148,7 @@ function updateProjectiles(ctx: CombatContext, dt: number, chronoActive: boolean
       pr.y = p.y - 4 + Math.sin(orb.angle) * orb.radius;
       orb.hitResetTimer -= dt;
       if (orb.hitResetTimer <= 0) {
-        orb.hitResetTimer = 0.34;
+        orb.hitResetTimer = 0.48;
         pr.hitEnemyIds.clear();
       }
 
@@ -161,6 +248,26 @@ function updateProjectiles(ctx: CombatContext, dt: number, chronoActive: boolean
             }
           }
 
+          if (hasSynergy(p, 'radiant_aegis')) {
+            // Synergy: Radiant Aegis (seraph + halo) calls a mini golden smite flare on bullet block!
+            ctx.beams.push({
+              x1: blockX,
+              y1: ROOM_OFFSET_Y - 18,
+              x2: blockX,
+              y2: blockY,
+              color: '#fff3a8',
+              coreColor: '#ffffff',
+              width: 7,
+              life: 0.16,
+              maxLife: 0.16,
+            });
+            for (const foe of ctx.room.enemies) {
+              if (foe.hp > 0 && dist(blockX, blockY, foe.x, foe.y) <= 42 + foe.radius) {
+                damageEnemy(ctx, foe, 14 * getSynergyPower(p) * getEffectiveDamageMult(p), '#fff3a8', 0, 20, 'seraph');
+              }
+            }
+          }
+
           orb.blocksLeft -= 1;
           if (orb.blocksLeft <= 0) {
             destroyedOrb = true;
@@ -179,6 +286,20 @@ function updateProjectiles(ctx: CombatContext, dt: number, chronoActive: boolean
         if (dist(pr.x, pr.y, e.x, e.y) <= pr.radius + e.radius) {
           pr.hitEnemyIds.add(e.id);
           damageEnemy(ctx, e, pr.damage, pr.color, angleBetween(p.x, p.y, e.x, e.y), pr.knockback, 'halo', pr.tier ?? 1);
+          if (hasSynergy(p, 'radiant_aegis') && e.hp > 0) {
+            ctx.beams.push({
+              x1: e.x,
+              y1: ROOM_OFFSET_Y - 18,
+              x2: e.x,
+              y2: e.y,
+              color: '#fff3a8',
+              coreColor: '#ffffff',
+              width: 6,
+              life: 0.14,
+              maxLife: 0.14,
+            });
+            damageEnemy(ctx, e, 10 * getSynergyPower(p) * getEffectiveDamageMult(p), '#fff3a8', 0, 15, 'seraph');
+          }
         }
       }
       continue;
@@ -229,13 +350,13 @@ function updateProjectiles(ctx: CombatContext, dt: number, chronoActive: boolean
       }
     }
 
-    // Gravity Well Vortex physics (Umbral Well): continuously pulls monsters inward & crushes!
+    // Gravity Well Vortex physics (Umbral Well): continuously pulls monsters inward & chips lightly!
     if (pr.gravityWell && pr.fromPlayer) {
       const gw = pr.gravityWell;
       gw.pulseTimer -= dt;
       const doPulse = gw.pulseTimer <= 0;
       if (doPulse) {
-        gw.pulseTimer = 0.28;
+        gw.pulseTimer = 0.35;
         ctx.particles.spawnShockwave(pr.x, pr.y, gw.pullRadius * 0.45, '#8c7aff', 0.18);
       }
       for (const e of ctx.room.enemies) {
@@ -248,7 +369,7 @@ function updateProjectiles(ctx: CombatContext, dt: number, chronoActive: boolean
           e.vy += Math.sin(pullAng) * pullForce * dt * 4.5;
         }
         if (doPulse && d <= gw.pullRadius * 0.56 + e.radius) {
-          damageEnemy(ctx, e, pr.damage * 0.55, '#9b8aff', angleBetween(e.x, e.y, pr.x, pr.y), 10, 'gravity', pr.tier ?? 1);
+          damageEnemy(ctx, e, pr.damage * 0.34, '#9b8aff', angleBetween(e.x, e.y, pr.x, pr.y), 10, 'gravity', pr.tier ?? 1);
         }
       }
     }
@@ -304,10 +425,10 @@ function updateProjectiles(ctx: CombatContext, dt: number, chronoActive: boolean
       continue;
     }
 
-    // Gentle Homing for player bolts (extra agile steering for Hive mini-Gazers!)
-    if (pr.fromPlayer && pr.homing && ctx.room.enemies.length > 0) {
+    // Gentle Homing for player bolts (extra agile steering for Hive mini-Gazers; mild pull for Graviton Iris!)
+    if (pr.fromPlayer && (pr.homing || p.stats.abyssalMagnet) && ctx.room.enemies.length > 0) {
       let nearest: Enemy | null = null;
-      let bestD = pr.isGazerSummon ? 240 : 120;
+      let bestD = pr.isGazerSummon ? 240 : pr.homing ? 120 : 112;
       for (const e of ctx.room.enemies) {
         if (e.hp <= 0 || e.submergeTimer > 0 || pr.hitEnemyIds.has(e.id)) continue;
         const d = dist(pr.x, pr.y, e.x, e.y);
@@ -320,7 +441,7 @@ function updateProjectiles(ctx: CombatContext, dt: number, chronoActive: boolean
         const curSpd = Math.hypot(pr.vx, pr.vy) || 180;
         const desiredA = angleBetween(pr.x, pr.y, nearest.x, nearest.y);
         const curA = Math.atan2(pr.vy, pr.vx);
-        const maxTurn = (pr.isGazerSummon ? 8.2 : 4.5) * dt;
+        const maxTurn = (pr.isGazerSummon ? 8.2 : pr.homing ? 4.5 : 2.15) * dt;
         const turn = clamp(Math.atan2(Math.sin(desiredA - curA), Math.cos(desiredA - curA)), -maxTurn, maxTurn);
         const nextA = curA + turn;
         pr.vx = Math.cos(nextA) * curSpd;
@@ -572,7 +693,7 @@ function updateProjectiles(ctx: CombatContext, dt: number, chronoActive: boolean
           pr.hitEnemyIds.add(e.id);
           const hitAng = Math.atan2(pr.vy, pr.vx);
 
-          // Explosive Mortar detonates cleanly on impact!
+          // Explosive Mortar / Spore Mine / Pyre Mine detonate cleanly on direct hit!
           if (pr.explosive) {
             detonateMortar(
               ctx,
@@ -587,20 +708,197 @@ function updateProjectiles(ctx: CombatContext, dt: number, chronoActive: boolean
             consumed = true;
             break;
           }
+          if (pr.sporeMine) {
+            detonateSporeMine(ctx, pr, false);
+            consumed = true;
+            break;
+          }
+          if (pr.pyreMine) {
+            detonatePyreMine(ctx, pr);
+            consumed = true;
+            break;
+          }
 
           let hitDmg = pr.damage;
           if (pr.eyeId === 'wraith' && e.hexTimer > 0 && hasSynergy(ctx.player, 'soul_reaper')) {
             hitDmg *= 1.55;
             ctx.particles.spawnText(e.x, e.y - 18, 'EXECUTION!', '#ff85b3', 0.7);
           }
+          if (pr.eyeId === 'sovereign' && (e.gildedTimer ?? 0) > 0 && hasSynergy(ctx.player, 'royal_ransom')) {
+            hitDmg *= 1.55;
+            ctx.sound.playSynergyProc();
+            ctx.particles.spawnText(e.x, e.y - 18, 'ROYAL RANSOM!', '#ffe066', 0.75);
+            for (let c = 0; c < 3; c++) {
+              const ca = hitAng + (c - 1) * 0.55;
+              const coin = spawnPlayerProjectile(
+                ctx,
+                e.x,
+                e.y,
+                ca,
+                250,
+                9 * getSynergyPower(ctx.player) * getEffectiveDamageMult(ctx.player),
+                '#ffd54f',
+                '#ffffff',
+                0.45,
+                'midas',
+                1,
+                1,
+                false,
+                25,
+              );
+              coin.isMidasCoin = true;
+              coin.hitEnemyIds.add(e.id);
+            }
+          }
+          if (pr.eyeId === 'abyss_maw' && e.isBoss && e.hp <= e.maxHp * 0.25) {
+            hitDmg *= 1.5;
+            ctx.player.frenzyTimer = Math.max(ctx.player.frenzyTimer ?? 0, 2.4);
+          }
 
           damageEnemy(ctx, e, hitDmg, pr.color, hitAng, pr.knockback, pr.eyeId, pr.tier ?? 1);
+
+          // Chromatic Aberration Relic: every 4th shot applies cycling Burn / Chill / Bleed / Hex!
+          if (pr.chromaticEffect && e.hp > 0) {
+            if (pr.chromaticEffect === 'burn') {
+              e.igniteTimer = Math.max(e.igniteTimer, 3.0);
+              e.igniteDps = Math.max(e.igniteDps, 6 * getEffectiveDamageMult(ctx.player));
+            } else if (pr.chromaticEffect === 'chill') {
+              e.chillTimer = Math.max(e.chillTimer, 2.6);
+            } else if (pr.chromaticEffect === 'bleed') {
+              e.bleedTimer = Math.max(e.bleedTimer, 3.0);
+              e.bleedDps = Math.max(e.bleedDps, 6 * getEffectiveDamageMult(ctx.player));
+            } else {
+              e.hexTimer = Math.max(e.hexTimer, 4.0);
+              e.hexTier = Math.max(e.hexTier, 1);
+            }
+          }
 
           if (pr.dropsStasis) {
             spawnStasisPool(ctx, e.x, e.y, pr.tier ?? 1);
           }
 
-          if (pr.eyeId === 'nova' && hasSynergy(ctx.player, 'solar_inferno')) {
+          if (pr.eyeId === 'midas') {
+            e.gildedTimer = Math.max(e.gildedTimer ?? 0, 4.8);
+          } else if (pr.eyeId === 'sovereign' && hasSynergy(ctx.player, 'royal_ransom')) {
+            e.gildedTimer = Math.max(e.gildedTimer ?? 0, 4.5);
+          } else if (pr.eyeId === 'parasite') {
+            const pTier = pr.tier ?? 1;
+            e.parasiteTimer = Math.max(e.parasiteTimer ?? 0, 4.2);
+            e.parasiteStacks = Math.min(3, (e.parasiteStacks ?? 0) + 1);
+            e.parasiteTier = Math.max(e.parasiteTier ?? 1, pTier);
+            e.parasiteDps = Math.max(
+              e.parasiteDps ?? 0,
+              (pTier >= 2 ? 12.5 : 9.0) * getEffectiveDamageMult(ctx.player),
+            );
+          } else if (pr.eyeId === 'quasar') {
+            const qTier = pr.tier ?? 1;
+            if (qTier >= 2) {
+              e.igniteTimer = Math.max(e.igniteTimer, 2.8);
+              e.igniteDps = Math.max(e.igniteDps, 6.5 * getEffectiveDamageMult(ctx.player));
+            }
+            if (hasSynergy(ctx.player, 'absolute_cleave')) {
+              const wasChilled = e.chillTimer > 0;
+              e.chillTimer = Math.max(e.chillTimer, 2.8);
+              if (wasChilled) {
+                ctx.sound.playSynergyProc();
+                for (let n = 0; n < 4; n++) {
+                  const na = hitAng + (n - 1.5) * 0.45;
+                  const sh = spawnPlayerProjectile(
+                    ctx,
+                    e.x,
+                    e.y,
+                    na,
+                    255,
+                    10 * getSynergyPower(ctx.player) * getEffectiveDamageMult(ctx.player),
+                    '#9cf0ff',
+                    '#ffffff',
+                    0.48,
+                    'rime',
+                    1,
+                    1,
+                    false,
+                    25,
+                  );
+                  sh.hitEnemyIds.add(e.id);
+                  sh.radius = 2.8;
+                }
+              }
+            }
+          } else if (pr.eyeId === 'vortex_chain') {
+            const vTier = pr.tier ?? 1;
+            // Yank non-boss enemies gently toward player/hazards!
+            if (!e.isBoss) {
+              const pullA = angleBetween(e.x, e.y, ctx.player.x, ctx.player.y);
+              e.vx += Math.cos(pullA) * 115;
+              e.vy += Math.sin(pullA) * 115;
+            }
+            if (vTier >= 3) {
+              e.chillTimer = Math.max(e.chillTimer, 2.2);
+            }
+            // Soul-Link to nearest other alive enemy within 185px!
+            let partner: Enemy | null = null;
+            let bestD = 185;
+            for (const o of ctx.room.enemies) {
+              if (o.hp <= 0 || o.id === e.id || o.submergeTimer > 0) continue;
+              const d = dist(e.x, e.y, o.x, o.y);
+              if (d < bestD) {
+                bestD = d;
+                partner = o;
+              }
+            }
+            if (partner) {
+              const share = vTier >= 2 ? 0.55 : 0.45;
+              e.soulTetherId = partner.id;
+              e.soulTetherTimer = 5.0;
+              e.soulTetherShare = share;
+              partner.soulTetherId = e.id;
+              partner.soulTetherTimer = 5.0;
+              partner.soulTetherShare = share;
+              ctx.particles.spawnText(e.x, e.y - 16, 'SOUL LINKED!', '#5ef0c2', 0.65);
+            }
+          } else if (pr.eyeId === 'abyss_maw') {
+            const aTier = pr.tier ?? 1;
+            const feast = hasSynergy(ctx.player, 'feast_of_fangs');
+            if (aTier >= 2) {
+              e.bleedTimer = Math.max(e.bleedTimer, 3.0);
+              e.bleedDps = Math.max(e.bleedDps, 6.5 * getEffectiveDamageMult(ctx.player));
+            }
+            if (aTier >= 3 || feast) {
+              ctx.player.leechProgress += 1;
+              if (ctx.player.leechProgress >= 10) {
+                ctx.player.leechProgress = 0;
+                if (ctx.player.redHp < ctx.player.maxRedHp) {
+                  ctx.player.redHp = Math.min(ctx.player.maxRedHp, ctx.player.redHp + 1);
+                  ctx.particles.spawnText(ctx.player.x, ctx.player.y - 22, 'DEVOUR +HP!', '#ff4d6d', 0.9);
+                } else {
+                  ctx.player.astralHp = Math.min(12, ctx.player.astralHp + 1);
+                  ctx.particles.spawnText(ctx.player.x, ctx.player.y - 22, 'DEVOUR SHIELD!', '#7ae8ff', 0.9);
+                }
+              }
+            }
+            const execPct = aTier >= 2 ? 0.24 : 0.18;
+            if (!e.isBoss && e.hp > 0 && e.hp <= e.maxHp * execPct) {
+              ctx.particles.spawnShockwave(e.x, e.y, 34, '#ff4d6d', 0.24);
+              ctx.particles.spawnText(e.x, e.y - 20, 'DEVOUR!', '#ff4d6d', 0.85);
+              ctx.player.frenzyTimer = Math.max(ctx.player.frenzyTimer ?? 0, 3.2);
+              damageEnemy(ctx, e, e.hp + 10, '#ff4d6d', hitAng, 90, 'abyss_maw', aTier);
+              if (feast) {
+                ctx.sound.playSynergyProc();
+                ctx.player.leechProgress = Math.min(9, ctx.player.leechProgress + 2);
+                ctx.beams.push({
+                  x1: e.x,
+                  y1: e.y,
+                  x2: ctx.player.x,
+                  y2: ctx.player.y - 6,
+                  color: '#ff4d6d',
+                  coreColor: '#ffffff',
+                  width: 3,
+                  life: 0.2,
+                  maxLife: 0.2,
+                });
+              }
+            }
+          } else if (pr.eyeId === 'nova' && hasSynergy(ctx.player, 'solar_inferno')) {
             e.igniteTimer = Math.max(e.igniteTimer, 3.0);
             e.igniteDps = Math.max(e.igniteDps, 6.5 * getSynergyPower(ctx.player) * getEffectiveDamageMult(ctx.player));
           } else if (pr.eyeId === 'thorn') {
@@ -706,7 +1004,8 @@ function updateProjectiles(ctx: CombatContext, dt: number, chronoActive: boolean
         ctx.projectiles.splice(i, 1);
       }
     } else {
-      if (dist(pr.x, pr.y, p.x, p.y) <= pr.radius + p.radius - 1) {
+      // Generous bullet-hell graze forgiveness around the Beholder's core hurtbox!
+      if (dist(pr.x, pr.y, p.x, p.y) <= pr.radius + p.radius - 2.0) {
         if (pr.vampiricOwnerId !== undefined) {
           // Death Kiss blood-draining orb heals its caster on contact!
           const owner = ctx.room.enemies.find((o) => o.id === pr.vampiricOwnerId && o.hp > 0);
@@ -728,7 +1027,7 @@ function updateProjectiles(ctx: CombatContext, dt: number, chronoActive: boolean
             ctx.particles.spawnText(owner.x, owner.y - 18, `BLOOD SIPHON +${heal}!`, '#ff6b78', 0.8);
           }
         }
-        hitPlayer(ctx, 1);
+        hitPlayer(ctx, Math.max(1, Math.round(pr.damage || 1)));
         ctx.projectiles.splice(i, 1);
       }
     }
@@ -743,69 +1042,100 @@ function updateBeamsAndPools(ctx: CombatContext, dt: number): void {
     if (ctx.beams[i].life <= 0) ctx.beams.splice(i, 1);
   }
 
+  // Synchronized 0.25s room pool pulse + per-(enemy, poolKind) deduplication so overlapping
+  // staggered acid/stasis/napalm pools NEVER stack infinitely on different frames!
+  const poolBeat = Math.floor((ctx.room.hazardClock + dt) / 0.25) !== Math.floor(ctx.room.hazardClock / 0.25);
+  const bestPoolHit = new Map<string, { enemy: Enemy; pool: (typeof ctx.pools)[0]; dps: number }>();
+
   for (let i = ctx.pools.length - 1; i >= 0; i--) {
     const pool = ctx.pools[i];
     pool.life -= dt;
-    pool.tickTimer -= dt;
+    if (pool.tickTimer > 0) {
+      pool.tickTimer = Math.max(0, pool.tickTimer - dt);
+    }
     if (pool.life <= 0) {
       ctx.pools.splice(i, 1);
       continue;
     }
-    if (pool.tickTimer <= 0) {
-      pool.tickTimer = 0.25;
+    if (poolBeat && pool.tickTimer <= 0) {
       if (pool.kind === 'spore') {
-        // Depth VI Toxic Spore Cloud: blinds & corrodes BOTH monsters and player!
+        // Toxic Spore Cloud: friendly Mycelial Cap clouds only harm enemies; Depth VI dungeon clouds harm BOTH!
         for (const e of ctx.room.enemies) {
           if (e.hp <= 0 || e.submergeTimer > 0) continue;
           if (dist(pool.x, pool.y, e.x, e.y) <= pool.radius + e.radius) {
-            e.blindTimer = Math.max(e.blindTimer, 2.4);
-            damageEnemy(ctx, e, pool.damagePerSec * 0.25, '#a3ff57', 0, 0, 'bile');
+            const key = `${e.id}:spore`;
+            const prev = bestPoolHit.get(key);
+            if (!prev || pool.damagePerSec > prev.dps) {
+              bestPoolHit.set(key, { enemy: e, pool, dps: pool.damagePerSec });
+            }
           }
         }
-        if (dist(pool.x, pool.y, p.x, p.y) <= pool.radius + p.radius - 4) {
+        if (!pool.fromPlayer && dist(pool.x, pool.y, p.x, p.y) <= pool.radius + p.radius - 4) {
           hitPlayer(ctx, 1);
         }
-      } else if (pool.fromPlayer) {
+      } else if (pool.fromPlayer || pool.neutral) {
         if (pool.kind === 'acid' || pool.kind === 'napalm') {
           scorchMyceliumInRadius(ctx, pool.x, pool.y, pool.radius * 0.7);
         }
         for (const e of ctx.room.enemies) {
           if (e.hp <= 0) continue;
-          if (pool.kind !== 'stasis' && (e.flying || e.submergeTimer > 0)) continue;
+          if (pool.kind !== 'stasis' && pool.kind !== 'mycelium_bloom' && (e.flying || e.submergeTimer > 0)) continue;
+          if (e.submergeTimer > 0) continue;
           if (dist(pool.x, pool.y, e.x, e.y) <= pool.radius + e.radius) {
-            if (pool.kind === 'stasis') {
-              e.stasisTimer = Math.max(e.stasisTimer, 0.55);
-              if ((pool.tier ?? 1) >= 3) e.stasisAmp = true;
-              damageEnemy(ctx, e, pool.damagePerSec * 0.25, '#5ee6d0', 0, 0, 'chronos');
-              continue;
+            const key = `${e.id}:${pool.kind}`;
+            const prev = bestPoolHit.get(key);
+            if (!prev || pool.damagePerSec > prev.dps) {
+              bestPoolHit.set(key, { enemy: e, pool, dps: pool.damagePerSec });
             }
-            damageEnemy(
-              ctx,
-              e,
-              pool.damagePerSec * 0.25,
-              pool.kind === 'napalm' ? '#ff9933' : '#57e36c',
-              0,
-              0,
-              'bile',
-            );
-            if (pool.kind === 'acid' || pool.kind === 'napalm') {
-              e.armorMeltTimer = 2.0;
-              e.shieldActive = false;
-              if (e.shellTimer > 0) {
-                e.shellTimer = 0;
-                e.shellHits = 0;
-                ctx.particles.spawnText(e.x, e.y - 18, 'SHELL MELTED!', '#8cff78', 0.75);
-              }
-            }
-            if (pool.kind === 'ink') {
-              e.blindTimer = 1.5;
-            }
+          }
+        }
+        // Neutral dungeon hazard pools (lava vents, volatile alchemy flasks) also burn non-levitating players!
+        if (pool.neutral && !p.stats.trueLevitation) {
+          if (dist(pool.x, pool.y, p.x, p.y) <= pool.radius + p.radius - 3) {
+            hitPlayer(ctx, 1);
           }
         }
       } else if (!p.stats.trueLevitation) {
         if (dist(pool.x, pool.y, p.x, p.y) <= pool.radius + p.radius - 3) {
           hitPlayer(ctx, 1);
         }
+      }
+    }
+  }
+
+  for (const { enemy: e, pool } of bestPoolHit.values()) {
+    if (e.hp <= 0) continue;
+    if (pool.kind === 'spore') {
+      e.blindTimer = Math.max(e.blindTimer, 2.4);
+      damageEnemy(ctx, e, pool.damagePerSec * 0.25, '#a3ff57', 0, 0, 'bile');
+    } else if (pool.kind === 'mycelium_bloom') {
+      e.chillTimer = Math.max(e.chillTimer, 0.8);
+      damageEnemy(ctx, e, pool.damagePerSec * 0.25, '#72f2b3', 0, 0, 'spore');
+    } else if (pool.kind === 'stasis') {
+      e.stasisTimer = Math.max(e.stasisTimer, 0.55);
+      if ((pool.tier ?? 1) >= 3) e.stasisAmp = true;
+      damageEnemy(ctx, e, pool.damagePerSec * 0.25, '#5ee6d0', 0, 0, 'chronos');
+    } else {
+      damageEnemy(
+        ctx,
+        e,
+        pool.damagePerSec * 0.25,
+        pool.kind === 'napalm' ? '#ff9933' : '#57e36c',
+        0,
+        0,
+        'bile',
+      );
+      if (pool.kind === 'acid' || pool.kind === 'napalm') {
+        e.armorMeltTimer = 2.0;
+        e.shieldActive = false;
+        if (e.shellTimer > 0) {
+          e.shellTimer = 0;
+          e.shellHits = 0;
+          ctx.particles.spawnText(e.x, e.y - 18, 'SHELL MELTED!', '#8cff78', 0.75);
+        }
+      }
+      if (pool.kind === 'ink') {
+        e.blindTimer = 1.5;
       }
     }
   }

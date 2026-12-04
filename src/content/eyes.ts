@@ -144,8 +144,8 @@ export const EYE_DEFINITIONS: Record<EyeId, EyeDefinition> = {
     archetype: 'Charm Ring',
     color: '#ff6ec7',
     coreColor: '#ffe6f7',
-    baseCooldown: 1.25,
-    baseDamage: 8.5,
+    baseCooldown: 1.05,
+    baseDamage: 11,
     range: 210,
     projSpeed: 205,
     autoTrackRear: true,
@@ -159,8 +159,8 @@ export const EYE_DEFINITIONS: Record<EyeId, EyeDefinition> = {
     archetype: 'Vampiric Tether',
     color: '#e02847',
     coreColor: '#ffb3bf',
-    baseCooldown: 0.34,
-    baseDamage: 5.8,
+    baseCooldown: 0.38,
+    baseDamage: 4.6,
     range: 165,
     projSpeed: 0,
     autoTrackRear: true,
@@ -220,7 +220,7 @@ export const EYE_DEFINITIONS: Record<EyeId, EyeDefinition> = {
     color: '#7a6bff',
     coreColor: '#eee3ff',
     baseCooldown: 1.58,
-    baseDamage: 8.5,
+    baseDamage: 6.8,
     range: 215,
     projSpeed: 94,
     autoTrackRear: false,
@@ -280,7 +280,7 @@ export const EYE_DEFINITIONS: Record<EyeId, EyeDefinition> = {
     color: '#78f5d6',
     coreColor: '#f0fffb',
     baseCooldown: 0.68,
-    baseDamage: 11.5,
+    baseDamage: 9.5,
     range: 290,
     projSpeed: 250,
     autoTrackRear: false,
@@ -309,13 +309,163 @@ export const EYE_DEFINITIONS: Record<EyeId, EyeDefinition> = {
     archetype: 'Orbital Guard',
     color: '#78b8ff',
     coreColor: '#fff8cc',
-    baseCooldown: 1.05,
-    baseDamage: 10.5,
+    baseCooldown: 1.15,
+    baseDamage: 6.2,
     range: 120,
     projSpeed: 180,
     autoTrackRear: true,
     description: 'Summons orbiting guardian spheres around you that slice close foes and vaporize enemy bullets!',
     tierBonuses: ['Wider orbit + each orb blocks 2 bullets', 'Summons twin counter-rotating sentinels'],
+  },
+  midas: {
+    id: 'midas',
+    name: 'Gilded Iris',
+    tierNames: ['Gilded Iris', 'Sovereign Mint', 'Avarice Ray'],
+    archetype: 'Coin Beam',
+    color: '#ffd54f',
+    coreColor: '#fff9d6',
+    baseCooldown: 0.62,
+    baseDamage: 12.5,
+    range: 265,
+    projSpeed: 320,
+    autoTrackRear: false,
+    description: 'Piercing golden coin-ray that brands foes Gilded (+15% dmg taken); Gilded kills burst into coin shrapnel & bonus Teeth!',
+    tierBonuses: ['Wider coin-lance + higher Tooth drop chance', 'Gilded kills erupt in 6 piercing gold coins + twin volley'],
+  },
+  spore: {
+    id: 'spore',
+    name: 'Mycelial Cap',
+    tierNames: ['Mycelial Cap', 'Puffball Crown', 'Overmind Spore'],
+    archetype: 'Spore Mine',
+    color: '#b8ff57',
+    coreColor: '#f580d8',
+    baseCooldown: 0.96,
+    baseDamage: 12,
+    range: 215,
+    projSpeed: 145,
+    autoTrackRear: false,
+    description: 'Drifting bioluminescent puffballs that linger as hovering spore mines, blinding foes & chain-popping nearby puffs!',
+    tierBonuses: ['Wider burst + leaves friendly toxic spore cloud', 'Launches twin chain-detonating puffballs'],
+  },
+  parasite: {
+    id: 'parasite',
+    name: 'Brood Larva',
+    tierNames: ['Brood Larva', 'Maggot Choir', 'Plague Host'],
+    archetype: 'Latched DoT',
+    color: '#e66ba8',
+    coreColor: '#ffe073',
+    baseCooldown: 0.86,
+    baseDamage: 9.5,
+    range: 245,
+    projSpeed: 240,
+    autoTrackRear: true,
+    description: 'Homing ocular grubs that latch onto foes for gnawing DoT and burst into 2 hunting larvae when their host dies!',
+    tierBonuses: ['Heavy gnawing DoT + hatches 3 larvae on kill', 'Fires twin larvae & infested foes take +18% bonus dmg'],
+  },
+  prism_lance: {
+    id: 'prism_lance',
+    name: 'Refracted Lance',
+    tierNames: ['Refracted Lance', 'Hyper Prism', 'Spectrum Rail'],
+    archetype: 'Split Rail',
+    color: '#6bf0ff',
+    coreColor: '#ff94e8',
+    baseCooldown: 1.12,
+    baseDamage: 22,
+    range: 360,
+    projSpeed: 0,
+    autoTrackRear: false,
+    description: 'Instant shield-piercing prismatic rail-lance that refracts off walls and obstacles into twin sub-beams!',
+    tierBonuses: ['Wider rail + refracts into 3 sub-beams', 'Shatters urns/cracked rocks + supercharged prism burst'],
+  },
+  echo_orb: {
+    id: 'echo_orb',
+    name: 'Paradox Echo',
+    tierNames: ['Paradox Echo', 'Chronal Twin', 'Recursive Iris'],
+    archetype: 'Echo Shot',
+    color: '#91b8ff',
+    coreColor: '#ffffff',
+    baseCooldown: 0.84,
+    baseDamage: 11,
+    range: 275,
+    projSpeed: 275,
+    autoTrackRear: false,
+    description: 'Shimmering astral orb leaving a hovering Temporal Afterimage that replays the exact shot 0.55s later!',
+    tierBonuses: ['Afterimage replays at 90% power and pierces foes', 'Leaves twin cascading temporal echoes'],
+  },
+  quasar: {
+    id: 'quasar',
+    name: 'Quasar Whip',
+    tierNames: ['Quasar Whip', 'Pulsar Arc', 'Supernova Lash'],
+    archetype: 'Plasma Arc',
+    color: '#ff6be6',
+    coreColor: '#fff2a8',
+    baseCooldown: 0.68,
+    baseDamage: 15,
+    range: 150,
+    projSpeed: 240,
+    autoTrackRear: false,
+    description: 'Sweeping midrange crescent plasma cleave that shreds clustered foes in an unstoppable piercing arc!',
+    tierBonuses: ['Wider star-crescent + inflicts cosmic Ignite burn', 'Cleaves slice through enemy bullets + twin lash'],
+  },
+  cinder_mine: {
+    id: 'cinder_mine',
+    name: 'Pyre Mine',
+    tierNames: ['Pyre Mine', 'Hellfire Trap', 'Inferno Net'],
+    archetype: 'Pyre Mine',
+    color: '#ff7a29',
+    coreColor: '#ffe87a',
+    baseCooldown: 1.16,
+    baseDamage: 19,
+    range: 205,
+    projSpeed: 195,
+    autoTrackRear: false,
+    description: 'Plants armed proximity eye-mines that trigger when enemies near, blasting AoE fire and radial ember shrapnel!',
+    tierBonuses: ['Larger blast + 6 shrapnel bolts + scorching Napalm', 'Deploys twin mines that shatter solid rocks'],
+  },
+  vortex_chain: {
+    id: 'vortex_chain',
+    name: 'Tether Hook',
+    tierNames: ['Tether Hook', 'Soul Harpoon', 'Chains of Ruin'],
+    archetype: 'Soul Tether',
+    color: '#5ef0c2',
+    coreColor: '#ffffff',
+    baseCooldown: 0.84,
+    baseDamage: 15,
+    range: 255,
+    projSpeed: 315,
+    autoTrackRear: false,
+    description: 'Spectral harpoon that yanks light foes toward hazards and soul-links struck pairs to share 45% of all damage!',
+    tierBonuses: ['Pierces to instantly link pairs + 55% shared damage', 'Chains slow tethered targets and arc soul sparks'],
+  },
+  seraph: {
+    id: 'seraph',
+    name: 'Seraphic Flare',
+    tierNames: ['Seraphic Flare', 'Solar Pillar', 'Archon Smite'],
+    archetype: 'Sky Pillar',
+    color: '#fff099',
+    coreColor: '#ffffff',
+    baseCooldown: 1.08,
+    baseDamage: 20,
+    range: 315,
+    projSpeed: 0,
+    autoTrackRear: true,
+    description: 'Calls down an instant vertical celestial light pillar directly onto targets, ignoring all cover and shields!',
+    tierBonuses: ['Wider holy pillar + melts armor & blinds foes', 'Strikes with twin cascading celestial starbursts'],
+  },
+  abyss_maw: {
+    id: 'abyss_maw',
+    name: 'Abyssal Fang',
+    tierNames: ['Abyssal Fang', 'Devourer Jaws', 'Leviathan Maw'],
+    archetype: 'Execute Bite',
+    color: '#d9386b',
+    coreColor: '#ffccd9',
+    baseCooldown: 0.78,
+    baseDamage: 17.5,
+    range: 178,
+    projSpeed: 265,
+    autoTrackRear: false,
+    description: 'Chomping spectral maw snapping forward; executes foes under 18% HP and triggers a 3s Blood-Frenzy fire-rate surge!',
+    tierBonuses: ['Executes under 24% HP + inflicts Bleed', 'Phases cover + every bite advances Soul Drain healing'],
   },
 };
 
@@ -340,6 +490,16 @@ export const ALL_EYE_IDS: EyeId[] = [
   'wraith',
   'hex',
   'halo',
+  'midas',
+  'spore',
+  'parasite',
+  'prism_lance',
+  'echo_orb',
+  'quasar',
+  'cinder_mine',
+  'vortex_chain',
+  'seraph',
+  'abyss_maw',
 ];
 
 export interface SynergyRule {
@@ -560,37 +720,157 @@ export const SYNERGY_RULES: SynergyRule[] = [
     color: '#c96eff',
     description: 'Firing Void Spiral through an active Umbral Well supercharges it into an instant void detonation!',
   },
+  // --- 14 NEW v2.0 ADJACENT SYNERGIES ---
+  {
+    id: 'royal_ransom',
+    eyeA: 'midas',
+    eyeB: 'sovereign',
+    name: 'Royal Ransom',
+    color: '#ffe066',
+    description: 'Sovereign waves gild foes and slam Gilded enemies for +55% impact damage and a burst of gold coins!',
+  },
+  {
+    id: 'flash_mycosis',
+    eyeA: 'spore',
+    eyeB: 'cinder',
+    name: 'Flash Mycosis',
+    color: '#ff9e52',
+    description: 'Cinder flames ignite drifting Mycelial puffballs into roaring volcanic spore blasts (+45% dmg + Ignite)!',
+  },
+  {
+    id: 'endless_brood',
+    eyeA: 'parasite',
+    eyeB: 'hive',
+    name: 'Endless Brood',
+    color: '#d4ff66',
+    description: 'Parasite-infested hosts hatch bonus homing mini-Gazers as they are devoured and when they burst!',
+  },
+  {
+    id: 'infinite_loop',
+    eyeA: 'echo_orb',
+    eyeB: 'chronos',
+    name: 'Infinite Loop',
+    color: '#7af5ff',
+    description: 'Paradox Echoes drop miniature Stasis Fields on impact and spawn an extra recursive echo replay!',
+  },
+  {
+    id: 'galvanic_leash',
+    eyeA: 'vortex_chain',
+    eyeB: 'tempest',
+    name: 'Galvanic Leash',
+    color: '#6be8ff',
+    description: 'Soul-Tethered enemies crackle with live chain lightning (+35% shared damage & arcing shock bolts)!',
+  },
+  {
+    id: 'eclipse_judgment',
+    eyeA: 'seraph',
+    eyeB: 'void',
+    name: 'Eclipse Judgment',
+    color: '#d996ff',
+    description: 'Seraphic light pillars call down a dark Void aftershock ring (+45% dmg) and Nullify struck foes!',
+  },
+  {
+    id: 'absolute_cleave',
+    eyeA: 'quasar',
+    eyeB: 'rime',
+    name: 'Absolute Cleave',
+    color: '#9cf0ff',
+    description: 'Quasar Whips flash-chill struck targets and shatter Chilled enemies into 4 razor ice needles!',
+  },
+  {
+    id: 'prism_railgun',
+    eyeA: 'prism_lance',
+    eyeB: 'mirror',
+    name: 'Prism Railgun',
+    color: '#8cf5ff',
+    description: 'Refracted Lances split off walls into 4 ricocheting mirror prism darts (+35% damage per bounce)!',
+  },
+  {
+    id: 'cluster_pyre',
+    eyeA: 'cinder_mine',
+    eyeB: 'mortar',
+    name: 'Cluster Pyre',
+    color: '#ff7333',
+    description: 'Pyre Mines detonate with mortar shockwaves that shatter rocks and scatter 2 explosive cluster embers!',
+  },
+  {
+    id: 'feast_of_fangs',
+    eyeA: 'abyss_maw',
+    eyeB: 'leech',
+    name: 'Feast of Fangs',
+    color: '#ff4d6d',
+    description: 'Abyssal Fang bites advance Soul Drain healing and unleash crimson life-siphon arcs on execute!',
+  },
+  {
+    id: 'gilded_swarm',
+    eyeA: 'midas',
+    eyeB: 'parasite',
+    name: 'Gilded Swarm',
+    color: '#ffd275',
+    description: 'Brood Larvae gnawing Gilded enemies deal +35% DoT and spray coin-sparks with extra Tooth drops!',
+  },
+  {
+    id: 'toxic_bloom',
+    eyeA: 'spore',
+    eyeB: 'bile',
+    name: 'Toxic Bloom',
+    color: '#8cff57',
+    description: 'Bursting Mycelial puffballs melt armor/shields and splash corrosive Acid pools across the floor!',
+  },
+  {
+    id: 'astral_echoes',
+    eyeA: 'echo_orb',
+    eyeB: 'wraith',
+    name: 'Astral Echoes',
+    color: '#8fffe6',
+    description: 'Paradox Echo orbs and their temporal afterimages phase cleanly through walls, cover, and shields!',
+  },
+  {
+    id: 'radiant_aegis',
+    eyeA: 'seraph',
+    eyeB: 'halo',
+    name: 'Radiant Aegis',
+    color: '#fff3a8',
+    description: 'Orbiting Halo Sentinels call down miniature holy light flares whenever they slice foes or block bullets!',
+  },
 ];
 
-export function evaluateSynergies(slots: (EquippedEye | null)[]): ActiveSynergy[] {
+export function evaluateSynergies(slots: (EquippedEye | null)[], crossWheel = false): ActiveSynergy[] {
   const active: ActiveSynergy[] = [];
   const seen = new Set<string>();
   const len = slots.length;
 
-  for (let i = 0; i < len; i++) {
+  const checkPair = (i: number, j: number) => {
     const a = slots[i];
-    const next = (i + 1) % len;
-    const b = slots[next];
-    if (!a || !b) continue;
-
+    const b = slots[j];
+    if (!a || !b) return;
     for (const rule of SYNERGY_RULES) {
       const match =
         (a.id === rule.eyeA && b.id === rule.eyeB) ||
         (a.id === rule.eyeB && b.id === rule.eyeA);
       if (match) {
-        const key = `${rule.id}_${Math.min(i, next)}_${Math.max(i, next)}`;
+        const key = `${rule.id}_${Math.min(i, j)}_${Math.max(i, j)}`;
         if (!seen.has(key)) {
           seen.add(key);
           active.push({
             id: rule.id,
             name: rule.name,
             slotA: i,
-            slotB: next,
+            slotB: j,
             color: rule.color,
             description: rule.description,
           });
         }
       }
+    }
+  };
+
+  for (let i = 0; i < len; i++) {
+    checkPair(i, (i + 1) % len);
+  }
+  if (crossWheel && len >= 8) {
+    for (let i = 0; i < 4; i++) {
+      checkPair(i, i + 4);
     }
   }
   return active;
@@ -612,6 +892,12 @@ export const ALL_CENTRAL_LENS_IDS: CentralLensId[] = [
   'prism',
   'phase_rift',
   'chronostasis',
+  'avarice_maw',
+  'bloom_rift',
+  'paradox_collapse',
+  'mirror_clone',
+  'blood_eclipse',
+  'tectonic_gaze',
 ];
 
 export const CENTRAL_LENSES: Record<CentralLensId, CentralLensDef> = {
@@ -650,7 +936,7 @@ export const CENTRAL_LENSES: Record<CentralLensId, CentralLensDef> = {
   phase_rift: {
     id: 'phase_rift',
     name: 'Spectral Phase',
-    maxCharge: 2,
+    maxCharge: 3,
     duration: 2.2,
     color: '#d28aff',
     description: 'Instantly blinks toward cursor leaving a Hexing Phantom Blast, then grants 2.2s of Ghostwalk (invulnerable, +35% speed, slices foes passed through!).',
@@ -662,5 +948,53 @@ export const CENTRAL_LENSES: Record<CentralLensId, CentralLensDef> = {
     duration: 4.0,
     color: '#5ee6d0',
     description: 'Freezes enemies & enemy bullets across the room to 20% speed for 4s while boosting your speed & fire rate; damage echoes for +30% burst when time resumes!',
+  },
+  avarice_maw: {
+    id: 'avarice_maw',
+    name: 'Devouring Vault',
+    maxCharge: 3,
+    duration: 1.5,
+    color: '#ffd54f',
+    description: 'Vacuums all loose room pickups, transmutes enemy bullets into gleaming Gold Teeth, and unleashes a 360-degree Gilded coin-shrapnel nova!',
+  },
+  bloom_rift: {
+    id: 'bloom_rift',
+    name: 'Fungal Overgrowth',
+    maxCharge: 3,
+    duration: 2.2,
+    color: '#a3ff57',
+    description: 'Carpets the chamber in friendly living Mycelium (slows & poisons foes; 4 kills on it heal 1/2 Heart) and launches 6 drifting Spore Puffballs!',
+  },
+  paradox_collapse: {
+    id: 'paradox_collapse',
+    name: 'Ophanim Overdrive',
+    maxCharge: 4,
+    duration: 4.0,
+    color: '#f5b33d',
+    description: 'Fires an instant 360-degree synchronized overdrive volley from ALL equipped Eye Stalks and leaves 2 floating Eye-Turret Echoes for 4s!',
+  },
+  mirror_clone: {
+    id: 'mirror_clone',
+    name: 'Astral Doppelganger',
+    maxCharge: 3,
+    duration: 6.0,
+    color: '#8cf0ff',
+    description: 'Projects a translucent mirror-clone for 6s that mirrors your movement across the chamber and fires copies of your front 3 Eye Stalks at 60% power!',
+  },
+  blood_eclipse: {
+    id: 'blood_eclipse',
+    name: 'Sanguine Eclipse',
+    maxCharge: 4,
+    duration: 5.0,
+    color: '#e63946',
+    description: 'Unleashes 3 widening crimson life-drain rings; striking 4+ foes (or a Boss) heals 1/2 Heart and grants +45% Ocular Damage for 5s!',
+  },
+  tectonic_gaze: {
+    id: 'tectonic_gaze',
+    name: 'Tectonic Rupture',
+    maxCharge: 3,
+    duration: 2.0,
+    color: '#ff6a1f',
+    description: 'Tears open a molten seismic fissure line crushing rocks & shields, briefly stunning foes & bosses, and erupting 5 volcanic geysers!',
   },
 };

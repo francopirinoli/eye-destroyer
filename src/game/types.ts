@@ -35,13 +35,44 @@ export type EyeId =
   | 'chronos'
   | 'wraith'
   | 'hex'
-  | 'halo';
+  | 'halo'
+  | 'midas'
+  | 'spore'
+  | 'parasite'
+  | 'prism_lance'
+  | 'echo_orb'
+  | 'quasar'
+  | 'cinder_mine'
+  | 'vortex_chain'
+  | 'seraph'
+  | 'abyss_maw';
 
-export type BeholderVariantId = 'oculus' | 'cindermaw' | 'oracle' | 'prism_weaver' | 'specter' | 'chronarch';
+export type BeholderVariantId =
+  | 'oculus'
+  | 'cindermaw'
+  | 'oracle'
+  | 'prism_weaver'
+  | 'specter'
+  | 'chronarch'
+  | 'mimic_maw'
+  | 'mycelia'
+  | 'unblinking';
 
 export type ChampionKind = 'none' | 'crimson' | 'swift' | 'arcane' | 'gilded';
 
-export type CentralLensId = 'antimagic' | 'gorgon' | 'prism' | 'cataclysm' | 'phase_rift' | 'chronostasis';
+export type CentralLensId =
+  | 'antimagic'
+  | 'gorgon'
+  | 'prism'
+  | 'cataclysm'
+  | 'phase_rift'
+  | 'chronostasis'
+  | 'avarice_maw'
+  | 'bloom_rift'
+  | 'paradox_collapse'
+  | 'mirror_clone'
+  | 'blood_eclipse'
+  | 'tectonic_gaze';
 
 export type TileKind =
   | 'floor'
@@ -89,7 +120,17 @@ export type ScrollId =
   | 'scroll_stone'
   | 'scroll_blink'
   | 'scroll_pack'
-  | 'scroll_transmute';
+  | 'scroll_transmute'
+  | 'scroll_forge'
+  | 'scroll_mirror'
+  | 'scroll_blood_pact'
+  | 'scroll_cleanse'
+  | 'scroll_chaos'
+  | 'scroll_feast'
+  | 'scroll_overcharge'
+  | 'scroll_judgment'
+  | 'scroll_gamble'
+  | 'scroll_shadow';
 
 export type FloorCurse = 'none' | 'blindfolded' | 'twin_vaults' | 'powder_kegs';
 
@@ -154,6 +195,7 @@ export interface PlayerStats {
   rangeMult: number;
   speed: number;
   projSpeedMult: number;
+  knockbackMult: number;
   luck: number;
   splitShot: boolean;
   homing: boolean;
@@ -169,6 +211,26 @@ export interface PlayerStats {
   bloodshotFury: boolean;
   cursedMonocle: boolean;
   polypStalk: boolean;
+  // Phase 6 v2.0 Relics
+  chromaticLens: boolean;
+  opticCapacitor: boolean;
+  cryingDucts: boolean;
+  spectralCornea: boolean;
+  adrenalineOptic: boolean;
+  goldenToothCrown: boolean;
+  skeletonKeyEye: boolean;
+  blackPowderSac: boolean;
+  scrollSatchel: boolean;
+  abyssalMagnet: boolean;
+  mirrorShardCloak: boolean;
+  astralBattery: boolean;
+  chitinCarapace: boolean;
+  sanguineChalice: boolean;
+  parasiticTwins: boolean;
+  glassCannonPact: boolean;
+  demonIrisPact: boolean;
+  soulLedgerPact: boolean;
+  crownOfXanathos: boolean;
 }
 
 export interface PlayerState {
@@ -179,11 +241,14 @@ export interface PlayerState {
   vy: number;
   radius: number;
   aimAngle: number;
+  aimX: number;
+  aimY: number;
   bobPhase: number;
   jawOpen: number;
   invulnTimer: number;
   hitFlash: number;
   biteCooldown: number;
+  frenzyTimer?: number;
   tetherSlowTimer?: number;
   warpCooldown?: number;
   // Variant innate mechanics
@@ -194,7 +259,17 @@ export interface PlayerState {
   broodMastery: boolean;
   universalRicochet: boolean;
   clockworkOverclock: boolean;
+  greedScale: boolean;
+  fungalColony: boolean;
+  revolvingAperture: boolean;
+  crossWheelSynergies: boolean;
   overclockCounter: number;
+  rootedTimer?: number;
+  rootedStance?: boolean;
+  rootedSporeCooldown?: number;
+  ophanimSpinAngle?: number;
+  ophanimSpinSpeed?: number;
+  apertureFocusedSlot?: number | null;
   phaseHitIds: Set<number>;
   chronoEchoDamage: Map<number, number>;
   mantleLostInRoom: boolean;
@@ -223,11 +298,64 @@ export interface PlayerState {
   // Relics & stats
   relicIds: string[];
   stats: PlayerStats;
-  // Track damage on current floor for Pact Shrine chance
+  // Track damage on current floor for Pact Shrine chance & per-room flawless boss tracking
   tookRedDamageOnFloor: boolean;
+  tookDamageInRoom: boolean;
+  runPactDeals: number;
   // Polyp 9th phantom eye for current room
   polypEyeId: EyeId | null;
   polypCooldown: number;
+  // Phase 5 Central Eye Lenses & Consumable runtime states
+  bloodEclipseBuffTimer?: number;
+  bloodEclipseWaveTimer?: number;
+  bloodEclipseWavesLeft?: number;
+  bloodEclipseHitIds?: Set<number>;
+  bloodEclipseHealed?: boolean;
+  bloomKillProgress?: number;
+  mirrorClone?: {
+    x: number;
+    y: number;
+    aimAngle: number;
+    fireTimer: number;
+    life: number;
+    maxLife: number;
+    overcharged?: boolean;
+  } | null;
+  ophanimTurrets?: Array<{
+    x: number;
+    y: number;
+    eyeId: EyeId;
+    fireTimer: number;
+    life: number;
+    maxLife: number;
+  }>;
+  tectonicFissure?: {
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
+    timer: number;
+    maxTimer: number;
+  } | null;
+  chaosPhantomEyes?: Array<{
+    eyeId: EyeId;
+    cooldown: number;
+    angleOffset: number;
+  }>;
+  centralOvercharge?: boolean;
+  shadowVeilTimer?: number;
+  shadowAmbushReady?: boolean;
+  shadowAmbushWindow?: number;
+  // Phase 6 Relic runtime trackers
+  chromaticShotCounter?: number;
+  chromaticElementIndex?: number;
+  chromaticActiveBeamElem?: 'burn' | 'chill' | 'bleed' | 'hex' | null;
+  capacitorIdleTimer?: number;
+  capacitorCharged?: boolean;
+  capacitorDischargeWindow?: number;
+  adrenalineStacks?: number;
+  sanguineKillCounter?: number;
+  twinOrbiterCooldown?: number;
 }
 
 export interface Projectile {
@@ -303,6 +431,31 @@ export interface Projectile {
     zapTimer: number;
     hitResetTimer: number;
   };
+  sporeMine?: {
+    armed: boolean;
+    armTimer: number;
+    blastRadius: number;
+    tier: number;
+  };
+  pyreMine?: {
+    armed: boolean;
+    armTimer: number;
+    blastRadius: number;
+    shrapnelCount: number;
+    tier: number;
+  };
+  echoGhost?: {
+    waitTimer: number;
+    launchVx: number;
+    launchVy: number;
+    dropStasis?: boolean;
+  };
+  isParasiteLarva?: boolean;
+  isMidasCoin?: boolean;
+  isQuasarWave?: boolean;
+  isTetherHook?: boolean;
+  isAbyssFang?: boolean;
+  chromaticEffect?: 'burn' | 'chill' | 'bleed' | 'hex';
 }
 
 export interface BeamEffect {
@@ -323,11 +476,13 @@ export interface GroundPool {
   x: number;
   y: number;
   radius: number;
-  kind: 'acid' | 'napalm' | 'ink' | 'slime' | 'stasis' | 'spore';
+  kind: 'acid' | 'napalm' | 'ink' | 'slime' | 'stasis' | 'spore' | 'mycelium_bloom';
   life: number;
   maxLife: number;
   damagePerSec: number;
   fromPlayer: boolean;
+  /** When true, pool hazards BOTH grounded enemies and the player (e.g., volatile alchemy flasks & lava vents) */
+  neutral?: boolean;
   tickTimer: number;
   tier?: number;
 }
@@ -523,6 +678,15 @@ export interface Enemy {
   stasisTimer: number;
   stasisAmp: boolean;
   hasteTimer: number;
+  // v2.0 Eye Status Effects (Gilded, Brood Parasite, Soul Tether)
+  gildedTimer?: number;
+  parasiteTimer?: number;
+  parasiteStacks?: number;
+  parasiteDps?: number;
+  parasiteTier?: number;
+  soulTetherId?: number | null;
+  soulTetherTimer?: number;
+  soulTetherShare?: number;
   // Depth II specialist states (Mire Lurker dive, Shellback spiked-shell spin, Matriarch Oozeling merge)
   submergeTimer: number;
   shellTimer: number;
@@ -570,6 +734,8 @@ export interface Pickup {
   vy: number;
   bobPhase: number;
   price?: number; // If inside shop
+  despawnTimer?: number; // Flashing scattered coins (Mimic-Maw spill)
+  pickupDelay?: number; // Brief scatter grace before magnetic recovery
 }
 
 export interface Pedestal {
@@ -580,6 +746,8 @@ export interface Pedestal {
   itemId: string;
   priceTeeth?: number;
   priceHearts?: number; // Pact Shrine blood cost in half-hearts (e.g. 2 = 1 heart container)
+  /** Preserves charge pips when swapping Central Eye lenses onto/off a pedestal */
+  storedCharge?: number;
   taken: boolean;
   bobPhase: number;
 }

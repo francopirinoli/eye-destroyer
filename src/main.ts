@@ -1,6 +1,7 @@
 import { getBiome } from './art/palette';
 import { FLOOR_BOSSES, spawnEnemy } from './content/enemies';
 import { CURSE_LABELS } from './content/scrolls';
+import { UnlockDefinition } from './content/unlocks';
 import { MusicTrackId, RoomAudioMood, SoundEngine } from './engine/audio';
 import { InputManager } from './engine/input';
 import { dist } from './engine/math';
@@ -8,6 +9,7 @@ import { ParticleSystem } from './engine/particles';
 import { SeededRNG } from './engine/rng';
 import { acquireEye, acquireRelic, createEquippedEye, createInitialPlayer, updatePlayerMovement } from './game/beholder';
 import { evaluateSynergies } from './content/eyes';
+import { progression } from './game/progression';
 import {
   activateCentralEye,
   CombatBanner,
@@ -79,6 +81,8 @@ class EyeDestroyerGame {
   private currentRoom!: RoomData;
   private pactRoom: RoomData | null = null;
   private inPactRoom = false;
+  private pactReturnGx = 5;
+  private pactReturnGy = 5;
 
   private projectiles: Projectile[] = [];
   private beams: BeamEffect[] = [];
@@ -86,6 +90,7 @@ class EyeDestroyerGame {
   private bombs: LiveBomb[] = [];
 
   private banner: CombatBanner | null = null;
+  private unlockToast: { def: UnlockDefinition; timer: number; maxTimer: number } | null = null;
   private bossIntroTimer = 0;
   private bossIntroName = '';
   private bossIntroSub = '';
@@ -252,14 +257,28 @@ class EyeDestroyerGame {
       true,
     );
 
-    // Initialize a live background scene for the Title Screen (or launch ?showcase=intro directly!)
+    // Initialize a live background scene for the Title Screen (or launch ?test=audit / ?showcase=... directly!)
     this.setupRunState();
-    const initialShowcase = new URLSearchParams(window.location.search).get('showcase');
-    if (initialShowcase === 'intro') {
+    const urlParams = new URLSearchParams(window.location.search);
+    const initialTest = urlParams.get('test');
+    const initialShowcase = urlParams.get('showcase');
+    if (initialTest === 'audit') {
+      this.screen = 'title';
+      void import('./test/auditHarness').then(({ renderAuditDashboard }) => {
+        renderAuditDashboard(overlayRoot, () => {
+          this.screen = 'title';
+          this.sound.setMusicMuffled(false);
+          this.syncDynamicMusic(false);
+          this.overlay.showTitleScreen(undefined, this.selectedVariant, 'main');
+        });
+      });
+    } else if (initialShowcase === 'intro') {
       this.playIntroCutscene(this.selectedVariant, () => this.launchGameplayRun(undefined, this.selectedVariant));
     } else if (initialShowcase === 'select') {
       this.screen = 'title';
       this.overlay.showTitleScreen(undefined, this.selectedVariant, 'select');
+    } else if (initialShowcase === 'v2_beholder') {
+      this.launchGameplayRun(undefined, this.selectedVariant);
     } else if (initialShowcase === 'music') {
       const trackParam = new URLSearchParams(window.location.search).get('track') as MusicTrackId | null;
       const startTrack = trackParam ?? 'title';
@@ -283,12 +302,34 @@ class EyeDestroyerGame {
   }
 
   private setupRunState(seed?: string, variantOverride?: BeholderVariantId): void {
+    progression.setTrackingEnabled(false);
+    try {
+      this.setupRunStateInner(seed, variantOverride);
+    } finally {
+      progression.setTrackingEnabled(true);
+    }
+  }
+
+  private setupRunStateInner(seed?: string, variantOverride?: BeholderVariantId): void {
     const params = new URLSearchParams(window.location.search);
     const showcase = params.get('showcase');
     const variantParam = params.get('variant') as BeholderVariantId | null;
     if (variantOverride) {
       this.selectedVariant = variantOverride;
-    } else if (variantParam && ['oculus', 'cindermaw', 'oracle', 'prism_weaver', 'specter', 'chronarch'].includes(variantParam)) {
+    } else if (
+      variantParam &&
+      [
+        'oculus',
+        'cindermaw',
+        'oracle',
+        'prism_weaver',
+        'specter',
+        'chronarch',
+        'mimic_maw',
+        'mycelia',
+        'unblinking',
+      ].includes(variantParam)
+    ) {
       this.selectedVariant = variantParam;
     }
 
@@ -508,13 +549,39 @@ class EyeDestroyerGame {
         spawnEnemy('knight', cx + 130, cy + 45, 2, 'gilded', this.rng),
       ];
       syncRoomDoorStates(this.currentRoom, this.floor.rooms);
+    } else if (showcase === 'v2_eyes') {
+      // Showcase 8 of the 10 NEW v2.0 Eye Stalks + linked synergies in live combat (?showcase=v2_eyes)
+      const v2Ids = ['midas', 'parasite', 'spore', 'cinder_mine', 'prism_lance', 'echo_orb', 'vortex_chain', 'abyss_maw'] as const;
+      for (let i = 0; i < 8; i++) {
+        this.player.slots[i] = createEquippedEye(v2Ids[i], 2);
+      }
+      this.player.synergies = evaluateSynergies(this.player.slots, this.player.crossWheelSynergies);
+      this.player.astralHp = 6;
+      const cx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
+      const cy = ROOM_OFFSET_Y + ROOM_INNER_H / 2;
+      this.currentRoom.pedestals.push(
+        makePedestal(cx - 110, cy - 58, 'eye', 'quasar'),
+        makePedestal(cx - 50, cy - 58, 'eye', 'seraph'),
+      );
+      this.player.x = cx - 125;
+      this.player.y = cy + 12;
+      snapTentaclesToPlayer(this.tentacles, this.player.x, this.player.y);
+      this.currentRoom.cleared = false;
+      this.currentRoom.enemies = [
+        spawnEnemy('knight', cx + 45, cy - 40, 2, 'none', this.rng),
+        spawnEnemy('cultist', cx + 115, cy - 45, 2, 'none', this.rng),
+        spawnEnemy('myconid', cx + 70, cy + 18, 2, 'none', this.rng),
+        spawnEnemy('crawler', cx + 45, cy + 56, 2, 'none', this.rng),
+        spawnEnemy('warlock', cx + 130, cy + 45, 3, 'none', this.rng),
+      ];
+      syncRoomDoorStates(this.currentRoom, this.floor.rooms);
     } else if (showcase === 'arsenal') {
       // Showcase all 8 BRAND-NEW Eye Rays + 4 linked Synergies in live combat (?showcase=arsenal)
       const arsenalIds = ['nova', 'halo', 'mortar', 'gravity', 'chronos', 'wraith', 'hex', 'thorn'] as const;
       for (let i = 0; i < 8; i++) {
         this.player.slots[i] = createEquippedEye(arsenalIds[i], 2);
       }
-      this.player.synergies = evaluateSynergies(this.player.slots);
+      this.player.synergies = evaluateSynergies(this.player.slots, this.player.crossWheelSynergies);
       this.player.astralHp = 6;
       const cx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
       const cy = ROOM_OFFSET_Y + ROOM_INNER_H / 2;
@@ -863,7 +930,140 @@ class EyeDestroyerGame {
     }
 
     this.clearRoomTransients();
-    if (showcase === 'clarity') {
+    if (showcase === 'v2_lenses') {
+      // Phase 5 QA Gallery: All 6 NEW Central Eye Lenses on [E] swap pedestals + all 10 NEW Scrolls & Runes!
+      acquireEye(this.player, 'midas');
+      acquireEye(this.player, 'prism_lance');
+      acquireEye(this.player, 'seraph');
+      this.player.astralHp = 4;
+      this.player.heldScroll = 'scroll_overcharge';
+      this.currentRoom.tiles[1][1] = 'floor';
+      this.currentRoom.tiles[1][11] = 'floor';
+      this.currentRoom.tiles[5][1] = 'floor';
+      this.currentRoom.tiles[5][11] = 'floor';
+      const cx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
+      const cy = ROOM_OFFSET_Y + ROOM_INNER_H / 2;
+      this.player.x = cx - 150;
+      this.player.y = cy;
+      snapTentaclesToPlayer(this.tentacles, this.player.x, this.player.y);
+      this.currentRoom.pedestals.push(
+        makePedestal(cx - 125, cy - 58, 'lens', 'avarice_maw'),
+        makePedestal(cx - 75, cy - 58, 'lens', 'bloom_rift'),
+        makePedestal(cx - 25, cy - 58, 'lens', 'paradox_collapse'),
+        makePedestal(cx + 25, cy - 58, 'lens', 'mirror_clone'),
+        makePedestal(cx + 75, cy - 58, 'lens', 'blood_eclipse'),
+        makePedestal(cx + 125, cy - 58, 'lens', 'tectonic_gaze'),
+      );
+      const newScrolls = [
+        'scroll_forge',
+        'scroll_mirror',
+        'scroll_blood_pact',
+        'scroll_cleanse',
+        'scroll_chaos',
+        'scroll_feast',
+        'scroll_overcharge',
+        'scroll_judgment',
+        'scroll_gamble',
+        'scroll_shadow',
+      ] as const;
+      newScrolls.forEach((sId, idx) => {
+        const sx = cx - 135 + (idx % 5) * 68;
+        const sy = cy + (idx < 5 ? 36 : 74);
+        this.currentRoom.pickups.push(makePickup('scroll', sx, sy, 0, 0, undefined, sId));
+      });
+      this.currentRoom.tiles[3][8] = 'rock';
+      this.currentRoom.cleared = false;
+      this.currentRoom.enemies = [
+        spawnEnemy('slime', cx + 110, cy - 10, 1, 'none', this.rng),
+        spawnEnemy('crawler', cx + 150, cy + 12, 1, 'none', this.rng),
+      ];
+      syncRoomDoorStates(this.currentRoom, this.floor.rooms);
+    } else if (showcase === 'v2_relics') {
+      // Phase 6 QA Gallery: Live Twin Orbiters + Shattered Crown + Spectral Cornea + 12 new v2.0 Relic Pedestals!
+      acquireEye(this.player, 'prism_lance');
+      acquireEye(this.player, 'midas');
+      acquireRelic(this.player, 'parasitic_twins');
+      acquireRelic(this.player, 'crown_of_xanathos');
+      acquireRelic(this.player, 'optic_capacitor');
+      acquireRelic(this.player, 'chromatic_lens');
+      acquireRelic(this.player, 'spectral_cornea');
+      acquireRelic(this.player, 'golden_tooth_crown');
+      acquireRelic(this.player, 'crying_ducts');
+      this.player.teeth = 30;
+      this.currentRoom.tiles[1][1] = 'floor';
+      this.currentRoom.tiles[1][11] = 'floor';
+      this.currentRoom.tiles[5][1] = 'floor';
+      this.currentRoom.tiles[5][11] = 'floor';
+      const cx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
+      const cy = ROOM_OFFSET_Y + ROOM_INNER_H / 2;
+      this.player.x = cx - 148;
+      this.player.y = cy;
+      snapTentaclesToPlayer(this.tentacles, this.player.x, this.player.y);
+      const displayRelics = [
+        'heavy_lid',
+        'adrenaline_optic',
+        'skeleton_key_eye',
+        'black_powder_sac',
+        'scroll_satchel',
+        'abyssal_magnet',
+        'mirror_shard_cloak',
+        'astral_battery',
+        'chitin_carapace',
+        'sanguine_chalice',
+        'glass_cannon_pact',
+        'demon_iris_pact',
+        'soul_ledger_pact',
+      ];
+      displayRelics.forEach((rId, idx) => {
+        const px = cx - 125 + (idx % 7) * 44;
+        const py = cy + (idx < 7 ? -58 : 56);
+        const shopPrice = idx === 0 ? 12 : undefined;
+        const pactPrice = rId.endsWith('_pact') ? 2 : undefined;
+        this.currentRoom.pedestals.push(makePedestal(px, py, 'relic', rId, shopPrice, pactPrice));
+      });
+      // Solid rock pillar between player and target slime to verify Spectral Cornea phasing!
+      this.currentRoom.tiles[3][6] = 'rock';
+      this.currentRoom.cleared = false;
+      this.currentRoom.enemies = [
+        spawnEnemy('slime', cx + 110, cy - 4, 1, 'none', this.rng),
+        spawnEnemy('crawler', cx + 146, cy + 10, 1, 'none', this.rng),
+      ];
+      syncRoomDoorStates(this.currentRoom, this.floor.rooms);
+    } else if (showcase === 'v2_beholder') {
+      // Phase 7 QA Showcase: Test Mimic-Maw, Mycelia, or The Unblinking in a live dungeon chamber!
+      this.currentRoom.tiles[1][1] = 'floor';
+      this.currentRoom.tiles[1][11] = 'floor';
+      this.currentRoom.tiles[5][1] = 'floor';
+      this.currentRoom.tiles[5][11] = 'floor';
+      const cx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
+      const cy = ROOM_OFFSET_Y + ROOM_INNER_H / 2;
+      this.player.x = cx - 44;
+      this.player.y = cy;
+      snapTentaclesToPlayer(this.tentacles, this.player.x, this.player.y);
+      if (this.player.variantId === 'unblinking') {
+        // Pre-graft Mirror Eye opposite Prism Lance (Slot 4 -> Slot 0) or on Slot 2 so Cross-Wheel Synergy shines!
+        this.player.slots[4] = createEquippedEye('mirror', 1);
+        this.player.slots[2] = createEquippedEye('echo_orb', 1);
+        this.player.synergies = evaluateSynergies(this.player.slots, true);
+      } else if (this.player.variantId === 'mycelia') {
+        this.player.rootedTimer = 0.8;
+        this.player.rootedStance = true;
+      }
+      this.currentRoom.pedestals.push(
+        makePedestal(cx - 125, cy - 48, 'relic', 'demon_iris_pact', undefined, 2),
+        makePedestal(cx - 125, cy + 48, 'eye', 'seraph'),
+      );
+      this.currentRoom.pickups.push(
+        makePickup('red_heart', cx - 68, cy + 52),
+        makePickup('tooth_pile', cx - 18, cy + 52),
+      );
+      this.currentRoom.cleared = false;
+      this.currentRoom.enemies = [
+        spawnEnemy('slime', cx + 98, cy - 38, 1, 'none', this.rng),
+        spawnEnemy('cultist', cx + 118, cy + 36, 1, 'none', this.rng),
+      ];
+      syncRoomDoorStates(this.currentRoom, this.floor.rooms);
+    } else if (showcase === 'clarity') {
       // Visual Clarity QA Arena: Wall/Door/Pillar Pool Clipping + Player vs. Enemy Bullets, Pools, Beams & Bomb Danger Zone!
       acquireEye(this.player, 'cinder');
       acquireEye(this.player, 'bile');
@@ -946,6 +1146,17 @@ class EyeDestroyerGame {
 
   private launchGameplayRun(seed?: string, variantId?: BeholderVariantId): void {
     this.setupRunState(seed, variantId ?? this.selectedVariant);
+    const showcase = new URLSearchParams(window.location.search).get('showcase');
+    const isDebugShowcase = Boolean(
+      showcase && showcase !== 'intro' && showcase !== 'select' && showcase !== 'music',
+    );
+    progression.setTrackingEnabled(!isDebugShowcase);
+    if (!isDebugShowcase) {
+      progression.recordEvent({ type: 'run_start', variantId: this.player.variantId });
+      if (this.player.teeth > 0) {
+        progression.recordEvent({ type: 'teeth_updated', teeth: this.player.teeth });
+      }
+    }
     this.screen = 'playing';
     this.overlay.clearScreenOverlay();
     this.sound.playPickup(true);
@@ -973,11 +1184,24 @@ class EyeDestroyerGame {
     this.pools.length = 0;
     this.bombs.length = 0;
     this.particles.clearTransient();
+    if (this.player) {
+      this.player.mirrorClone = null;
+      this.player.ophanimTurrets = [];
+      this.player.tectonicFissure = null;
+      this.player.bloodEclipseWavesLeft = 0;
+    }
   }
 
   private descendNextFloor(): void {
     const nextLevel = this.floor.level + 1;
     this.player.tookRedDamageOnFloor = false;
+    this.player.tookDamageInRoom = false;
+    this.player.chaosPhantomEyes = [];
+    this.player.adrenalineStacks = 0;
+    if (this.player.stats.chitinCarapace && this.player.boneArmor < 6) {
+      this.player.boneArmor = Math.min(6, this.player.boneArmor + 1);
+    }
+    progression.recordEvent({ type: 'floor_reached', floor: nextLevel, variantId: this.player.variantId });
     this.floor = generateFloor(nextLevel, this.rng, this.lootPool);
     this.currentRoom = this.floor.rooms.get(roomKey(this.floor.currentGx, this.floor.currentGy))!;
     this.pactRoom = null;
@@ -1029,9 +1253,18 @@ class EyeDestroyerGame {
   }
 
   private enterPactRoom(): void {
+    const firstVisit = !this.pactRoom;
+    if (!this.inPactRoom) {
+      this.pactReturnGx = this.currentRoom.gx;
+      this.pactReturnGy = this.currentRoom.gy;
+    }
     if (!this.pactRoom) {
       this.pactRoom = createPactRoom(this.floor.level, this.rng, this.lootPool);
     }
+    if (firstVisit) {
+      progression.recordEvent({ type: 'pact_room_entered' });
+    }
+    this.player.tookDamageInRoom = false;
     this.inPactRoom = true;
     this.currentRoom = this.pactRoom;
     this.player.x = ROOM_OFFSET_X + ROOM_INNER_W / 2;
@@ -1058,7 +1291,9 @@ class EyeDestroyerGame {
     // Return from Pact Shrine via south edge
     if (this.inPactRoom && Math.abs(p.x - cx) < 22 && p.y > ROOM_OFFSET_Y + ROOM_INNER_H - 12) {
       this.inPactRoom = false;
-      this.currentRoom = this.floor.rooms.get(roomKey(this.floor.bossGx, this.floor.bossGy))!;
+      this.currentRoom =
+        this.floor.rooms.get(roomKey(this.pactReturnGx, this.pactReturnGy)) ??
+        this.floor.rooms.get(roomKey(this.floor.bossGx, this.floor.bossGy))!;
       p.x = cx + 78;
       p.y = ROOM_OFFSET_Y + 72;
       snapTentaclesToPlayer(this.tentacles, p.x, p.y);
@@ -1158,8 +1393,9 @@ class EyeDestroyerGame {
         this.roomSlideX = c.slideX;
         this.roomSlideY = c.slideY;
 
-        // Pale Specter Variant: Astral Mantle regenerates once per room + resets flawless-room tracker!
+        // Pale Specter Variant: Astral Mantle regenerates once per room + resets flawless-room trackers!
         p.mantleLostInRoom = false;
+        p.tookDamageInRoom = false;
         if (p.astralMantle && p.astralHp < 2) {
           p.astralHp = 2;
           this.particles.spawnShockwave(p.x, p.y - 8, 28, '#d28aff', 0.28);
@@ -1200,6 +1436,11 @@ class EyeDestroyerGame {
         }
 
         // Boss or 4-Hero Adventuring Party Intro Splash Banner!
+        if (nextRoom.type === 'boss' && !nextRoom.cleared && p.stats.astralBattery) {
+          p.centralCharge = p.centralMaxCharge;
+          this.particles.spawnShockwave(p.x, p.y - 8, 44, '#ffe382', 0.3);
+          this.particles.spawnText(p.x, p.y - 26, 'ASTRAL DYNAMO FULL!', '#ffe382', 1.0);
+        }
         if ((nextRoom.type === 'boss' || nextRoom.type === 'hero_party') && !nextRoom.cleared && !nextRoom.bossIntroShown) {
           nextRoom.bossIntroShown = true;
           this.bossIntroTimer = nextRoom.type === 'hero_party' ? 2.1 : 1.65;
@@ -1312,6 +1553,17 @@ class EyeDestroyerGame {
     if (this.musicToastTimer > 0) {
       this.musicToastTimer = Math.max(0, this.musicToastTimer - dt);
     }
+    if (this.unlockToast) {
+      this.unlockToast.timer -= dt;
+      if (this.unlockToast.timer <= 0) this.unlockToast = null;
+    }
+    if (!this.unlockToast && (this.screen === 'playing' || this.screen === 'victory' || this.screen === 'gameover')) {
+      const nextUnlock = progression.popNextUnlockToast();
+      if (nextUnlock) {
+        this.unlockToast = { def: nextUnlock, timer: 4.2, maxTimer: 4.2 };
+        this.sound.playPickup(true);
+      }
+    }
 
     if (this.screen === 'intro' && this.introCutscene) {
       this.introCutscene.update(dt);
@@ -1328,6 +1580,8 @@ class EyeDestroyerGame {
       this.lastAimY = sample.aimY;
       this.player.bobPhase += dt * 3.6;
       this.player.aimAngle = sample.aimAngle;
+      this.player.aimX = sample.aimX;
+      this.player.aimY = sample.aimY;
       updateTentacles(this.tentacles, this.player, [], this.elapsedTime, dt, false);
       return;
     }
@@ -1419,13 +1673,17 @@ class EyeDestroyerGame {
       return;
     }
 
-    const { steppedSpikes } = updatePlayerMovement(this.player, input, this.currentRoom, dt);
+    const { steppedSpikes, touchedBrazier } = updatePlayerMovement(this.player, input, this.currentRoom, dt);
     updateTentacles(this.tentacles, this.player, this.currentRoom.enemies, this.elapsedTime, dt, input.firing);
 
     const combatCtx = this.buildCombatContext();
 
     if (steppedSpikes) {
       hitPlayer(combatCtx, 1);
+    } else if (touchedBrazier) {
+      hitPlayer(combatCtx, 1);
+      this.particles.spawnBurst(this.player.x, this.player.y, 10, '#ff8533', 28, 90, 0.14, 0.34, 2);
+      this.particles.spawnText(this.player.x, this.player.y - 16, 'SCORCHED!', '#ffaa44', 0.65);
     }
 
     if (input.centralEyePressed) {
@@ -1475,6 +1733,7 @@ class EyeDestroyerGame {
       bombs: this.bombs,
       particles: this.particles,
       banner: this.banner,
+      unlockToast: this.unlockToast,
       bossIntroTimer: this.bossIntroTimer,
       bossIntroName: this.bossIntroName,
       bossIntroSub: this.bossIntroSub,

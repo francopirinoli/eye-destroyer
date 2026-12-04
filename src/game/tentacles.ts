@@ -103,10 +103,27 @@ export function updateTentacles(
   const centerY = player.y - 7.5 + hoverY;
   const prismOverdrive = player.centralActiveTimer > 0 && player.centralLens === 'prism';
   const antimagicOpen = player.centralActiveTimer > 0 && player.centralLens === 'antimagic';
+  const spinAngle = player.revolvingAperture ? (player.ophanimSpinAngle ?? 0) : 0;
+
+  // For The Unblinking, track which equipped stalk is currently aligned inside the Golden Aperture!
+  let focusedSlot: number | null = null;
+  if (player.revolvingAperture) {
+    let bestDelta = 0.62;
+    for (let s = 0; s < 8; s++) {
+      if (!player.slots[s]) continue;
+      const d = Math.abs(wrapAngle(SLOT_ANGLES[s] + spinAngle - player.aimAngle));
+      if (d <= bestDelta) {
+        bestDelta = d;
+        focusedSlot = s;
+      }
+    }
+    player.apertureFocusedSlot = focusedSlot;
+  }
 
   for (let i = 0; i < rigs.length; i++) {
     const rig = rigs[i];
     const eq: EquippedEye | null = player.slots[i];
+    const effBaseAngle = player.revolvingAperture ? wrapAngle(SLOT_ANGLES[i] + spinAngle) : rig.baseAngle;
 
     const targetUnfurl = eq ? 1 : 0;
     rig.unfurlProgress = lerp(rig.unfurlProgress, targetUnfurl, Math.min(1, dt * 8.5));
@@ -123,14 +140,20 @@ export function updateTentacles(
     if (eq) {
       const def = EYE_DEFINITIONS[eq.id];
       const isRearSlot = i === 3 || i === 4 || i === 5;
-      if (!prismOverdrive && (def.autoTrackRear || isRearSlot) && enemies.length > 0) {
+      // Mycelia Symbiotic Overgrowth: ALL 8 stalks gain 360° autonomous auto-targeting across the chamber!
+      const autoTrack360 = player.fungalColony;
+      if (!prismOverdrive && (autoTrack360 || def.autoTrackRear || isRearSlot) && enemies.length > 0) {
         let bestEnemy: Enemy | null = null;
-        let bestDist = 175;
+        let bestDist = autoTrack360 ? 280 : 175;
         for (const e of enemies) {
-          if (e.hp <= 0) continue;
+          if (e.hp <= 0 || e.spawnTimer > 0 || e.submergeTimer > 0) continue;
           const d = dist(centerX, centerY, e.x, e.y);
           if (d < bestDist) {
-            if (def.autoTrackRear || Math.abs(wrapAngle(angleBetween(centerX, centerY, e.x, e.y) - rig.baseAngle)) < 1.35) {
+            if (
+              autoTrack360 ||
+              def.autoTrackRear ||
+              Math.abs(wrapAngle(angleBetween(centerX, centerY, e.x, e.y) - effBaseAngle)) < 1.35
+            ) {
               bestDist = d;
               bestEnemy = e;
             }
@@ -147,7 +170,7 @@ export function updateTentacles(
       }
 
       if (antimagicOpen) {
-        const diff = wrapAngle(rig.baseAngle - player.centralAimAngle);
+        const diff = wrapAngle(effBaseAngle - player.centralAimAngle);
         if (Math.abs(diff) < 0.7) {
           desiredAim = player.centralAimAngle + (diff >= 0 ? 0.44 : -0.44);
         }
@@ -155,16 +178,16 @@ export function updateTentacles(
         desiredAim = player.centralAimAngle;
       }
 
-      const turnRate = isFiring ? 13 : 8;
+      const turnRate = autoTrack360 ? 18 : isFiring ? 13 : 8;
       rig.aimAngle = lerpAngle(rig.aimAngle, desiredAim, Math.min(1, dt * turnRate));
     } else {
-      rig.aimAngle = rig.baseAngle;
+      rig.aimAngle = effBaseAngle;
     }
 
     // Socket anchors sit organically around the outer rim of the 34x34 Beholder body!
     const [offX, offY] = SLOT_ANCHOR_OFFSETS[i];
-    const anchorX = centerX + offX;
-    const anchorY = centerY + offY;
+    const anchorX = player.revolvingAperture ? centerX + Math.cos(effBaseAngle) * 12.2 : centerX + offX;
+    const anchorY = player.revolvingAperture ? centerY + Math.sin(effBaseAngle) * 11.4 : centerY + offY;
 
     // Refined authentic Beholder proportions (~16-18px sleek stalks vs ~30px body diameter!)
     const totalLength = eq ? 6.5 + (isFiring ? 12.2 : 10.8) * rig.unfurlProgress : 4.8;
@@ -174,18 +197,18 @@ export function updateTentacles(
     const curlWave = Math.sin(time * 3.8 + rig.phase) * (eq ? 2.4 : 0.9);
     const curlWave2 = Math.cos(time * 2.3 + rig.phase * 1.6) * (eq ? 1.4 : 0.5);
 
-    const perpBaseX = -Math.sin(rig.baseAngle);
-    const perpBaseY = Math.cos(rig.baseAngle);
+    const perpBaseX = -Math.sin(effBaseAngle);
+    const perpBaseY = Math.cos(effBaseAngle);
 
     // Graceful S-curve control point arcing outward from body rim
     const c1x =
       anchorX +
-      Math.cos(rig.baseAngle) * (totalLength * 0.68) +
+      Math.cos(effBaseAngle) * (totalLength * 0.68) +
       perpBaseX * curlWave -
       player.vx * 0.036;
     const c1y =
       anchorY +
-      Math.sin(rig.baseAngle) * (totalLength * 0.68) +
+      Math.sin(effBaseAngle) * (totalLength * 0.68) +
       perpBaseY * curlWave -
       player.vy * 0.036;
 
@@ -195,10 +218,10 @@ export function updateTentacles(
     if (eq) {
       // Clamp visual stalk bend relative to socket baseAngle so opposite-side stalks curve
       // gracefully around the rim instead of ever folding back across the Beholder's mouth/face!
-      const rawDelta = wrapAngle(rig.aimAngle - rig.baseAngle);
+      const rawDelta = wrapAngle(rig.aimAngle - effBaseAngle);
       const maxBend = prismOverdrive ? 1.25 : isFiring ? 0.98 : 0.72;
       const clampedDelta = clamp(rawDelta, -maxBend, maxBend);
-      const visualDir = rig.baseAngle + clampedDelta;
+      const visualDir = effBaseAngle + clampedDelta;
 
       tipTargetX =
         anchorX +
@@ -213,12 +236,12 @@ export function updateTentacles(
     } else {
       tipTargetX =
         anchorX +
-        Math.cos(rig.baseAngle) * totalLength +
+        Math.cos(effBaseAngle) * totalLength +
         perpBaseX * curlWave -
         player.vx * 0.03;
       tipTargetY =
         anchorY +
-        Math.sin(rig.baseAngle) * totalLength +
+        Math.sin(effBaseAngle) * totalLength +
         perpBaseY * curlWave -
         player.vy * 0.03;
     }
@@ -392,18 +415,24 @@ export function renderTentaclesLayer(
       const tx = Math.round(last.x);
       const ty = Math.round(last.y);
 
-      // Subtle glowing halo when Tier II/III or freshly grafted
-      if (eq.tier > 1 || eq.graftFlash > 0.05) {
+      // Subtle glowing halo when Tier II/III, freshly grafted, or Unblinking Golden Aperture focused!
+      const isApertureFocus = player.revolvingAperture && player.apertureFocusedSlot === i;
+      if (eq.tier > 1 || eq.graftFlash > 0.05 || isApertureFocus) {
         const pulse = 0.5 + 0.5 * Math.sin(time * 9 + i);
         ctx.save();
-        ctx.globalAlpha = eq.graftFlash > 0.05 ? 0.7 : 0.2 + pulse * 0.16 + (eq.tier - 1) * 0.1;
-        drawPixelDisc(ctx, tx, ty, 4.5 + eq.tier * 0.6, def.color);
+        ctx.globalAlpha = isApertureFocus
+          ? 0.58 + pulse * 0.25
+          : eq.graftFlash > 0.05
+            ? 0.7
+            : 0.2 + pulse * 0.16 + (eq.tier - 1) * 0.1;
+        drawPixelDisc(ctx, tx, ty, isApertureFocus ? 6.0 : 4.5 + eq.tier * 0.6, isApertureFocus ? '#ffe382' : def.color);
         ctx.restore();
       }
 
-      // Occasional independent idle stalk blink so all 8 eyes feel organically alive!
+      // Occasional independent idle stalk blink so all 8 eyes feel organically alive (The Unblinking NEVER blinks!)
       const stalkBlinkCycle = (time + i * 1.37) % 5.4;
-      const stalkBlinking = !isFiring && eq.recoil <= 0.05 && stalkBlinkCycle > 5.26;
+      const stalkBlinking =
+        player.variantId !== 'unblinking' && !isFiring && eq.recoil <= 0.05 && stalkBlinkCycle > 5.26;
 
       const cupSprite = stalkBlinking ? closedCup : beholderArt.eyeCups[eq.id];
       ctx.drawImage(cupSprite, tx - 4, ty - 4);

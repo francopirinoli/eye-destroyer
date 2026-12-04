@@ -173,6 +173,217 @@ export const RELICS: RelicDefinition[] = [
       p.astralHp += 2;
     },
   },
+  // =========================================================================
+  // PHASE 6: 20 NEW UNLOCKABLE v2.0 RELICS
+  // =========================================================================
+  {
+    id: 'chromatic_lens',
+    name: 'Chromatic Aberration',
+    subtitle: 'Every 4th shot applies a cycling elemental status (Burn / Chill / Bleed / Hex)',
+    color: '#ff9eb0',
+    apply: (p) => {
+      p.stats.chromaticLens = true;
+    },
+  },
+  {
+    id: 'optic_capacitor',
+    name: 'Optic Capacitor',
+    subtitle: 'Pausing fire for 1.2s supercharges your next volley (+85% Dmg & larger shots)',
+    color: '#5ce1ff',
+    apply: (p) => {
+      p.stats.opticCapacitor = true;
+      p.capacitorCharged = true;
+    },
+  },
+  {
+    id: 'crying_ducts',
+    name: 'Lachrymal Flood',
+    subtitle: 'Slain enemies splash 4 weeping tear bolts outward in a cross',
+    color: '#78b8ff',
+    apply: (p) => {
+      p.stats.cryingDucts = true;
+    },
+  },
+  {
+    id: 'spectral_cornea',
+    name: 'Spectral Cornea',
+    subtitle: 'All projectiles phase cleanly through rocks, pillars, and urns',
+    color: '#78f5d6',
+    apply: (p) => {
+      p.stats.spectralCornea = true;
+    },
+  },
+  {
+    id: 'heavy_lid',
+    name: 'Lead Eyelid',
+    subtitle: '+45% Damage & +60% Knockback, -20% Blink Rate & -8% Speed',
+    color: '#d6cfc2',
+    apply: (p) => {
+      p.stats.damageMult *= 1.45;
+      p.stats.knockbackMult *= 1.6;
+      p.stats.fireRateMult *= 0.8;
+      p.stats.speed *= 0.92;
+    },
+  },
+  {
+    id: 'adrenaline_optic',
+    name: 'Adrenaline Iris',
+    subtitle: 'Flawless room clears stack +8% Blink Rate & +4% Speed for the floor (up to 5x)',
+    color: '#ff6b6b',
+    apply: (p) => {
+      p.stats.adrenalineOptic = true;
+    },
+  },
+  {
+    id: 'golden_tooth_crown',
+    name: "Miser's Crown",
+    subtitle: '+18% Tooth drop chance & 25% Shop discount',
+    color: '#ffd54f',
+    apply: (p) => {
+      p.stats.goldenToothCrown = true;
+      p.teeth += 3;
+    },
+  },
+  {
+    id: 'skeleton_key_eye',
+    name: 'Master Keyhole',
+    subtitle: '+3 Keys; locked chests have a 30% chance to open without spending a Key',
+    color: '#ffe98c',
+    apply: (p) => {
+      p.stats.skeletonKeyEye = true;
+      p.keys += 3;
+    },
+  },
+  {
+    id: 'black_powder_sac',
+    name: 'Demolitionist Sac',
+    subtitle: '+3 Bombs, +35% blast radius, bombs leave Napalm & grant +1 Bone Armor on 3+ kills',
+    color: '#ff7b29',
+    apply: (p) => {
+      p.stats.blackPowderSac = true;
+      p.bombs += 3;
+    },
+  },
+  {
+    id: 'scroll_satchel',
+    name: "Archivist's Satchel",
+    subtitle: '+1 Scroll immediately; 35% chance for cast Scrolls & Runes not to be consumed',
+    color: '#d8a6ff',
+    apply: (p) => {
+      p.stats.scrollSatchel = true;
+    },
+  },
+  {
+    id: 'abyssal_magnet',
+    name: 'Graviton Iris',
+    subtitle: 'Room-wide pickup magnet + mild bolt homing',
+    color: '#9c8cff',
+    apply: (p) => {
+      p.stats.abyssalMagnet = true;
+    },
+  },
+  {
+    id: 'mirror_shard_cloak',
+    name: 'Mirror-Shard Cloak',
+    subtitle: 'Taking damage reflects 6 ricochet prism darts + grants +1 Astral Heart',
+    color: '#99f2ff',
+    apply: (p) => {
+      p.stats.mirrorShardCloak = true;
+      p.astralHp = Math.min(12, p.astralHp + 2);
+    },
+  },
+  {
+    id: 'astral_battery',
+    name: 'Astral Dynamo',
+    subtitle: 'Boss room entry auto-fills Central Eye to 100%; Central Eye kills refund 25% charge',
+    color: '#ffe382',
+    apply: (p) => {
+      p.stats.astralBattery = true;
+      p.centralCharge = p.centralMaxCharge;
+    },
+  },
+  {
+    id: 'chitin_carapace',
+    name: 'Chitin Carapace',
+    subtitle: '+2 Bone Armor immediately & regenerates +1 Bone Armor on every new Depth',
+    color: '#e8dec8',
+    apply: (p) => {
+      p.stats.chitinCarapace = true;
+      p.boneArmor = Math.min(6, p.boneArmor + 2);
+    },
+  },
+  {
+    id: 'sanguine_chalice',
+    name: 'Sanguine Chalice',
+    subtitle: 'Every 15th kill heals 1/2 Blood Heart (or grants 1/2 Astral Heart if full)',
+    color: '#d90429',
+    apply: (p) => {
+      p.stats.sanguineChalice = true;
+    },
+  },
+  {
+    id: 'parasitic_twins',
+    name: 'Twin Orbiters',
+    subtitle: '2 permanent orbiting mini-Gazers that shoot amber bolts whenever you fire',
+    color: '#a3ff57',
+    apply: (p) => {
+      p.stats.parasiticTwins = true;
+    },
+  },
+  {
+    id: 'glass_cannon_pact',
+    name: 'Shattered Prism',
+    subtitle: 'PACT: +60% Damage & +25% Blink Rate; caps Max Red HP at 2 Hearts (converts excess to Astral)',
+    color: '#ff5cb8',
+    pactOnly: true,
+    apply: (p) => {
+      p.stats.glassCannonPact = true;
+      p.stats.damageMult *= 1.6;
+      p.stats.fireRateMult *= 1.25;
+      if (p.maxRedHp > 4) {
+        const excess = p.maxRedHp - 4;
+        p.maxRedHp = 4;
+        p.redHp = Math.min(p.redHp, p.maxRedHp);
+        p.astralHp = Math.min(12, p.astralHp + excess);
+      }
+    },
+  },
+  {
+    id: 'demon_iris_pact',
+    name: 'Abyssal Pact-Eye',
+    subtitle: 'PACT: All Eye Stalks gain Piercing + 20% chance to inflict Malice Hex on hit',
+    color: '#b5179e',
+    pactOnly: true,
+    apply: (p) => {
+      p.stats.demonIrisPact = true;
+    },
+  },
+  {
+    id: 'soul_ledger_pact',
+    name: 'Soul Ledger',
+    subtitle: 'PACT: Red Heart pickups become Half Astral Hearts + +25% Damage while holding Astral Hearts',
+    color: '#ffd54f',
+    pactOnly: true,
+    apply: (p) => {
+      p.stats.soulLedgerPact = true;
+      p.astralHp = Math.min(12, p.astralHp + 2);
+    },
+  },
+  {
+    id: 'crown_of_xanathos',
+    name: "Xanathos's Shattered Crown",
+    subtitle: 'SECRET: +20% ALL Stats (+2 Luck) & +35% bonus Adjacent Synergy potency!',
+    color: '#fff2a6',
+    apply: (p) => {
+      p.stats.crownOfXanathos = true;
+      p.stats.damageMult *= 1.2;
+      p.stats.fireRateMult *= 1.2;
+      p.stats.rangeMult *= 1.2;
+      p.stats.speed *= 1.2;
+      p.stats.projSpeedMult *= 1.2;
+      p.stats.luck += 2;
+    },
+  },
 ];
 
 export const RELIC_BY_ID: Record<string, RelicDefinition> = Object.fromEntries(

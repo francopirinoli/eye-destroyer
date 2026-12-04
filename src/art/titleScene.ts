@@ -16,6 +16,9 @@ const VARIANT_CROWN_EYES: Record<BeholderVariantId, EyeId[]> = {
   prism_weaver: ['mirror', 'rime', 'mirror', 'halo', 'rime', 'mirror', 'amber', 'rime'],
   specter: ['wraith', 'leech', 'void', 'hex', 'ossuary', 'wraith', 'leech', 'gravity'],
   chronarch: ['chronos', 'gravity', 'amber', 'tempest', 'chronos', 'halo', 'gravity', 'sovereign'],
+  mimic_maw: ['midas', 'sovereign', 'midas', 'abyss_maw', 'sovereign', 'midas', 'cinder_mine', 'amber'],
+  mycelia: ['spore', 'parasite', 'hive', 'bile', 'spore', 'parasite', 'thorn', 'spore'],
+  unblinking: ['prism_lance', 'echo_orb', 'seraph', 'quasar', 'echo_orb', 'prism_lance', 'vortex_chain', 'chronos'],
 };
 
 function drawDisc(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: number, color: string): void {
@@ -478,6 +481,36 @@ export class FullscreenTitleScene {
         ctx.fillStyle = i % 2 === 0 ? '#ffe382' : '#5ee6d0';
         ctx.fillRect(gx, gy, 2, 2);
       }
+    } else if (this.variantId === 'mimic_maw') {
+      for (let i = 0; i < 4; i++) {
+        const a = t * 2.0 + (i * Math.PI) / 2;
+        const gx = Math.round(bodyCx + Math.cos(a) * 21);
+        const gy = Math.round(bodyCy + Math.sin(a) * 10);
+        ctx.fillStyle = '#ffd54f';
+        ctx.fillRect(gx, gy, 2, 2);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(gx, gy, 1, 1);
+      }
+    } else if (this.variantId === 'mycelia') {
+      for (let i = 0; i < 5; i++) {
+        const a = t * 1.6 + (i * Math.PI * 2) / 5;
+        const sx = Math.round(bodyCx + Math.cos(a) * 22);
+        const sy = Math.round(bodyCy - 2 + Math.sin(a * 1.3) * 11);
+        ctx.fillStyle = i % 2 === 0 ? '#b8ff57' : '#f580d8';
+        ctx.fillRect(sx, sy, 2, 2);
+      }
+    } else if (this.variantId === 'unblinking') {
+      ctx.save();
+      ctx.strokeStyle = '#ffe382';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(bodyCx, bodyCy - 1, 22, t * 1.8, t * 1.8 + Math.PI * 1.5);
+      ctx.stroke();
+      ctx.strokeStyle = '#9ce8ff';
+      ctx.beginPath();
+      ctx.arc(bodyCx, bodyCy - 1, 25, -t * 1.3, -t * 1.3 + Math.PI * 1.2);
+      ctx.stroke();
+      ctx.restore();
     }
   }
 }

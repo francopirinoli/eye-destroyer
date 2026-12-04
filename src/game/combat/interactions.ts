@@ -1,7 +1,7 @@
 import { spawnEnemy } from '../../content/enemies';
 import { ALL_CENTRAL_LENS_IDS, CENTRAL_LENSES, EYE_DEFINITIONS, evaluateSynergies } from '../../content/eyes';
 import { RELIC_BY_ID } from '../../content/relics';
-import { ALL_SCROLL_IDS, SCROLL_DEFINITIONS } from '../../content/scrolls';
+import { SCROLL_DEFINITIONS } from '../../content/scrolls';
 import { angleBetween, clamp, dist, pointToSegmentDistSq } from '../../engine/math';
 import {
   acquireEye,
@@ -11,20 +11,26 @@ import {
   getConduitPairs,
   getConduitPhase,
   getEffectiveDamageMult,
+  getEffectiveShopPrice,
   getToggleSpikePhase,
   getVigilanceSweepAngle,
   getWarpSigilPairs,
   grantCentralCharge,
+  reportWheelProgression,
 } from '../beholder';
 import { snapTentaclesToPlayer } from '../tentacles';
 import {
   getFloorEnemyPool,
+  makeChest,
   makePedestal,
   makePickup,
   pickEyeFromPool,
+  pickLensFromPool,
   pickRelicFromPool,
+  pickScrollFromPool,
   syncRoomDoorStates,
 } from '../dungeon';
+import { progression } from '../progression';
 import {
   CentralLensId,
   EyeId,
@@ -235,10 +241,15 @@ export function updateRoomHazardsAndArena(ctx: CombatContext, dt: number): void 
             kind: 'napalm',
             life: 2.1,
             maxLife: 2.1,
-            damagePerSec: 1,
+            damagePerSec: 14,
             fromPlayer: false,
+            neutral: true,
             tickTimer: 0.3,
           });
+          // Direct vertical magma geyser blast hurts BOTH enemies AND player (even levitating Beholders!)
+          if (dist(vx, vy, ctx.player.x, ctx.player.y) <= 32 + ctx.player.radius) {
+            hitPlayer(ctx, 1);
+          }
           for (const e of room.enemies) {
             if (e.hp <= 0 || e.flying || e.spawnTimer > 0 || e.kind === 'boss_ignis') continue;
             if (dist(vx, vy, e.x, e.y) <= 34 + e.radius) {
@@ -351,6 +362,7 @@ export function checkRoomClear(ctx: CombatContext): void {
       ctx.room.arena.active = false;
       ctx.room.arena.completed = true;
       ctx.room.cleared = true;
+      progression.recordEvent({ type: 'arena_cleared' });
       syncRoomDoorStates(ctx.room, ctx.floor.rooms);
       ctx.sound.playPickup(true);
       ctx.sound.playDoorOpen();
@@ -389,8 +401,18 @@ export function checkRoomClear(ctx: CombatContext): void {
     grantCentralCharge(ctx.player, 1);
     ctx.particles.spawnText(ctx.player.x, ctx.player.y - 24, 'FLAWLESS +CHARGE!', '#dfb0ff', 0.9);
   }
+  // Adrenaline Iris Relic: flawless room clears stack +8% Blink Rate & +4% Speed for the floor (up to 5x)!
+  if (ctx.player.stats.adrenalineOptic && !ctx.player.tookDamageInRoom && ctx.room.type !== 'start') {
+    const prev = ctx.player.adrenalineStacks ?? 0;
+    if (prev < 5) {
+      ctx.player.adrenalineStacks = prev + 1;
+      ctx.particles.spawnText(ctx.player.x, ctx.player.y - 34, `ADRENALINE X${ctx.player.adrenalineStacks}!`, '#ff6b6b', 0.95);
+      ctx.sound.playSynergyProc();
+    }
+  }
 
   if (ctx.room.type === 'hero_party') {
+    progression.recordEvent({ type: 'hero_party_slain', variantId: ctx.player.variantId });
     const cx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
     const cy = ROOM_OFFSET_Y + ROOM_INNER_H / 2;
     ctx.sound.playPickup(true);
@@ -412,7 +434,7 @@ export function checkRoomClear(ctx: CombatContext): void {
       ctx.room.pickups.push(
         ctx.rng.chance(0.5)
           ? makePickup('half_heart', cx + 34, cy + 32, 0, 0, undefined, undefined, ctx.rng)
-          : makePickup('scroll', cx + 34, cy + 32, 0, 0, undefined, ctx.rng.pick(ALL_SCROLL_IDS), ctx.rng),
+          : makePickup('scroll', cx + 34, cy + 32, 0, 0, undefined, pickScrollFromPool(ctx.rng), ctx.rng),
       );
     }
     ctx.particles.spawnShockwave(cx, cy, 85, '#ffe066', 0.4);
@@ -441,7 +463,7 @@ export function checkRoomClear(ctx: CombatContext): void {
       } else if (roll < 0.88) {
         ctx.room.pickups.push(makePickup('bomb', cx, cy, 0, 0, undefined, undefined, ctx.rng));
       } else if (roll < 0.96) {
-        ctx.room.pickups.push(makePickup('scroll', cx, cy, 0, 0, undefined, ctx.rng.pick(ALL_SCROLL_IDS), ctx.rng));
+        ctx.room.pickups.push(makePickup('scroll', cx, cy, 0, 0, undefined, pickScrollFromPool(ctx.rng), ctx.rng));
       } else {
         ctx.room.pickups.push(
           makePickup(ctx.rng.chance(0.55) ? 'astral_heart' : 'bone_armor', cx, cy, 0, 0, undefined, undefined, ctx.rng),
@@ -451,11 +473,94 @@ export function checkRoomClear(ctx: CombatContext): void {
   }
 }
 
-/** Interact with nearby Floor Scroll Swap, Altar of Grafting Machine, or Gaze Arena Challenge Idol (Press E) */
+/** Interact with nearby Central Lens Swap, Floor Scroll Swap, Locked Chest, Altar Machine, or Arena Idol (Press E) */
 export function interactRoomFeature(ctx: CombatContext): boolean {
   const p = ctx.player;
   const cx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
   const cy = ROOM_OFFSET_Y + ROOM_INNER_H / 2;
+
+  // -1. Explicit [E] Swap for Central Eye Lens Pedestals (preserves old lens on pedestal + per-lens charge!)
+  let closestLensIdx = -1;
+  let closestLensDist = 42;
+  for (let i = 0; i < ctx.room.pedestals.length; i++) {
+    const ped = ctx.room.pedestals[i];
+    if (ped.taken || ped.itemType !== 'lens') continue;
+    const d = dist(p.x, p.y, ped.x, ped.y);
+    if (d < closestLensDist) {
+      closestLensDist = d;
+      closestLensIdx = i;
+    }
+  }
+  if (closestLensIdx !== -1) {
+    const ped = ctx.room.pedestals[closestLensIdx];
+    const effLensPrice = ped.priceTeeth ? getEffectiveShopPrice(p, ped.priceTeeth) : undefined;
+    if (effLensPrice && p.teeth < effLensPrice) {
+      ctx.sound.playHit(false);
+      ctx.particles.spawnText(ped.x, ped.y - 18, `NEED ${effLensPrice}T`, '#ff7878', 0.85);
+      return true;
+    }
+    if (ped.priceHearts) {
+      const pactToothCost = ped.priceHearts * 5;
+      if (p.greedScale && p.teeth >= pactToothCost) {
+        p.teeth -= pactToothCost;
+        ped.priceHearts = undefined;
+        p.runPactDeals += 1;
+        progression.recordEvent({ type: 'pact_deal_taken', runPactDeals: p.runPactDeals, variantId: p.variantId });
+        ctx.particles.spawnText(ped.x, ped.y - 26, `PAID ${pactToothCost}T PACT!`, '#ffd54f', 0.9);
+      } else {
+        if (p.maxRedHp < ped.priceHearts || (p.maxRedHp - ped.priceHearts <= 0 && p.astralHp <= 0)) {
+          ctx.sound.playHit(false);
+          ctx.particles.spawnText(
+            ped.x,
+            ped.y - 18,
+            p.greedScale ? `NEED ${pactToothCost}T OR HEARTS` : 'NEED MORE HEARTS',
+            '#ff7878',
+            0.85,
+          );
+          return true;
+        }
+        p.maxRedHp -= ped.priceHearts;
+        p.redHp = Math.min(p.redHp, p.maxRedHp);
+        ped.priceHearts = undefined;
+        p.runPactDeals += 1;
+        progression.recordEvent({ type: 'pact_deal_taken', runPactDeals: p.runPactDeals, variantId: p.variantId });
+      }
+    }
+    if (effLensPrice) {
+      p.teeth -= effLensPrice;
+      ped.priceTeeth = undefined;
+      progression.recordEvent({ type: 'shop_purchase' });
+    }
+
+    const newLensId = ped.itemId as CentralLensId;
+    const newLens = CENTRAL_LENSES[newLensId];
+    const swap = equipCentralLens(p, newLensId, ped.storedCharge);
+
+    // Drop previous Central Eye back onto the pedestal with its saved charge (prevents irreversible loss & charge exploits!)
+    if (swap.prevLensId !== newLensId) {
+      ped.itemId = swap.prevLensId;
+      ped.storedCharge = swap.prevCharge;
+      ped.taken = false;
+    } else {
+      ped.taken = true;
+    }
+
+    ctx.sound.playPickup(true);
+    ctx.shake = Math.max(ctx.shake, 3.5);
+    ctx.particles.spawnShockwave(p.x, p.y - 6, 66, newLens.color, 0.4);
+    ctx.particles.spawnBurst(ped.x, ped.y - 8, 18, newLens.color, 30, 100, 0.2, 0.48, 2);
+    ctx.particles.spawnText(ped.x, ped.y - 20, `SWAPPED: ${newLens.name.toUpperCase()}`, newLens.color, 0.95);
+    showBanner(
+      ctx,
+      `CENTRAL EYE: ${newLens.name}`,
+      `${newLens.description} (OLD LENS DROPPED ON PEDESTAL)`,
+      newLens.color,
+      3.2,
+      'lens',
+      newLensId,
+    );
+    return true;
+  }
 
   // 0. Clean [E] Swap for Floor Scrolls & Runes
   let closestScrollIdx = -1;
@@ -471,15 +576,17 @@ export function interactRoomFeature(ctx: CombatContext): boolean {
   }
   if (closestScrollIdx !== -1) {
     const pk = ctx.room.pickups[closestScrollIdx];
-    if (pk.price && p.teeth < pk.price) {
-      ctx.particles.spawnText(pk.x, pk.y - 14, `NEED ${pk.price}T`, '#ff7878', 0.8);
+    const effScrollPrice = pk.price ? getEffectiveShopPrice(p, pk.price) : undefined;
+    if (effScrollPrice && p.teeth < effScrollPrice) {
+      ctx.particles.spawnText(pk.x, pk.y - 14, `NEED ${effScrollPrice}T`, '#ff7878', 0.8);
       return true;
     }
-    if (pk.price) {
-      p.teeth -= pk.price;
+    if (effScrollPrice) {
+      p.teeth -= effScrollPrice;
       pk.price = undefined;
+      progression.recordEvent({ type: 'shop_purchase' });
     }
-    const pickedScroll = pk.scrollId ?? ctx.rng.pick(ALL_SCROLL_IDS);
+    const pickedScroll = pk.scrollId ?? pickScrollFromPool(ctx.rng);
     const sDef = SCROLL_DEFINITIONS[pickedScroll];
     if (p.heldScroll) {
       pk.scrollId = p.heldScroll;
@@ -518,7 +625,11 @@ export function interactRoomFeature(ctx: CombatContext): boolean {
       return true;
     }
     if (ch.locked) {
-      p.keys -= 1;
+      if (p.stats.skeletonKeyEye && ctx.rng.chance(0.3)) {
+        ctx.particles.spawnText(ch.x, ch.y - 26, 'MASTER KEY: FREE!', '#ffe98c', 0.9);
+      } else {
+        p.keys -= 1;
+      }
     }
 
     if (ch.isMimic) {
@@ -565,6 +676,7 @@ export function interactRoomFeature(ctx: CombatContext): boolean {
     // Genuine Locked Chest Treasure!
     ch.opened = true;
     ch.locked = false;
+    progression.recordEvent({ type: 'chest_opened' });
     ctx.sound.playPickup(true);
     ctx.particles.spawnShockwave(ch.x, ch.y, 42, ch.tier === 'gilded' ? '#ffe066' : '#c7c2d9', 0.26);
     ctx.particles.spawnBurst(
@@ -589,7 +701,7 @@ export function interactRoomFeature(ctx: CombatContext): boolean {
     if (ch.tier === 'gilded') {
       if (ctx.rng.chance(0.45)) {
         const unseenLenses = ALL_CENTRAL_LENS_IDS.filter(
-          (l) => !ctx.lootPool.seenLenses.has(l),
+          (l) => progression.isLensUnlocked(l) && !ctx.lootPool.seenLenses.has(l),
         );
         if (unseenLenses.length > 0 && ctx.rng.chance(0.15)) {
           const lensId = ctx.rng.pick(unseenLenses);
@@ -608,7 +720,7 @@ export function interactRoomFeature(ctx: CombatContext): boolean {
       } else {
         ctx.room.pickups.push(
           makePickup(ctx.rng.chance(0.55) ? 'astral_heart' : 'bone_armor', ch.x - 14, ch.y + 6, -22, 10, undefined, undefined, ctx.rng),
-          makePickup('scroll', ch.x + 14, ch.y - 8, 22, -16, undefined, ctx.rng.pick(ALL_SCROLL_IDS), ctx.rng),
+          makePickup('scroll', ch.x + 14, ch.y - 8, 22, -16, undefined, pickScrollFromPool(ctx.rng), ctx.rng),
         );
         for (let t = 0; t < 2; t++) {
           ctx.room.pickups.push(
@@ -630,7 +742,7 @@ export function interactRoomFeature(ctx: CombatContext): boolean {
         showBanner(ctx, 'IRON CHEST!', 'OCULAR UPGRADE UNCOVERED!', '#d8d2e6', 2.0);
       } else if (roll < 0.6) {
         ctx.room.pickups.push(
-          makePickup('scroll', ch.x - 10, ch.y - 6, -18, -16, undefined, ctx.rng.pick(ALL_SCROLL_IDS), ctx.rng),
+          makePickup('scroll', ch.x - 10, ch.y - 6, -18, -16, undefined, pickScrollFromPool(ctx.rng), ctx.rng),
         );
         if (ctx.rng.chance(0.45)) {
           ctx.room.pickups.push(
@@ -703,7 +815,9 @@ export function interactRoomFeature(ctx: CombatContext): boolean {
         id: newEyeId,
         graftFlash: 1.2,
       };
-      p.synergies = evaluateSynergies(p.slots);
+      p.synergies = evaluateSynergies(p.slots, p.crossWheelSynergies);
+      progression.recordEvent({ type: 'altar_used' });
+      reportWheelProgression(p);
       ctx.sound.playAltarUse('reroll');
       ctx.particles.spawnShockwave(m.x, m.y, 44, '#c77dff', 0.3);
       const def = EYE_DEFINITIONS[newEyeId];
@@ -729,6 +843,8 @@ export function interactRoomFeature(ctx: CombatContext): boolean {
       m.cooldown = 0.5;
       target.tier = (target.tier + 1) as 1 | 2 | 3;
       target.graftFlash = 1.4;
+      progression.recordEvent({ type: 'altar_used' });
+      reportWheelProgression(p);
       const def = EYE_DEFINITIONS[target.id];
       ctx.sound.playAltarUse('fusion');
       ctx.shake = Math.max(ctx.shake, 4);
@@ -753,6 +869,7 @@ export function interactRoomFeature(ctx: CombatContext): boolean {
       p.redHp -= 1;
       m.usesLeft -= 1;
       m.cooldown = 0.55;
+      progression.recordEvent({ type: 'altar_used' });
       ctx.sound.playAltarUse('blood_bowl');
       ctx.particles.spawnBurst(m.x, m.y - 4, 12, '#e0283c', 30, 95, 0.2, 0.45, 2);
 
@@ -767,7 +884,7 @@ export function interactRoomFeature(ctx: CombatContext): boolean {
         ctx.particles.spawnText(m.x, m.y - 18, `+${count} TEETH!`, '#ffe073', 0.85);
       } else if (roll < 0.82) {
         ctx.room.pickups.push(
-          makePickup('scroll', m.x, m.y + 18, ctx.rng.range(-25, 25), 35, undefined, ctx.rng.pick(ALL_SCROLL_IDS), ctx.rng),
+          makePickup('scroll', m.x, m.y + 18, ctx.rng.range(-25, 25), 35, undefined, pickScrollFromPool(ctx.rng), ctx.rng),
         );
         ctx.particles.spawnText(m.x, m.y - 18, 'SCROLL GIFTED!', '#d8a6ff', 0.85);
       } else {
@@ -789,17 +906,53 @@ export function useHeldScroll(ctx: CombatContext): boolean {
   const scrollId = p.heldScroll;
   if (!scrollId) return false;
 
-  // Scroll of Metamorphosis ONLY rerolls existing untaken pedestals — NEVER spawns a free pedestal out of thin air!
+  // Smart non-wasting edge guards so situational Scrolls/Runes are never wasted on empty targets!
   if (scrollId === 'scroll_metamorphosis') {
     const activePedestals = ctx.room.pedestals.filter((ped) => !ped.taken);
     if (activePedestals.length === 0) {
       ctx.particles.spawnText(p.x, p.y - 18, 'NO PEDESTAL TO REROLL!', '#d8a6ff', 0.95);
       return false;
     }
+  } else if (scrollId === 'scroll_forge') {
+    const upgradable = p.slots.filter((s): s is NonNullable<typeof s> => s !== null && s.tier < 3);
+    if (upgradable.length === 0) {
+      ctx.particles.spawnText(p.x, p.y - 18, 'ALL EYES MAX TIER!', '#ffe066', 0.95);
+      return false;
+    }
+  } else if (scrollId === 'scroll_mirror') {
+    const loosePickups = ctx.room.pickups.filter((pk) => !pk.price);
+    const closedChests = ctx.room.chests.filter((ch) => !ch.opened);
+    if (loosePickups.length === 0 && closedChests.length === 0) {
+      ctx.particles.spawnText(p.x, p.y - 18, 'NOTHING TO DUPLICATE!', '#8cf0ff', 0.95);
+      return false;
+    }
+  } else if (scrollId === 'scroll_blood_pact') {
+    if (ctx.room.type === 'pact' || ctx.room.pactPortalOpen) {
+      ctx.particles.spawnText(p.x, p.y - 18, 'PACT PORTAL ALREADY OPEN!', '#e04ca8', 0.95);
+      return false;
+    }
+  } else if (scrollId === 'scroll_judgment') {
+    const liveFoes = ctx.room.enemies.filter((e) => e.hp > 0);
+    if (liveFoes.length === 0) {
+      ctx.particles.spawnText(p.x, p.y - 18, 'NO FOES TO SMITE!', '#fff2a6', 0.95);
+      return false;
+    }
+  } else if (scrollId === 'scroll_gamble') {
+    const activePedestals = ctx.room.pedestals.filter((ped) => !ped.taken);
+    const loosePickups = ctx.room.pickups.filter((pk) => !pk.price);
+    if (activePedestals.length === 0 && loosePickups.length === 0) {
+      ctx.particles.spawnText(p.x, p.y - 18, 'NOTHING TO REROLL!', '#d699ff', 0.95);
+      return false;
+    }
   }
 
   const def = SCROLL_DEFINITIONS[scrollId];
-  p.heldScroll = null;
+  const preserveScroll = p.stats.scrollSatchel && ctx.rng.chance(0.35);
+  p.heldScroll = preserveScroll ? scrollId : null;
+  if (preserveScroll) {
+    ctx.particles.spawnText(p.x, p.y - 34, 'SATCHEL: PRESERVED!', '#d8a6ff', 0.95);
+  }
+  progression.recordEvent({ type: 'scroll_cast' });
   ctx.sound.playScrollCast();
   ctx.shake = Math.max(ctx.shake, 4);
   ctx.particles.spawnShockwave(p.x, p.y - 8, 72, def.color, 0.35);
@@ -808,14 +961,19 @@ export function useHeldScroll(ctx: CombatContext): boolean {
   switch (scrollId) {
     case 'scroll_all_seeing': {
       ctx.floor.mapRevealed = true;
+      let revealedSecret = false;
       for (const rm of ctx.floor.rooms.values()) {
         for (const door of Object.values(rm.doors)) {
           if (door && door.secretHidden) {
             door.secretHidden = false;
             door.locked = false;
+            revealedSecret = true;
           }
         }
         syncRoomDoorStates(rm, ctx.floor.rooms);
+      }
+      if (revealedSecret) {
+        progression.recordEvent({ type: 'secret_room_opened' });
       }
       break;
     }
@@ -836,8 +994,11 @@ export function useHeldScroll(ctx: CombatContext): boolean {
           }
           ped.itemId = nextRelic;
         } else {
-          const lenses: CentralLensId[] = (['antimagic', 'gorgon', 'prism'] as CentralLensId[]).filter((l) => l !== prevId);
+          const unlockedLenses = ALL_CENTRAL_LENS_IDS.filter((l) => progression.isLensUnlocked(l) && l !== prevId);
+          const lenses: CentralLensId[] =
+            unlockedLenses.length > 0 ? unlockedLenses : ALL_CENTRAL_LENS_IDS.filter((l) => l !== prevId);
           ped.itemId = ctx.rng.pick(lenses);
+          ped.storedCharge = undefined;
         }
         ctx.particles.spawnShockwave(ped.x, ped.y - 12, 34, '#d896ff', 0.3);
         ctx.particles.spawnText(ped.x, ped.y - 22, 'REROLLED!', '#e0a6ff', 0.8);
@@ -886,6 +1047,7 @@ export function useHeldScroll(ctx: CombatContext): boolean {
     }
     case 'scroll_transmute': {
       p.teeth += 3;
+      progression.recordEvent({ type: 'teeth_updated', teeth: p.teeth });
       for (let r = 0; r < ROOM_ROWS; r++) {
         for (let c = 0; c < ROOM_COLS; c++) {
           const t = ctx.room.tiles[r][c];
@@ -902,6 +1064,230 @@ export function useHeldScroll(ctx: CombatContext): boolean {
       }
       break;
     }
+    case 'scroll_forge': {
+      // Scroll of Awakening: upgrades 1 random equipped Eye Stalk by +1 Tier (up to Tier III)!
+      const upgradable = p.slots.filter((s): s is NonNullable<typeof s> => s !== null && s.tier < 3);
+      if (upgradable.length > 0) {
+        const target = ctx.rng.pick(upgradable);
+        target.tier = Math.min(3, target.tier + 1) as 1 | 2 | 3;
+        target.graftFlash = 1.4;
+        reportWheelProgression(p);
+        const eDef = EYE_DEFINITIONS[target.id];
+        ctx.sound.playAltarUse('fusion');
+        ctx.particles.spawnShockwave(p.x, p.y - 6, 56, eDef.color, 0.34);
+        ctx.particles.spawnText(p.x, p.y - 24, `${eDef.tierNames[target.tier - 1].toUpperCase()} (T${target.tier})!`, eDef.color, 1.0);
+      }
+      break;
+    }
+    case 'scroll_mirror': {
+      // Rune of Duplication: doubles every loose pickup & unopened chest in the room (safely capped)!
+      const existingPickups = ctx.room.pickups.filter((pk) => !pk.price).slice(0, 16);
+      for (const pk of existingPickups) {
+        const ox = clamp(pk.x + ctx.rng.range(-16, 16), ROOM_OFFSET_X + 16, ROOM_OFFSET_X + ROOM_INNER_W - 16);
+        const oy = clamp(pk.y + ctx.rng.range(-14, 14), ROOM_OFFSET_Y + 16, ROOM_OFFSET_Y + ROOM_INNER_H - 16);
+        const dup = makePickup(pk.kind, ox, oy, ctx.rng.range(-24, 24), ctx.rng.range(-20, 20), undefined, pk.scrollId, ctx.rng);
+        ctx.room.pickups.push(dup);
+        ctx.particles.spawnShockwave(ox, oy, 22, '#8cf0ff', 0.24);
+      }
+      const existingChests = ctx.room.chests.filter((ch) => !ch.opened).slice(0, 2);
+      for (const ch of existingChests) {
+        const cx = clamp(ch.x + (ch.x > ROOM_OFFSET_X + ROOM_INNER_W / 2 ? -34 : 34), ROOM_OFFSET_X + 26, ROOM_OFFSET_X + ROOM_INNER_W - 26);
+        const cy = ch.y;
+        const dupChest = makeChest(cx, cy, ch.tier, false, ctx.rng);
+        dupChest.locked = ch.locked;
+        ctx.room.chests.push(dupChest);
+        ctx.particles.spawnShockwave(cx, cy, 34, '#8cf0ff', 0.3);
+      }
+      break;
+    }
+    case 'scroll_blood_pact': {
+      // Scroll of Forbidden Debt: opens a temporary Eldritch Pact Shrine Portal right in this room!
+      ctx.room.pactPortalOpen = true;
+      const px = ROOM_OFFSET_X + ROOM_INNER_W / 2 + 78;
+      const py = ROOM_OFFSET_Y + 46;
+      ctx.particles.spawnShockwave(px, py, 48, '#e04ca8', 0.4);
+      ctx.particles.spawnBurst(px, py, 20, '#ff85c0', 30, 110, 0.2, 0.5, 2);
+      ctx.particles.spawnText(px, py - 20, 'PACT SHRINE OPEN!', '#ff85c0', 1.0);
+      break;
+    }
+    case 'scroll_cleanse': {
+      // Rune of Purging: clears enemy bullets, heals +1 Blood Heart, +1 Astral Heart, lifts Floor Curses!
+      for (let i = ctx.projectiles.length - 1; i >= 0; i--) {
+        const pr = ctx.projectiles[i];
+        if (!pr.fromPlayer) {
+          ctx.particles.spawnBurst(pr.x, pr.y, 4, '#a8f2ff', 16, 60, 0.12, 0.26, 2);
+          ctx.projectiles.splice(i, 1);
+        }
+      }
+      p.redHp = Math.min(p.maxRedHp, p.redHp + 2);
+      p.astralHp = Math.min(12, p.astralHp + 2);
+      p.tetherSlowTimer = 0;
+      const hadCurse = ctx.floor.curse !== 'none';
+      ctx.floor.curse = 'none';
+      ctx.particles.spawnShockwave(p.x, p.y - 6, 128, '#a8f2ff', 0.4);
+      ctx.particles.spawnText(p.x, p.y - 24, hadCurse ? 'CURSE PURGED & HEALED!' : 'PURGED +HEALED!', '#a8f2ff', 1.0);
+      break;
+    }
+    case 'scroll_chaos': {
+      // Scroll of Aberration: temporarily grafts 2 bonus Tier-II phantom Eye Stalks for the current floor!
+      if (!p.chaosPhantomEyes) p.chaosPhantomEyes = [];
+      for (let k = 0; k < 2; k++) {
+        const eyeId = pickEyeFromPool(ctx.rng, ctx.lootPool, false);
+        p.chaosPhantomEyes.push({
+          eyeId,
+          cooldown: 0.2 + k * 0.12,
+          angleOffset: p.chaosPhantomEyes.length * Math.PI + (k === 0 ? 0.5 : 3.64),
+        });
+      }
+      // Cap total concurrent phantom eyes to 6 to keep chaos readable
+      if (p.chaosPhantomEyes.length > 6) {
+        p.chaosPhantomEyes = p.chaosPhantomEyes.slice(-6);
+      }
+      ctx.particles.spawnShockwave(p.x, p.y - 6, 64, '#c77dff', 0.36);
+      ctx.particles.spawnText(p.x, p.y - 24, '+2 PHANTOM STALKS (FLOOR)!', '#df9eff', 1.0);
+      break;
+    }
+    case 'scroll_feast': {
+      // Rune of Gluttony: crumbles all rocks, cracked rocks, urns, and barrels into hearts, teeth, or charge motes!
+      let crumbled = 0;
+      for (let r = 0; r < ROOM_ROWS; r++) {
+        for (let c = 0; c < ROOM_COLS; c++) {
+          const t = ctx.room.tiles[r][c];
+          if (t === 'rock' || t === 'cracked_rock' || t === 'urn' || t === 'barrel') {
+            ctx.room.tiles[r][c] = 'floor';
+            crumbled++;
+            const tx = ROOM_OFFSET_X + c * TILE_SIZE + TILE_SIZE / 2;
+            const ty = ROOM_OFFSET_Y + r * TILE_SIZE + TILE_SIZE / 2;
+            ctx.particles.spawnBurst(tx, ty, 8, '#ff8547', 25, 85, 0.16, 0.38, 2);
+            if (ctx.rng.chance(0.72)) {
+              const roll = ctx.rng.next();
+              const kind = roll < 0.36 ? 'tooth' : roll < 0.68 ? 'half_heart' : roll < 0.88 ? 'charge_mote' : 'red_heart';
+              ctx.room.pickups.push(makePickup(kind, tx, ty, ctx.rng.range(-18, 18), ctx.rng.range(-18, 18), undefined, undefined, ctx.rng));
+            }
+          }
+        }
+      }
+      if (crumbled === 0) {
+        // Always conjure 2 tasty morsels if the chamber had no rocks/urns!
+        ctx.room.pickups.push(
+          makePickup('half_heart', p.x - 16, p.y + 8, -20, 12, undefined, undefined, ctx.rng),
+          makePickup('charge_mote', p.x + 16, p.y + 8, 20, 12, undefined, undefined, ctx.rng),
+        );
+      }
+      ctx.particles.spawnText(p.x, p.y - 24, crumbled > 0 ? `DEVOURED ${crumbled} OBSTACLES!` : 'GLUTTONY FEAST!', '#ff8547', 0.95);
+      break;
+    }
+    case 'scroll_overcharge': {
+      // Rune of the Third Eye: fills Central Eye charge to 100% & makes next Central Eye cast trigger TWICE!
+      p.centralCharge = p.centralMaxCharge;
+      p.centralOvercharge = true;
+      ctx.sound.playPickup(true);
+      ctx.particles.spawnShockwave(p.x, p.y - 6, 76, '#ffe880', 0.38);
+      ctx.particles.spawnText(p.x, p.y - 24, 'CENTRAL EYE 2X OVERCHARGED!', '#fff08a', 1.0);
+      break;
+    }
+    case 'scroll_judgment': {
+      // Scroll of Smiting: calls down celestial lightning pillars on the 3 highest-HP enemies!
+      const targets = ctx.room.enemies
+        .filter((e) => e.hp > 0)
+        .sort((a, b) => b.hp - a.hp)
+        .slice(0, 3);
+      const dmgMult = getEffectiveDamageMult(p);
+      ctx.shake = Math.max(ctx.shake, 7.5);
+      for (const e of targets) {
+        const smiteDmg = (e.isBoss || e.isHero ? 115 : 75) * dmgMult;
+        e.shieldActive = false;
+        e.armorMeltTimer = Math.max(e.armorMeltTimer, 5.0);
+        e.blindTimer = Math.max(e.blindTimer, 3.0);
+        ctx.beams.push({
+          x1: e.x,
+          y1: ROOM_OFFSET_Y - 22,
+          x2: e.x,
+          y2: e.y,
+          color: '#fff2a6',
+          coreColor: '#ffffff',
+          width: 11,
+          life: 0.32,
+          maxLife: 0.32,
+          jagged: true,
+        });
+        ctx.particles.spawnShockwave(e.x, e.y, 44, '#ffe880', 0.3);
+        ctx.particles.spawnBurst(e.x, e.y, 18, '#fff2a6', 35, 130, 0.16, 0.42, 2);
+        ctx.particles.spawnText(e.x, e.y - 22, 'SMITTEN!', '#fff2a6', 0.9);
+        damageEnemy(ctx, e, smiteDmg, '#fff2a6', 0, 75, 'seraph', 3);
+      }
+      break;
+    }
+    case 'scroll_gamble': {
+      // Rune of the Dice-Eye: rerolls all pedestals & loose pickups with a 35% rare/pact upgrade chance!
+      for (const ped of ctx.room.pedestals) {
+        if (ped.taken) continue;
+        const rareUpgrade = ctx.rng.chance(0.35);
+        if (rareUpgrade) {
+          if (ctx.rng.chance(0.45)) {
+            const lens = pickLensFromPool(ctx.rng, ctx.lootPool, p.centralLens);
+            if (lens) {
+              ped.itemType = 'lens';
+              ped.itemId = lens;
+              ped.storedCharge = undefined;
+            } else {
+              ped.itemType = 'relic';
+              ped.itemId = pickRelicFromPool(ctx.rng, ctx.lootPool, true);
+            }
+          } else {
+            ped.itemType = 'relic';
+            ped.itemId = pickRelicFromPool(ctx.rng, ctx.lootPool, true);
+          }
+          ctx.particles.spawnText(ped.x, ped.y - 24, 'RARE ROLL!', '#ffe382', 0.9);
+        } else if (ped.itemType === 'eye') {
+          const prev = ped.itemId;
+          let nextEye = pickEyeFromPool(ctx.rng, ctx.lootPool, true);
+          for (let tries = 0; tries < 4 && nextEye === prev; tries++) {
+            nextEye = pickEyeFromPool(ctx.rng, ctx.lootPool, false);
+          }
+          ped.itemId = nextEye;
+          ctx.particles.spawnText(ped.x, ped.y - 24, 'GAMBLED!', '#d699ff', 0.8);
+        } else {
+          ped.itemType = 'relic';
+          ped.itemId = pickRelicFromPool(ctx.rng, ctx.lootPool, false);
+          ctx.particles.spawnText(ped.x, ped.y - 24, 'GAMBLED!', '#d699ff', 0.8);
+        }
+        ctx.particles.spawnShockwave(ped.x, ped.y - 12, 36, '#d699ff', 0.3);
+      }
+      const rarePickups: Array<'tooth_pile' | 'astral_heart' | 'bone_armor' | 'charge_mote' | 'scroll'> = [
+        'tooth_pile',
+        'astral_heart',
+        'bone_armor',
+        'charge_mote',
+        'scroll',
+      ];
+      const normalPickups: Array<'red_heart' | 'tooth' | 'key' | 'bomb' | 'charge_mote'> = [
+        'red_heart',
+        'tooth',
+        'key',
+        'bomb',
+        'charge_mote',
+      ];
+      for (const pk of ctx.room.pickups) {
+        if (pk.price) continue;
+        const rare = ctx.rng.chance(0.35);
+        const nextKind = rare ? ctx.rng.pick(rarePickups) : ctx.rng.pick(normalPickups);
+        pk.kind = nextKind;
+        pk.scrollId = nextKind === 'scroll' ? pickScrollFromPool(ctx.rng) : undefined;
+        ctx.particles.spawnShockwave(pk.x, pk.y, 20, rare ? '#ffe382' : '#d699ff', 0.24);
+      }
+      break;
+    }
+    case 'scroll_shadow': {
+      // Scroll of the Veil: 5s invisibility & phasing; enemies lose target lock while first ambush volley deals 2.5x crit!
+      p.shadowVeilTimer = 5.0;
+      p.shadowAmbushReady = true;
+      p.shadowAmbushWindow = 0;
+      ctx.particles.spawnShockwave(p.x, p.y - 6, 54, '#d28aff', 0.34);
+      ctx.particles.spawnBurst(p.x, p.y - 6, 20, '#9d4edd', 24, 95, 0.2, 0.5, 2);
+      ctx.particles.spawnText(p.x, p.y - 24, 'VEILED — NEXT VOLLEY 2.5X!', '#e0b8ff', 1.0);
+      break;
+    }
   }
   return true;
 }
@@ -913,6 +1299,17 @@ export function updatePickupsAndPedestals(ctx: CombatContext, dt: number): void 
   for (let i = ctx.room.pickups.length - 1; i >= 0; i--) {
     const pk = ctx.room.pickups[i];
     pk.bobPhase += dt * 4;
+    if (pk.pickupDelay && pk.pickupDelay > 0) {
+      pk.pickupDelay = Math.max(0, pk.pickupDelay - dt);
+    }
+    if (pk.despawnTimer !== undefined) {
+      pk.despawnTimer -= dt;
+      if (pk.despawnTimer <= 0) {
+        ctx.particles.spawnBurst(pk.x, pk.y, 4, '#ffd54f', 12, 40, 0.1, 0.25, 1);
+        ctx.room.pickups.splice(i, 1);
+        continue;
+      }
+    }
     pk.x = clamp(pk.x + pk.vx * dt, ROOM_OFFSET_X + 12, ROOM_OFFSET_X + ROOM_INNER_W - 12);
     pk.y = clamp(pk.y + pk.vy * dt, ROOM_OFFSET_Y + 12, ROOM_OFFSET_Y + ROOM_INNER_H - 12);
     pk.vx *= 0.88;
@@ -920,20 +1317,40 @@ export function updatePickupsAndPedestals(ctx: CombatContext, dt: number): void 
 
     const d = dist(p.x, p.y, pk.x, pk.y);
     const scrollNeedsSwap = pk.kind === 'scroll' && p.heldScroll !== null;
+    const delayed = (pk.pickupDelay ?? 0) > 0;
 
-    if (!pk.price && !scrollNeedsSwap && d < 38 && d > 4) {
+    const magnetRange = p.stats.abyssalMagnet ? 460 : 38;
+    const magnetSpeed = p.stats.abyssalMagnet ? 165 : 65;
+    if (!delayed && !pk.price && !scrollNeedsSwap && d < magnetRange && d > 4) {
       const a = angleBetween(pk.x, pk.y, p.x, p.y);
-      pk.x += Math.cos(a) * 65 * dt;
-      pk.y += Math.sin(a) * 65 * dt;
+      pk.x += Math.cos(a) * magnetSpeed * dt;
+      pk.y += Math.sin(a) * magnetSpeed * dt;
     }
 
-    if (!scrollNeedsSwap && d <= p.radius + 10) {
-      if (pk.price && p.teeth < pk.price) continue;
+    if (!delayed && !scrollNeedsSwap && d <= p.radius + 10) {
+      const effPickupPrice = pk.price ? getEffectiveShopPrice(p, pk.price) : undefined;
+      if (effPickupPrice && p.teeth < effPickupPrice) continue;
 
       let collected = true;
       switch (pk.kind) {
         case 'red_heart':
-          if (p.redHp >= p.maxRedHp) {
+          if (p.greedScale) {
+            p.teeth += 2;
+            progression.recordEvent({ type: 'teeth_updated', teeth: p.teeth });
+            if (p.boneArmor < 6 && ctx.rng.chance(0.3)) {
+              p.boneArmor += 1;
+              ctx.particles.spawnText(pk.x, pk.y - 12, '+2T +GILDED ARMOR!', '#ffd54f', 0.85);
+            } else {
+              ctx.particles.spawnText(pk.x, pk.y - 10, '+2 TEETH', '#ffd54f', 0.75);
+            }
+          } else if (p.stats.soulLedgerPact) {
+            if (p.astralHp >= 12) {
+              collected = false;
+            } else {
+              p.astralHp = Math.min(12, p.astralHp + 1);
+              ctx.particles.spawnText(pk.x, pk.y - 10, '+1/2 ASTRAL', '#63e3ff', 0.75);
+            }
+          } else if (p.redHp >= p.maxRedHp) {
             collected = false;
           } else {
             p.redHp = Math.min(p.maxRedHp, p.redHp + 2);
@@ -941,7 +1358,23 @@ export function updatePickupsAndPedestals(ctx: CombatContext, dt: number): void 
           }
           break;
         case 'half_heart':
-          if (p.redHp >= p.maxRedHp) {
+          if (p.greedScale) {
+            p.teeth += 1;
+            progression.recordEvent({ type: 'teeth_updated', teeth: p.teeth });
+            if (p.boneArmor < 6 && ctx.rng.chance(0.15)) {
+              p.boneArmor += 1;
+              ctx.particles.spawnText(pk.x, pk.y - 12, '+1T +GILDED ARMOR!', '#ffd54f', 0.85);
+            } else {
+              ctx.particles.spawnText(pk.x, pk.y - 10, '+1 TOOTH', '#ffd54f', 0.7);
+            }
+          } else if (p.stats.soulLedgerPact) {
+            if (p.astralHp >= 12) {
+              collected = false;
+            } else {
+              p.astralHp = Math.min(12, p.astralHp + 1);
+              ctx.particles.spawnText(pk.x, pk.y - 10, '+1/2 ASTRAL', '#63e3ff', 0.75);
+            }
+          } else if (p.redHp >= p.maxRedHp) {
             collected = false;
           } else {
             p.redHp = Math.min(p.maxRedHp, p.redHp + 1);
@@ -958,10 +1391,12 @@ export function updatePickupsAndPedestals(ctx: CombatContext, dt: number): void 
           break;
         case 'tooth':
           p.teeth += 1;
+          progression.recordEvent({ type: 'teeth_updated', teeth: p.teeth });
           ctx.particles.spawnText(pk.x, pk.y - 10, '+1 TOOTH', '#ffd559', 0.65);
           break;
         case 'tooth_pile':
           p.teeth += 5;
+          progression.recordEvent({ type: 'teeth_updated', teeth: p.teeth });
           ctx.particles.spawnText(pk.x, pk.y - 10, '+5 TEETH', '#ffd559', 0.75);
           break;
         case 'key':
@@ -977,7 +1412,7 @@ export function updatePickupsAndPedestals(ctx: CombatContext, dt: number): void 
           ctx.particles.spawnText(pk.x, pk.y - 10, '+CHARGE', '#ffe082', 0.7);
           break;
         case 'scroll': {
-          const pickedScroll = pk.scrollId ?? ctx.rng.pick(ALL_SCROLL_IDS);
+          const pickedScroll = pk.scrollId ?? pickScrollFromPool(ctx.rng);
           const sDef = SCROLL_DEFINITIONS[pickedScroll];
           p.heldScroll = pickedScroll;
           ctx.particles.spawnText(pk.x, pk.y - 12, sDef.shortName, sDef.color, 0.9);
@@ -987,7 +1422,10 @@ export function updatePickupsAndPedestals(ctx: CombatContext, dt: number): void 
       }
 
       if (collected) {
-        if (pk.price) p.teeth -= pk.price;
+        if (effPickupPrice) {
+          p.teeth -= effPickupPrice;
+          progression.recordEvent({ type: 'shop_purchase' });
+        }
         ctx.sound.playPickup(false);
         ctx.particles.spawnBurst(pk.x, pk.y, 6, '#ffe89c', 20, 60, 0.15, 0.3, 2);
         ctx.room.pickups.splice(i, 1);
@@ -995,20 +1433,36 @@ export function updatePickupsAndPedestals(ctx: CombatContext, dt: number): void 
     }
   }
 
-  // Pedestals (Eyes, Passive Relics, Central Eye Lenses)
+  // Pedestals (Eyes & Passive Relics auto-collect on touch; Central Eye Lenses require explicit [E] Swap!)
   for (const ped of ctx.room.pedestals) {
     if (ped.taken) continue;
     ped.bobPhase += dt * 3.4;
 
+    if (ped.itemType === 'lens') continue;
+
     if (dist(p.x, p.y, ped.x, ped.y) <= p.radius + 14) {
-      if (ped.priceTeeth && p.teeth < ped.priceTeeth) continue;
+      const effPedPrice = ped.priceTeeth ? getEffectiveShopPrice(p, ped.priceTeeth) : undefined;
+      if (effPedPrice && p.teeth < effPedPrice) continue;
       if (ped.priceHearts) {
-        if (p.maxRedHp < ped.priceHearts) continue;
-        if (p.maxRedHp - ped.priceHearts <= 0 && p.astralHp <= 0) continue;
-        p.maxRedHp -= ped.priceHearts;
-        p.redHp = Math.min(p.redHp, p.maxRedHp);
+        const pactToothCost = ped.priceHearts * 5;
+        if (p.greedScale && p.teeth >= pactToothCost) {
+          p.teeth -= pactToothCost;
+          p.runPactDeals += 1;
+          progression.recordEvent({ type: 'pact_deal_taken', runPactDeals: p.runPactDeals, variantId: p.variantId });
+          ctx.particles.spawnText(ped.x, ped.y - 26, `PAID ${pactToothCost}T PACT!`, '#ffd54f', 0.9);
+        } else {
+          if (p.maxRedHp < ped.priceHearts) continue;
+          if (p.maxRedHp - ped.priceHearts <= 0 && p.astralHp <= 0) continue;
+          p.maxRedHp -= ped.priceHearts;
+          p.redHp = Math.min(p.redHp, p.maxRedHp);
+          p.runPactDeals += 1;
+          progression.recordEvent({ type: 'pact_deal_taken', runPactDeals: p.runPactDeals, variantId: p.variantId });
+        }
       }
-      if (ped.priceTeeth) p.teeth -= ped.priceTeeth;
+      if (effPedPrice) {
+        p.teeth -= effPedPrice;
+        progression.recordEvent({ type: 'shop_purchase' });
+      }
 
       ped.taken = true;
       ctx.sound.playPickup(true);
@@ -1020,12 +1474,44 @@ export function updatePickupsAndPedestals(ctx: CombatContext, dt: number): void 
         const def = EYE_DEFINITIONS[eyeId];
         ctx.particles.spawnShockwave(p.x, p.y - 6, 60, def.color, 0.35);
         ctx.particles.spawnBurst(ped.x, ped.y - 8, 20, def.color, 35, 110, 0.25, 0.55, 2);
+        // Mycelia Symbiotic Overgrowth: every newly grafted/fused Eye triggers a defensive Spore-Burst Mutation!
+        if (p.fungalColony) {
+          ctx.particles.spawnShockwave(p.x, p.y - 4, 72, '#b8ff57', 0.34);
+          ctx.particles.spawnBurst(p.x, p.y - 4, 16, '#f580d8', 28, 95, 0.2, 0.48, 2);
+          ctx.pools.push({
+            x: p.x,
+            y: p.y,
+            radius: 40,
+            kind: 'spore',
+            life: 4.5,
+            maxLife: 4.5,
+            damagePerSec: 10 * getEffectiveDamageMult(p),
+            fromPlayer: true,
+            tickTimer: 0.12,
+          });
+          if (p.redHp < p.maxRedHp) {
+            p.redHp = Math.min(p.maxRedHp, p.redHp + 1);
+            ctx.particles.spawnText(p.x, p.y - 26, 'SPORE MUTATION +HP!', '#b8ff57', 0.95);
+          } else if (p.boneArmor < 6) {
+            p.boneArmor += 1;
+            ctx.particles.spawnText(p.x, p.y - 26, 'SPORE MUTATION +ARMOR!', '#b8ff57', 0.95);
+          } else {
+            grantCentralCharge(p, 1);
+            ctx.particles.spawnText(p.x, p.y - 26, 'SPORE MUTATION +CHG!', '#b8ff57', 0.95);
+          }
+        }
         const synCount = p.synergies.length;
         const sub = synCount > 0 ? `${def.archetype} | ${synCount} SYNERGY ACTIVE` : `${def.archetype} - TAB TO ARRANGE`;
         showBanner(ctx, res.title, sub, def.color, 2.9, 'eye', eyeId);
       } else if (ped.itemType === 'relic') {
         const relic = RELIC_BY_ID[ped.itemId];
+        const hadScrollBefore = p.heldScroll !== null;
         acquireRelic(p, ped.itemId);
+        if (ped.itemId === 'scroll_satchel' && hadScrollBefore) {
+          ctx.room.pickups.push(
+            makePickup('scroll', ped.x, ped.y + 18, 0, 26, undefined, pickScrollFromPool(ctx.rng), ctx.rng),
+          );
+        }
         ctx.particles.spawnShockwave(p.x, p.y - 6, 56, relic?.color ?? '#c77dff', 0.35);
         showBanner(
           ctx,
@@ -1036,12 +1522,6 @@ export function updatePickupsAndPedestals(ctx: CombatContext, dt: number): void 
           'relic',
           ped.itemId,
         );
-      } else if (ped.itemType === 'lens') {
-        const lensId = ped.itemId as CentralLensId;
-        const lens = CENTRAL_LENSES[lensId];
-        equipCentralLens(p, lensId);
-        ctx.particles.spawnShockwave(p.x, p.y - 6, 66, lens.color, 0.4);
-        showBanner(ctx, `LENS: ${lens.name}`, lens.description, lens.color, 3.2, 'lens', lensId);
       }
     }
   }

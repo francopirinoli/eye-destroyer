@@ -107,6 +107,17 @@ export function drawStylizedProjectile(
       return;
     }
     const r = Math.max(3, Math.round(pr.radius));
+    const isHeavy = pr.damage >= 2;
+    if (isHeavy) {
+      // Full-Heart Heavy Boss Orb: unmistakable pulsing crimson-gold outer warning ring!
+      ctx.save();
+      ctx.strokeStyle = pulse ? '#ffe066' : '#ff2945';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(x, y, r + 3.5, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
     if (pr.timeFreeze && pr.timeFreeze.phase === 'paused') {
       // Chronomancer paused time-freeze bolt: pulsing golden-crimson clock-ring halo before snapping!
       ctx.save();
@@ -464,6 +475,197 @@ export function drawStylizedProjectile(
     return;
   }
 
+  // --- 10 NEW v2.0 EYE STALK STYLIZED PROJECTILES ---
+  if (pr.eyeId === 'midas' || pr.isMidasCoin) {
+    // Gleaming spinning gilded coin-bolt with bright gold sparkle trail!
+    const spinW = Math.sin(time * 22 + pr.id) > 0 ? 4 : 2;
+    const tx = Math.round(x - Math.cos(ang) * 5);
+    const ty = Math.round(y - Math.sin(ang) * 5);
+    ctx.fillStyle = '#d99e26';
+    ctx.fillRect(tx - 1, ty - 1, 2, 2);
+    ctx.fillStyle = INK;
+    ctx.fillRect(x - Math.floor(spinW / 2) - 1, y - 4, spinW + 2, 8);
+    ctx.fillStyle = '#ffd54f';
+    ctx.fillRect(x - Math.floor(spinW / 2), y - 3, spinW, 6);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(x - Math.floor(spinW / 2), y - 2, Math.max(1, spinW - 1), 2);
+    return;
+  }
+
+  if (pr.eyeId === 'spore' && pr.sporeMine) {
+    // Drifting bioluminescent mycelial puffball mine with pulsing magenta-lime aura!
+    const pulse = Math.sin(time * 11 + pr.id);
+    const r = Math.max(4, Math.round(pr.radius + pulse * 0.8));
+    ctx.save();
+    if (pr.sporeMine.armed) {
+      ctx.globalAlpha = 0.28 + 0.15 * pulse;
+      ctx.strokeStyle = '#b8ff57';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(x, y, r + 5, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+    drawPixelDisc(ctx, x, y, r + 1, INK);
+    drawPixelDisc(ctx, x, y, r, '#7ad938');
+    drawPixelDisc(ctx, x, y - 1, Math.max(2, r - 2), '#b8ff57');
+    ctx.fillStyle = '#f580d8';
+    ctx.fillRect(x - 2, y - 1, 2, 2);
+    ctx.fillRect(x + 1, y + 1, 2, 2);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(x - 1, y - 2, 1, 1);
+    ctx.restore();
+    return;
+  }
+
+  if (pr.eyeId === 'parasite' || pr.isParasiteLarva) {
+    // Wriggling magenta-gold ocular grub larva with waving segmented tail!
+    const wig = Math.sin(time * 28 + pr.id) * 1.8;
+    const dx = Math.cos(ang);
+    const dy = Math.sin(ang);
+    const px = -dy;
+    const py = dx;
+    const midX = Math.round(x - dx * 4 + px * wig);
+    const midY = Math.round(y - dy * 4 + py * wig);
+    const tailX = Math.round(x - dx * 8 - px * wig);
+    const tailY = Math.round(y - dy * 8 - py * wig);
+    drawPixelDisc(ctx, tailX, tailY, 2.5, INK);
+    drawPixelDisc(ctx, midX, midY, 3.2, INK);
+    drawPixelDisc(ctx, x, y, 4.0, INK);
+    drawPixelDisc(ctx, tailX, tailY, 1.5, '#b8427d');
+    drawPixelDisc(ctx, midX, midY, 2.2, '#e66ba8');
+    drawPixelDisc(ctx, x, y, 3.0, '#ff8fc4');
+    ctx.fillStyle = '#ffe073';
+    ctx.fillRect(x - 1, y - 1, 2, 2);
+    ctx.fillStyle = INK;
+    ctx.fillRect(x, y, 1, 1);
+    return;
+  }
+
+  if (pr.eyeId === 'echo_orb') {
+    // Shimmering astral echo orb (translucent ghostly blueprint while waiting to replay!)
+    const waiting = Boolean(pr.echoGhost && pr.echoGhost.waitTimer > 0);
+    const r = Math.max(4, Math.round(pr.radius));
+    ctx.save();
+    ctx.globalAlpha = waiting ? 0.55 + 0.25 * Math.sin(time * 22) : 0.95;
+    ctx.strokeStyle = waiting ? '#ffffff' : '#6be8ff';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(x, y, r + (waiting ? 3 : 2), 0, Math.PI * 2);
+    ctx.stroke();
+    drawPixelDisc(ctx, x, y, r, INK);
+    drawPixelDisc(ctx, x, y, Math.max(2, r - 1), waiting ? '#b3d4ff' : '#7ea8ff');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(x - 1, y - 1, 2, 2);
+    ctx.restore();
+    return;
+  }
+
+  if (pr.eyeId === 'quasar' || pr.isQuasarWave) {
+    // Sweeping neon magenta-gold quasar plasma crescent cleave!
+    const r = Math.max(8, Math.round(pr.radius));
+    ctx.save();
+    for (let i = -4; i <= 4; i++) {
+      const a = ang + i * 0.22;
+      const sx = Math.round(x + Math.cos(a) * r);
+      const sy = Math.round(y + Math.sin(a) * r);
+      ctx.fillStyle = INK;
+      ctx.fillRect(sx - 2, sy - 2, 5, 5);
+    }
+    for (let i = -4; i <= 4; i++) {
+      const a = ang + i * 0.22;
+      const sx = Math.round(x + Math.cos(a) * r);
+      const sy = Math.round(y + Math.sin(a) * r);
+      ctx.fillStyle = Math.abs(i) <= 1 ? '#fff7bd' : Math.abs(i) <= 2 ? '#ff8cf0' : '#d938c7';
+      ctx.fillRect(sx - 1, sy - 1, 3, 3);
+    }
+    ctx.restore();
+    return;
+  }
+
+  if (pr.eyeId === 'cinder_mine' && pr.pyreMine) {
+    // Spiked obsidian proximity pyre-mine with glowing magma pupil & armed trigger ring!
+    const armed = pr.pyreMine.armed;
+    const blink = Math.floor(time * (armed ? 14 : 6) + pr.id) % 2 === 0;
+    ctx.save();
+    if (armed) {
+      ctx.globalAlpha = blink ? 0.42 : 0.2;
+      ctx.strokeStyle = '#ff7a29';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(x, y, 22, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+    // 4 iron spikes
+    ctx.fillStyle = INK;
+    ctx.fillRect(x - 6, y - 1, 12, 3);
+    ctx.fillRect(x - 1, y - 6, 3, 12);
+    drawPixelDisc(ctx, x, y, 5, INK);
+    drawPixelDisc(ctx, x, y, 4, '#361b17');
+    drawPixelDisc(ctx, x, y, 2.5, blink ? '#ffe87a' : '#ff631f');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(x, y, 1, 1);
+    ctx.restore();
+    return;
+  }
+
+  if (pr.eyeId === 'vortex_chain' || pr.isTetherHook) {
+    // Barbed teal-emerald spectral soul harpoon with trailing chain links!
+    const dx = Math.cos(ang);
+    const dy = Math.sin(ang);
+    const px = -dy;
+    const py = dx;
+    const tipX = Math.round(x + dx * 6);
+    const tipY = Math.round(y + dy * 6);
+    const tailX = Math.round(x - dx * 7);
+    const tailY = Math.round(y - dy * 7);
+    ctx.save();
+    ctx.strokeStyle = '#3ad9ab';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(tailX, tailY);
+    ctx.lineTo(tipX, tipY);
+    ctx.stroke();
+    ctx.fillStyle = INK;
+    ctx.fillRect(tipX - 2, tipY - 2, 4, 4);
+    ctx.fillRect(Math.round(x + px * 3) - 1, Math.round(y + py * 3) - 1, 3, 3);
+    ctx.fillRect(Math.round(x - px * 3) - 1, Math.round(y - py * 3) - 1, 3, 3);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(tipX - 1, tipY - 1, 2, 2);
+    ctx.fillStyle = '#70ffe0';
+    ctx.fillRect(Math.round(x + px * 3), Math.round(y + py * 3), 2, 2);
+    ctx.fillRect(Math.round(x - px * 3), Math.round(y - py * 3), 2, 2);
+    ctx.restore();
+    return;
+  }
+
+  if (pr.eyeId === 'abyss_maw' || pr.isAbyssFang) {
+    // Snapping crimson-obsidian spectral fangs!
+    const chomp = Math.abs(Math.sin(time * 24 + pr.id)) * 3.5;
+    const dx = Math.cos(ang);
+    const dy = Math.sin(ang);
+    const px = -dy;
+    const py = dx;
+    const jawOff = 3 + chomp;
+    ctx.save();
+    for (const side of [-1, 1]) {
+      const jx = Math.round(x + px * side * jawOff);
+      const jy = Math.round(y + py * side * jawOff);
+      const fx = Math.round(jx + dx * 5);
+      const fy = Math.round(jy + dy * 5);
+      ctx.fillStyle = INK;
+      ctx.fillRect(jx - 3, jy - 3, 6, 6);
+      ctx.fillRect(fx - 2, fy - 2, 4, 4);
+      ctx.fillStyle = '#d92b5e';
+      ctx.fillRect(jx - 2, jy - 2, 4, 4);
+      ctx.fillStyle = '#fff0f5';
+      ctx.fillRect(fx - 1, fy - 1, 2, 2);
+    }
+    ctx.restore();
+    return;
+  }
+
   // Default / Amber Optic: Glowing tapered comet bolt with trailing ember tail!
   const dx = Math.cos(ang);
   const dy = Math.sin(ang);
@@ -713,7 +915,157 @@ export function drawStylizedCentralCone(
     return;
   }
 
-  // 4. OCULUS (Antimagic Cone) & BLIND ORACLE (Gorgon's Stare): Sweeping directional cone!
+  // 4. AVARICE MAW — Devouring Vault: Swirling golden suction vortex rings pulling treasures inward!
+  if (player.centralLens === 'avarice_maw') {
+    const py = Math.round(player.y);
+    ctx.save();
+    for (let k = 0; k < 3; k++) {
+      const p = 1 - ((time * 2.2 + k * 0.33) % 1);
+      const r = 14 + p * 66;
+      ctx.globalAlpha = (1 - p) * 0.75;
+      ctx.strokeStyle = k % 2 === 0 ? '#ffd54f' : '#fff5b8';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(ox, py, r, time * 4 + k, time * 4 + k + Math.PI * 1.4);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 0.22;
+    ctx.fillStyle = '#ffd54f';
+    ctx.beginPath();
+    ctx.arc(ox, py, 34, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    return;
+  }
+
+  // 5. BLOOM RIFT — Fungal Overgrowth: Bioluminescent mycelial spore bloom halo!
+  if (player.centralLens === 'bloom_rift') {
+    const py = Math.round(player.y);
+    const pulse = 0.5 + 0.5 * Math.sin(time * 10);
+    ctx.save();
+    ctx.globalAlpha = 0.22 + pulse * 0.1;
+    ctx.fillStyle = '#54cc3d';
+    ctx.beginPath();
+    ctx.arc(ox, py, 42, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 0.8;
+    ctx.strokeStyle = pulse > 0.5 ? '#b8ff57' : '#f576d1';
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    ctx.arc(ox, py, 42, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+    return;
+  }
+
+  // 6. PARADOX COLLAPSE — Ophanim Overdrive: Spinning concentric golden celestial rings!
+  if (player.centralLens === 'paradox_collapse') {
+    const py = Math.round(player.y - 6);
+    ctx.save();
+    ctx.globalAlpha = 0.85;
+    ctx.strokeStyle = '#ffd54f';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(ox, py, 28, time * 3.5, time * 3.5 + Math.PI * 1.55);
+    ctx.stroke();
+    ctx.strokeStyle = '#fff5bd';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(ox, py, 21, -time * 5.2, -time * 5.2 + Math.PI * 1.45);
+    ctx.stroke();
+    for (let i = 0; i < 6; i++) {
+      const a = time * 3.5 + (i * Math.PI) / 3;
+      const rx = Math.round(ox + Math.cos(a) * 28);
+      const ry = Math.round(py + Math.sin(a) * 28);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(rx - 1, ry - 1, 2, 2);
+    }
+    ctx.restore();
+    return;
+  }
+
+  // 7. MIRROR CLONE — Astral Doppelganger: Shimmering cyan-violet prism tether to mirror clone!
+  if (player.centralLens === 'mirror_clone') {
+    const mc = player.mirrorClone;
+    if (mc && mc.life > 0) {
+      ctx.save();
+      ctx.globalAlpha = 0.45 + 0.15 * Math.sin(time * 12);
+      ctx.strokeStyle = '#8cf0ff';
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([5, 4]);
+      ctx.lineDashOffset = -time * 26;
+      ctx.beginPath();
+      ctx.moveTo(ox, Math.round(player.y - 6));
+      ctx.lineTo(Math.round(mc.x), Math.round(mc.y - 6));
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
+    return;
+  }
+
+  // 8. BLOOD ECLIPSE — Sanguine Eclipse: Dark crimson solar corona aura!
+  if (player.centralLens === 'blood_eclipse') {
+    const py = Math.round(player.y - 4);
+    const pulse = 0.5 + 0.5 * Math.sin(time * 12);
+    ctx.save();
+    ctx.globalAlpha = 0.25 + pulse * 0.1;
+    ctx.fillStyle = '#380412';
+    ctx.beginPath();
+    ctx.arc(ox, py, 32, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 0.9;
+    ctx.strokeStyle = '#ff3852';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(ox, py, 32, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.strokeStyle = '#ff9e4d';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(ox, py, 26, time * 4, time * 4 + Math.PI * 1.4);
+    ctx.stroke();
+    ctx.restore();
+    return;
+  }
+
+  // 9. TECTONIC GAZE — Tectonic Rupture: Jagged molten lava seismic fissure torn across the floor!
+  if (player.centralLens === 'tectonic_gaze') {
+    const fis = player.tectonicFissure;
+    if (fis && fis.timer > 0) {
+      const alpha = clamp(fis.timer / Math.max(0.01, fis.maxTimer), 0, 1);
+      const dx = fis.x2 - fis.x1;
+      const dy = fis.y2 - fis.y1;
+      const len = Math.hypot(dx, dy) || 1;
+      const nx = -dy / len;
+      const ny = dx / len;
+      const segs = 9;
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      const drawJagged = (col: string, width: number) => {
+        ctx.strokeStyle = col;
+        ctx.lineWidth = width;
+        ctx.beginPath();
+        ctx.moveTo(fis.x1, fis.y1);
+        for (let i = 1; i < segs; i++) {
+          const t = i / segs;
+          const jag = (i % 2 === 0 ? 1 : -1) * 6;
+          ctx.lineTo(fis.x1 + dx * t + nx * jag, fis.y1 + dy * t + ny * jag);
+        }
+        ctx.lineTo(fis.x2, fis.y2);
+        ctx.stroke();
+      };
+      drawJagged('#12080a', 10);
+      drawJagged('#ff5c1f', 6);
+      drawJagged('#ffe366', 2.5);
+      ctx.restore();
+    }
+    return;
+  }
+
+  // 10. OCULUS (Antimagic Cone) & BLIND ORACLE (Gorgon's Stare): Sweeping directional cone!
   const coneHalf = player.stats.thirdEyeCrown ? 0.62 : 0.46;
   const coneRange = (player.centralLens === 'gorgon' ? 220 : 175) * player.stats.rangeMult;
 

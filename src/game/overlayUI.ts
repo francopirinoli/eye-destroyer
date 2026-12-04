@@ -5,9 +5,11 @@ import { FullscreenTitleScene } from '../art/titleScene';
 import { ALL_EYE_IDS, CENTRAL_LENSES, evaluateSynergies, EYE_DEFINITIONS, SYNERGY_RULES } from '../content/eyes';
 import { RELIC_BY_ID, RELICS } from '../content/relics';
 import { ALL_SCROLL_IDS, CURSE_LABELS, SCROLL_DEFINITIONS } from '../content/scrolls';
+import { COMPLETION_MARK_DEFS, getUnlockForReward, UNLOCK_DEFINITIONS, UnlockCategory } from '../content/unlocks';
 import { BEHOLDER_VARIANTS, VARIANT_BY_ID } from '../content/variants';
 import { ALL_MUSIC_TRACK_IDS, MusicPlaybackInfo, MusicTrackId, TRACK_ROLES, TRACK_TITLES } from '../engine/audio';
 import { getEffectiveDamageMult, getEffectiveFireRateMult, swapSlots } from './beholder';
+import { progression } from './progression';
 import { DEFAULT_SETTINGS, GameSettings } from './settings';
 import { SLOT_NAMES } from './tentacles';
 import { BeholderVariantId, CentralLensId, EyeId, FloorData, PlayerState, ScrollId } from './types';
@@ -36,7 +38,7 @@ export interface OverlayCallbacks {
   getAudioStatus: () => { muted: boolean; musicEnabled: boolean; trackTitle: string };
 }
 
-type CodexTab = 'eyes' | 'relics' | 'synergies' | 'lenses';
+type CodexTab = 'eyes' | 'relics' | 'synergies' | 'lenses' | 'secrets';
 
 // Probe true discrete `display` transition support per animate-to-from-top-layer guide
 let cachedCanTransitionDisplay: boolean | undefined;
@@ -89,6 +91,9 @@ export class OverlayUI {
   private activeKills = 0;
   private activeSeed = '';
   private codexTab: CodexTab = 'eyes';
+  private secretsFilter: 'all' | UnlockCategory = 'all';
+  private resetConfirmArmed = false;
+  private onRefreshTitleView: (() => void) | null = null;
   private wheelTab: 'build' | 'recipes' = 'build';
   private returnToPauseAfterSubdialog = false;
 
@@ -146,6 +151,9 @@ export class OverlayUI {
       dlg.returnValue = '';
       if (dlg === this.wheelDialog) {
         this.selectedSlot = null;
+      }
+      if (dlg === this.optionsDialog) {
+        this.resetConfirmArmed = false;
       }
       if ((dlg === this.optionsDialog || dlg === this.codexDialog) && this.returnToPauseAfterSubdialog) {
         this.returnToPauseAfterSubdialog = false;
@@ -361,6 +369,7 @@ export class OverlayUI {
     this.destroyTitleScene();
     this.detachTitleKeys();
     this.clearStudioTimer();
+    this.onRefreshTitleView = null;
     this.root.innerHTML = '';
   }
 
@@ -476,6 +485,9 @@ export class OverlayUI {
               <div class="mm-foot-hint">
                 <span><kbd>&uarr;&darr;</kbd> NAVIGATE</span>
                 <span><kbd>ENTER</kbd> SELECT</span>
+                <button id="mm-btn-secrets" type="button" class="mm-secrets-pill" title="View Secrets &amp; Unlocks">
+                  &#9733; SECRETS ${progression.getUnlockedCount()}/${progression.getTotalUnlockCount()}
+                </button>
               </div>
               <div class="mm-audio-strip">
                 <button id="mm-btn-studio" type="button" class="mm-track-tag" title="Open Soundtrack Studio">&#9834; ${audio.trackTitle}</button>
@@ -510,6 +522,10 @@ export class OverlayUI {
         host.querySelector<HTMLButtonElement>('#mm-btn-codex')?.addEventListener('click', () => {
           this.callbacks.onUiClick();
           this.openCodex('eyes', false);
+        });
+        host.querySelector<HTMLButtonElement>('#mm-btn-secrets')?.addEventListener('click', () => {
+          this.callbacks.onUiClick();
+          this.openCodex('secrets', false);
         });
         host.querySelector<HTMLButtonElement>('#mm-btn-options')?.addEventListener('click', () => {
           this.callbacks.onUiClick();
@@ -554,28 +570,55 @@ export class OverlayUI {
       this.titleScene?.setVariant(this.selectedVariant);
 
       const current = VARIANT_BY_ID[this.selectedVariant];
+      const currentUnlocked = progression.isVariantUnlocked(current.id);
+      const currentUnlockReq = getUnlockForReward('character', current.id);
+      const currentMarks = progression.getMarksForVariant(current.id);
+      const currentMarkCount = COMPLETION_MARK_DEFS.filter((m) => currentMarks[m.key]).length;
       const lens = CENTRAL_LENSES[current.startingLens];
 
-      const variantButtons = BEHOLDER_VARIANTS.map(
-        (v) => `
+      const variantButtons = BEHOLDER_VARIANTS.map((v) => {
+        const unlocked = progression.isVariantUnlocked(v.id);
+        const marks = progression.getMarksForVariant(v.id);
+        const markCount = COMPLETION_MARK_DEFS.filter((m) => marks[m.key]).length;
+        return `
           <button
             type="button"
-            class="variant-crest ${v.id === this.selectedVariant ? 'active' : ''}"
+            class="variant-crest ${v.id === this.selectedVariant ? 'active' : ''} ${unlocked ? '' : 'is-locked'}"
             data-variant="${v.id}"
             aria-pressed="${v.id === this.selectedVariant ? 'true' : 'false'}"
             style="--crest-col:${v.accentColor}"
           >
+            ${
+              unlocked
+                ? `<span class="crest-marks-pill ${markCount > 0 ? 'has-marks' : ''}" title="${markCount}/7 Completion Marks">${markCount}/7</span>`
+                : `<span class="crest-marks-pill locked-pill" title="Locked Beholder">&#128274;</span>`
+            }
             <img
               class="pixel-icon-img crest-portrait"
               src="${getVariantPortraitDataUrl(v.id, v.startingLens)}"
               alt=""
-              width="44"
-              height="44"
+              width="38"
+              height="38"
             />
-            <span class="crest-name">${v.name}</span>
-            <span class="crest-title">${v.title}</span>
-          </button>`,
-      ).join('');
+            <span class="crest-meta">
+              <span class="crest-name">${unlocked ? v.name : '???'}</span>
+              <span class="crest-title">${unlocked ? v.title : 'LOCKED'}</span>
+            </span>
+          </button>`;
+      }).join('');
+
+      const completionMarksHtml = COMPLETION_MARK_DEFS.map((m) => {
+        const earned = currentMarks[m.key];
+        return `
+          <span
+            class="comp-mark-stamp ${earned ? 'earned' : 'unearned'}"
+            style="--mark-col:${m.color}"
+            title="${escapeAttr(`${m.label}: ${m.desc}${earned ? ' [EARNED]' : ''}`)}"
+          >
+            <span class="stamp-glyph">${m.glyph}</span>
+            <span class="stamp-tag">${m.shortTag}</span>
+          </span>`;
+      }).join('');
 
       const startEyeChips = current.startingEyes
         .map(({ id: eyeId }, idx) => {
@@ -668,8 +711,19 @@ export class OverlayUI {
           <div class="cs-body">
             <div class="title-stage-grid">
               <div class="title-portrait-col">
-                <div class="beholder-medallion" style="--crest-col:${current.accentColor}">
+                <div class="beholder-medallion ${currentUnlocked ? '' : 'is-locked'}" style="--crest-col:${current.accentColor}">
                   <canvas id="title-beholder-canvas" width="128" height="78" aria-label="Animated Beholder Portrait"></canvas>
+                  ${currentUnlocked ? '' : '<div class="medallion-lock-tag">&#128274; LOCKED LINEAGE</div>'}
+                </div>
+
+                <div class="completion-marks-box">
+                  <div class="comp-marks-head">
+                    <span>COMPLETION MARKS</span>
+                    <strong>${currentMarkCount} / ${COMPLETION_MARK_DEFS.length}</strong>
+                  </div>
+                  <div class="comp-marks-row" aria-label="Beholder Completion Marks">
+                    ${completionMarksHtml}
+                  </div>
                 </div>
 
                 <div class="variant-stats-grid" style="--crest-col:${current.accentColor}">
@@ -708,9 +762,16 @@ export class OverlayUI {
 
                 <div class="variant-dossier" style="border-left-color:${current.accentColor}">
                   <div class="dossier-top">
-                    <strong style="color:${current.accentColor}">${current.name} &mdash; ${current.title}</strong>
+                    <strong style="color:${current.accentColor}">${currentUnlocked ? `${current.name} &mdash; ${current.title}` : `LOCKED BEHOLDER &mdash; ${current.name}`}</strong>
                     <span class="dossier-vit">${vitalityLabel}</span>
                   </div>
+                  ${
+                    currentUnlocked
+                      ? ''
+                      : `<div class="dossier-lock-callout">
+                           <strong>HOW TO UNLOCK:</strong> ${currentUnlockReq ? currentUnlockReq.conditionText : 'Unlock via Grimoire Secrets'}
+                         </div>`
+                  }
                   <p class="dossier-desc">${current.summary}</p>
                   <div class="dossier-passive" style="border-color:${current.accentColor}">
                     <span class="passive-badge" style="color:${current.accentColor}">PASSIVE &middot; ${current.passiveName.toUpperCase()}</span>
@@ -746,7 +807,14 @@ export class OverlayUI {
               <input id="seed-input" type="text" maxlength="12" placeholder="RANDOM" value="${escapeAttr(currentSeed)}" />
             </div>
             <div class="btn-row">
-              <button id="btn-start-run" type="button" class="rpg-btn primary lg">BEGIN DESCENT &#9656;</button>
+              <button
+                id="btn-start-run"
+                type="button"
+                class="rpg-btn primary lg"
+                ${currentUnlocked ? '' : 'disabled'}
+              >
+                ${currentUnlocked ? 'BEGIN DESCENT &#9656;' : '&#128274; LOCKED LINEAGE'}
+              </button>
             </div>
           </footer>
         </div>
@@ -778,8 +846,9 @@ export class OverlayUI {
       });
 
       const startBtn = host.querySelector<HTMLButtonElement>('#btn-start-run');
-      startBtn?.focus();
+      if (currentUnlocked) startBtn?.focus();
       startBtn?.addEventListener('click', () => {
+        if (!progression.isVariantUnlocked(this.selectedVariant)) return;
         this.callbacks.onStartRun(seedInput?.value.trim() || undefined, this.selectedVariant, true);
       });
 
@@ -800,7 +869,7 @@ export class OverlayUI {
       });
 
       seedInput?.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') {
+        if (e.key === 'Enter' && progression.isVariantUnlocked(this.selectedVariant)) {
           this.callbacks.onStartRun(seedInput.value.trim() || undefined, this.selectedVariant, true);
         }
       });
@@ -840,6 +909,7 @@ export class OverlayUI {
       this.wireTooltips(host);
     };
 
+    this.onRefreshTitleView = renderView;
     renderView();
   }
 
@@ -957,6 +1027,28 @@ export class OverlayUI {
           </section>
         </div>
 
+        <section class="options-panel progression-panel">
+          <div class="progression-panel-head">
+            <h2>PROGRESSION &amp; SAVE PROFILE</h2>
+            <span class="prog-summary-pill">
+              ${progression.getUnlockedCount()} / ${progression.getTotalUnlockCount()} SECRETS &middot; ${progression.getTotalCompletionMarksCount()} MARKS
+            </span>
+          </div>
+          <label class="rpg-check-row">
+            <input id="opt-sandbox-unlock" type="checkbox" ${progression.isSandboxUnlockAll() ? 'checked' : ''} />
+            <div>
+              <strong>Sandbox Mode: Unlock All Content</strong>
+              <span>Temporarily unlock all v2.0 Beholders, Eyes, Lenses, Scrolls &amp; Relics for runs without altering earned Secrets</span>
+            </div>
+          </label>
+          <div class="progression-actions-row">
+            <button id="opt-open-secrets" type="button" class="rpg-btn tiny">VIEW SECRETS (${progression.getUnlockedCount()}/${progression.getTotalUnlockCount()})</button>
+            <button id="opt-reset-progress" type="button" class="rpg-btn tiny ${this.resetConfirmArmed ? 'danger' : ''}">
+              ${this.resetConfirmArmed ? 'CONFIRM WIPE SAVE? (CLICK AGAIN)' : 'RESET SAVE DATA'}
+            </button>
+          </div>
+        </section>
+
         <section class="options-panel controls-ledger">
           <h2>ADVENTURER'S KEYBINDING LEDGER</h2>
           <div class="controls-grid">
@@ -1039,6 +1131,35 @@ export class OverlayUI {
       this.settings = { ...DEFAULT_SETTINGS };
       this.callbacks.onSettingsChanged({ ...this.settings });
       this.renderOptionsContents();
+    });
+
+    const sandboxBox = this.optionsDialog.querySelector<HTMLInputElement>('#opt-sandbox-unlock');
+    sandboxBox?.addEventListener('change', () => {
+      this.callbacks.onUiClick();
+      progression.setSandboxUnlockAll(sandboxBox.checked);
+      this.renderOptionsContents();
+      this.onRefreshTitleView?.();
+    });
+
+    this.optionsDialog.querySelector<HTMLButtonElement>('#opt-open-secrets')?.addEventListener('click', () => {
+      this.callbacks.onUiClick();
+      const fromPause = this.returnToPauseAfterSubdialog;
+      this.returnToPauseAfterSubdialog = false;
+      this.optionsDialog.close();
+      this.openCodex('secrets', fromPause);
+    });
+
+    this.optionsDialog.querySelector<HTMLButtonElement>('#opt-reset-progress')?.addEventListener('click', () => {
+      this.callbacks.onUiClick();
+      if (!this.resetConfirmArmed) {
+        this.resetConfirmArmed = true;
+        this.renderOptionsContents();
+        return;
+      }
+      progression.resetAll();
+      this.resetConfirmArmed = false;
+      this.renderOptionsContents();
+      this.onRefreshTitleView?.();
     });
   }
 
@@ -1466,7 +1587,7 @@ export class OverlayUI {
     const idxB = player.slots.findIndex((s) => s?.id === eyeB);
     if (idxA === -1 || idxB === -1 || idxA === idxB) return false;
     const distSlots = Math.min(Math.abs(idxA - idxB), 8 - Math.abs(idxA - idxB));
-    if (distSlots === 1) return false;
+    if (distSlots === 1 || (player.crossWheelSynergies && distSlots === 4)) return false;
 
     const moves: [number, number][] = [
       [idxB, (idxA + 1) % 8],
@@ -1474,6 +1595,9 @@ export class OverlayUI {
       [idxA, (idxB + 1) % 8],
       [idxA, (idxB + 7) % 8],
     ];
+    if (player.crossWheelSynergies) {
+      moves.push([idxB, (idxA + 4) % 8], [idxA, (idxB + 4) % 8]);
+    }
     let bestMove: [number, number] = moves[0];
     let bestScore = -999;
 
@@ -1483,7 +1607,7 @@ export class OverlayUI {
       const tmp = sim[from];
       sim[from] = sim[to];
       sim[to] = tmp;
-      const synScore = evaluateSynergies(sim).length * 10 + (player.slots[to] === null ? 3 : 0);
+      const synScore = evaluateSynergies(sim, player.crossWheelSynergies).length * 10 + (player.slots[to] === null ? 3 : 0);
       if (synScore > bestScore) {
         bestScore = synScore;
         bestMove = [from, to];
@@ -1532,7 +1656,7 @@ export class OverlayUI {
         const tmp = sim[this.selectedSlot];
         sim[this.selectedSlot] = sim[i];
         sim[i] = tmp;
-        const nextSyns = evaluateSynergies(sim);
+        const nextSyns = evaluateSynergies(sim, p.crossWheelSynergies);
         if (nextSyns.length > curCount) {
           swapDelta.set(i, 'gain');
         } else if (nextSyns.length < curCount) {
@@ -1582,11 +1706,13 @@ export class OverlayUI {
         const y1 = cy + Math.sin(a1) * rad;
         const x2 = cx + Math.cos(a2) * rad;
         const y2 = cy + Math.sin(a2) * rad;
-        const mx = (x1 + x2) / 2;
-        const my = (y1 + y2) / 2;
+        const isCross = Math.abs(syn.slotA - syn.slotB) === 4;
+        const mx = isCross ? x1 * 0.72 + x2 * 0.28 : (x1 + x2) / 2;
+        const my = isCross ? y1 * 0.72 + y2 * 0.28 : (y1 + y2) / 2;
+        const dashAttr = isCross ? 'stroke-dasharray="7 5"' : '';
         return `
           <line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${syn.color}" stroke-width="10" stroke-opacity="0.28" stroke-linecap="round" />
-          <line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${syn.color}" stroke-width="3.5" stroke-linecap="round" />
+          <line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${syn.color}" stroke-width="3.5" ${dashAttr} stroke-linecap="round" />
           <circle cx="${mx.toFixed(1)}" cy="${my.toFixed(1)}" r="5" fill="#0d0a17" stroke="${syn.color}" stroke-width="2" />
           <circle cx="${mx.toFixed(1)}" cy="${my.toFixed(1)}" r="2" fill="#ffffff" />
         `;
@@ -1615,6 +1741,16 @@ export class OverlayUI {
       wraith: 'PHASE',
       hex: 'CURSE',
       halo: 'ORBIT',
+      midas: 'GILD',
+      spore: 'SPORE',
+      parasite: 'LARVA',
+      prism_lance: 'RAIL',
+      echo_orb: 'ECHO',
+      quasar: 'CLEAVE',
+      cinder_mine: 'MINE',
+      vortex_chain: 'TETHER',
+      seraph: 'PILLAR',
+      abyss_maw: 'BITE',
     };
 
     const slotButtons = p.slots
@@ -2127,20 +2263,24 @@ export class OverlayUI {
 
   private renderCodexContents(): void {
     let bodyHtml = '';
+    const unlockedCount = progression.getUnlockedCount();
+    const totalCount = progression.getTotalUnlockCount();
 
     if (this.codexTab === 'eyes') {
       bodyHtml = `<div class="codex-grid">${ALL_EYE_IDS.map((id) => {
         const d = EYE_DEFINITIONS[id];
+        const unlocked = progression.isEyeUnlocked(id);
+        const req = !unlocked ? getUnlockForReward('eye', id) : undefined;
         return `
-          <article class="codex-card" style="border-color:${d.color}">
+          <article class="codex-card ${unlocked ? '' : 'is-locked'}" style="border-color:${unlocked ? d.color : '#473e5c'}">
             <div class="codex-card-head">
               <img class="pixel-icon-img" src="${getEyeOrbDataUrl(id)}" alt="${d.name}" width="26" height="26" />
               <div>
-                <strong style="color:${d.color}">${d.name}</strong>
+                <strong style="color:${unlocked ? d.color : '#9b91b0'}">${unlocked ? d.name : `LOCKED: ${d.name}`}</strong>
                 <small>${d.archetype.toUpperCase()} &middot; DMG ${d.baseDamage} &middot; CD ${d.baseCooldown.toFixed(2)}s</small>
               </div>
             </div>
-            <p>${d.description}</p>
+            <p>${unlocked ? d.description : `Unlock: ${req?.conditionText ?? 'Secret Achievement'}`}</p>
             <div class="codex-tiers">
               <span><strong>T2:</strong> ${d.tierBonuses[0]}</span>
               <span><strong>T3:</strong> ${d.tierBonuses[1]}</span>
@@ -2148,19 +2288,21 @@ export class OverlayUI {
           </article>`;
       }).join('')}</div>`;
     } else if (this.codexTab === 'relics') {
-      bodyHtml = `<div class="codex-grid">${RELICS.map(
-        (r) => `
-          <article class="codex-card" style="border-color:${r.color}">
+      bodyHtml = `<div class="codex-grid">${RELICS.map((r) => {
+        const unlocked = progression.isRelicUnlocked(r.id);
+        const req = !unlocked ? getUnlockForReward('relic', r.id) : undefined;
+        return `
+          <article class="codex-card ${unlocked ? '' : 'is-locked'}" style="border-color:${unlocked ? r.color : '#473e5c'}">
             <div class="codex-card-head">
               <img class="pixel-icon-img" src="${getRelicDataUrl(r.id)}" alt="${r.name}" width="26" height="26" />
               <div>
-                <strong style="color:${r.color}">${r.name}</strong>
+                <strong style="color:${unlocked ? r.color : '#9b91b0'}">${unlocked ? r.name : `LOCKED: ${r.name}`}</strong>
                 <small>${r.pactOnly ? 'ELDRITCH PACT RELIC' : 'OCULAR RELIC'}</small>
               </div>
             </div>
-            <p>${r.subtitle}</p>
-          </article>`,
-      ).join('')}</div>`;
+            <p>${unlocked ? r.subtitle : `Unlock: ${req?.conditionText ?? 'Secret Achievement'}`}</p>
+          </article>`;
+      }).join('')}</div>`;
     } else if (this.codexTab === 'synergies') {
       bodyHtml = `<div class="codex-grid">${SYNERGY_RULES.map((r) => {
         const eA = EYE_DEFINITIONS[r.eyeA];
@@ -2178,35 +2320,39 @@ export class OverlayUI {
             <p>${r.description}</p>
           </article>`;
       }).join('')}</div>`;
-    } else {
+    } else if (this.codexTab === 'lenses') {
       const lensesHtml = (Object.keys(CENTRAL_LENSES) as CentralLensId[])
         .map((id) => {
           const l = CENTRAL_LENSES[id];
+          const unlocked = progression.isLensUnlocked(id);
+          const req = !unlocked ? getUnlockForReward('lens', id) : undefined;
           return `
-            <article class="codex-card" style="border-color:${l.color}">
+            <article class="codex-card ${unlocked ? '' : 'is-locked'}" style="border-color:${unlocked ? l.color : '#473e5c'}">
               <div class="codex-card-head">
                 <img class="pixel-icon-img" src="${getLensDataUrl(id)}" alt="${l.name}" width="26" height="26" />
                 <div>
-                  <strong style="color:${l.color}">${l.name}</strong>
+                  <strong style="color:${unlocked ? l.color : '#9b91b0'}">${unlocked ? l.name : `LOCKED: ${l.name}`}</strong>
                   <small>CENTRAL EYE &middot; ${l.maxCharge} PIPS &middot; ${l.duration.toFixed(1)}s</small>
                 </div>
               </div>
-              <p>${l.description}</p>
+              <p>${unlocked ? l.description : `Unlock: ${req?.conditionText ?? 'Secret Achievement'}`}</p>
             </article>`;
         })
         .join('');
       const scrollsHtml = ALL_SCROLL_IDS.map((id) => {
         const sc = SCROLL_DEFINITIONS[id];
+        const unlocked = progression.isScrollUnlocked(id);
+        const req = !unlocked ? getUnlockForReward('scroll', id) : undefined;
         return `
-          <article class="codex-card" style="border-color:${sc.color}">
+          <article class="codex-card ${unlocked ? '' : 'is-locked'}" style="border-color:${unlocked ? sc.color : '#473e5c'}">
             <div class="codex-card-head">
               <img class="pixel-icon-img" src="${getScrollDataUrl(id)}" alt="${sc.name}" width="26" height="26" />
               <div>
-                <strong style="color:${sc.color}">${sc.name}</strong>
+                <strong style="color:${unlocked ? sc.color : '#9b91b0'}">${unlocked ? sc.name : `LOCKED: ${sc.name}`}</strong>
                 <small>${sc.isRune ? 'RUNE [F]' : 'SCROLL [F]'}</small>
               </div>
             </div>
-            <p>${sc.description}</p>
+            <p>${unlocked ? sc.description : `Unlock: ${req?.conditionText ?? 'Secret Achievement'}`}</p>
           </article>`;
       }).join('');
       bodyHtml = `
@@ -2215,6 +2361,90 @@ export class OverlayUI {
         <h2 class="codex-subhead">SCROLLS &amp; RUNES [F]</h2>
         <div class="codex-grid">${scrollsHtml}</div>
       `;
+    } else {
+      const stats = progression.getProfile().stats;
+      const pct = totalCount > 0 ? Math.round((unlockedCount / totalCount) * 100) : 0;
+      const sandboxOn = progression.isSandboxUnlockAll();
+      const filteredDefs =
+        this.secretsFilter === 'all'
+          ? UNLOCK_DEFINITIONS
+          : UNLOCK_DEFINITIONS.filter((u) => u.category === this.secretsFilter);
+
+      const categoryButtons: { id: 'all' | UnlockCategory; label: string }[] = [
+        { id: 'all', label: `ALL (${UNLOCK_DEFINITIONS.length})` },
+        { id: 'depths', label: `DEPTHS (${UNLOCK_DEFINITIONS.filter((u) => u.category === 'depths').length})` },
+        { id: 'victories', label: `VICTORIES (${UNLOCK_DEFINITIONS.filter((u) => u.category === 'victories').length})` },
+        { id: 'combat', label: `COMBAT (${UNLOCK_DEFINITIONS.filter((u) => u.category === 'combat').length})` },
+        { id: 'mastery', label: `MASTERY (${UNLOCK_DEFINITIONS.filter((u) => u.category === 'mastery').length})` },
+        { id: 'secrets', label: `SECRETS (${UNLOCK_DEFINITIONS.filter((u) => u.category === 'secrets').length})` },
+      ];
+
+      const rewardTypeLabels: Record<string, string> = {
+        character: 'BEHOLDER',
+        eye: 'EYE RAY',
+        lens: 'CENTRAL EYE',
+        scroll: 'SCROLL',
+        relic: 'RELIC',
+      };
+
+      const cardsHtml = filteredDefs
+        .map((u) => {
+          const isUnlocked = progression.isAchievementUnlocked(u.id);
+          return `
+            <article class="secret-card ${isUnlocked ? 'unlocked' : 'locked'}" style="--secret-col:${u.color}">
+              <div class="secret-card-top">
+                <span class="secret-type-pill" style="border-color:${u.color};color:${u.color}">${rewardTypeLabels[u.rewardType] ?? u.rewardType.toUpperCase()}</span>
+                <span class="secret-status-pill ${isUnlocked ? 'unlocked' : 'locked'}">${isUnlocked ? '&#9733; UNLOCKED' : 'LOCKED'}</span>
+              </div>
+              <strong class="secret-title">${u.name}</strong>
+              <div class="secret-reward" style="color:${u.color}">${u.rewardName}</div>
+              <p class="secret-cond">${u.conditionText}</p>
+            </article>`;
+        })
+        .join('');
+
+      bodyHtml = `
+        <div class="secrets-summary-box">
+          <div class="secrets-progress-head">
+            <div>
+              <strong>COMPENDIUM OF SECRETS</strong>
+              <span class="secrets-progress-sub">Accomplish feats across runs to permanently unlock new v2.0 Beholders, Eyes, Lenses, Scrolls &amp; Relics.</span>
+            </div>
+            <div class="secrets-progress-nums">
+              ${sandboxOn ? '<span class="sandbox-active-badge">SANDBOX: ALL UNLOCKED</span>' : ''}
+              <strong>${unlockedCount} / ${totalCount} (${pct}%)</strong>
+            </div>
+          </div>
+          <div class="secrets-progress-track">
+            <div class="secrets-progress-fill" style="width:${pct}%"></div>
+          </div>
+          <div class="secrets-stats-grid">
+            <div><span>RUNS</span><strong>${stats.runsStarted}</strong></div>
+            <div><span>VICTORIES</span><strong>${stats.runsWon}</strong></div>
+            <div><span>DEEPEST</span><strong>DEPTH ${stats.deepestFloor}</strong></div>
+            <div><span>FOES SLAIN</span><strong>${stats.totalKills}</strong></div>
+            <div><span>BOSSES</span><strong>${stats.bossesSlain}</strong></div>
+            <div><span>HERO PARTIES</span><strong>${stats.heroPartiesSlain}</strong></div>
+            <div><span>NO-HIT BOSS</span><strong>${stats.flawlessBosses}</strong></div>
+            <div><span>MARKS</span><strong>${progression.getTotalCompletionMarksCount()}</strong></div>
+          </div>
+        </div>
+
+        <div class="secrets-filter-row" role="group" aria-label="Filter Secrets by Category">
+          ${categoryButtons
+            .map(
+              (c) => `
+            <button
+              type="button"
+              class="secrets-filter-btn ${this.secretsFilter === c.id ? 'active' : ''}"
+              data-secret-filter="${c.id}"
+            >${c.label}</button>`,
+            )
+            .join('')}
+        </div>
+
+        <div class="secrets-grid">${cardsHtml}</div>
+      `;
     }
 
     this.codexDialog.innerHTML = `
@@ -2222,7 +2452,7 @@ export class OverlayUI {
         <header class="dialog-header">
           <div>
             <h1 id="codex-dialog-title">ARCANE GRIMOIRE &amp; COMPENDIUM</h1>
-            <p class="dialog-sub">Complete Tome of Beholder Eye Powers, Ocular Relics, Synergies &amp; Runes</p>
+            <p class="dialog-sub">Complete Tome of Beholder Eye Powers, Ocular Relics, Synergies, Runes &amp; Secrets</p>
           </div>
           <form method="dialog">
             <button type="submit" class="rpg-btn" autofocus>CLOSE [ESC]</button>
@@ -2233,7 +2463,8 @@ export class OverlayUI {
           <button type="button" role="tab" aria-selected="${this.codexTab === 'eyes'}" class="codex-tab ${this.codexTab === 'eyes' ? 'active' : ''}" data-tab="eyes">EYE POWERS (${ALL_EYE_IDS.length})</button>
           <button type="button" role="tab" aria-selected="${this.codexTab === 'relics'}" class="codex-tab ${this.codexTab === 'relics' ? 'active' : ''}" data-tab="relics">RELICS (${RELICS.length})</button>
           <button type="button" role="tab" aria-selected="${this.codexTab === 'synergies'}" class="codex-tab ${this.codexTab === 'synergies' ? 'active' : ''}" data-tab="synergies">SYNERGIES (${SYNERGY_RULES.length})</button>
-          <button type="button" role="tab" aria-selected="${this.codexTab === 'lenses'}" class="codex-tab ${this.codexTab === 'lenses' ? 'active' : ''}" data-tab="lenses">LENSES &amp; SCROLLS</button>
+          <button type="button" role="tab" aria-selected="${this.codexTab === 'lenses'}" class="codex-tab ${this.codexTab === 'lenses' ? 'active' : ''}" data-tab="lenses">LENSES &amp; SCROLLS (${Object.keys(CENTRAL_LENSES).length}/${ALL_SCROLL_IDS.length})</button>
+          <button type="button" role="tab" aria-selected="${this.codexTab === 'secrets'}" class="codex-tab secrets-tab-btn ${this.codexTab === 'secrets' ? 'active' : ''}" data-tab="secrets">&#9733; SECRETS (${unlockedCount}/${totalCount})</button>
         </nav>
 
         <div class="codex-body">${bodyHtml}</div>
@@ -2246,6 +2477,17 @@ export class OverlayUI {
         if (next && next !== this.codexTab) {
           this.callbacks.onUiClick();
           this.codexTab = next;
+          this.renderCodexContents();
+        }
+      });
+    });
+
+    this.codexDialog.querySelectorAll<HTMLButtonElement>('[data-secret-filter]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const next = btn.dataset.secretFilter as 'all' | UnlockCategory;
+        if (next && next !== this.secretsFilter) {
+          this.callbacks.onUiClick();
+          this.secretsFilter = next;
           this.renderCodexContents();
         }
       });

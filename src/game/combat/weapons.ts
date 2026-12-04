@@ -1,12 +1,14 @@
 import { CENTRAL_LENSES, EYE_DEFINITIONS } from '../../content/eyes';
-import { angleBetween, angleDiff, clamp, dist, pointToSegmentDistSq } from '../../engine/math';
+import { angleBetween, angleDiff, clamp, dist, pointToSegmentDistSq, wrapAngle } from '../../engine/math';
 import {
   getEffectiveDamageMult,
   getEffectiveFireRateMult,
   getSynergyPower,
   hasSynergy,
 } from '../beholder';
-import { getTentacleTip, snapTentaclesToPlayer } from '../tentacles';
+import { getTentacleTip, SLOT_ANGLES, snapTentaclesToPlayer } from '../tentacles';
+import { makePickup } from '../dungeon';
+import { progression } from '../progression';
 import {
   Enemy,
   EyeId,
@@ -18,7 +20,16 @@ import {
   ROOM_ROWS,
   TILE_SIZE,
 } from '../types';
-import { breakTile, damageEnemy, implodeGravityWell, raycastBeam, scorchMyceliumInRadius, triggerPetrifyShatter } from './damage';
+import {
+  breakTile,
+  damageEnemy,
+  detonatePyreMine,
+  detonateSporeMine,
+  implodeGravityWell,
+  raycastBeam,
+  scorchMyceliumInRadius,
+  triggerPetrifyShatter,
+} from './damage';
 import {
   getTileAtWorld,
   resolveSafeMuzzle,
@@ -36,6 +47,43 @@ export function fireEyeFromSlot(
   rawTipX: number,
   rawTipY: number,
   aimAngle: number,
+  damageScale = 1,
+): void {
+  const p = ctx.player;
+  const prevProjLen = ctx.projectiles.length;
+  let chromaticElem: 'burn' | 'chill' | 'bleed' | 'hex' | null = null;
+  if (p.stats.chromaticLens) {
+    p.chromaticShotCounter = (p.chromaticShotCounter ?? 0) + 1;
+    if (p.chromaticShotCounter >= 4) {
+      p.chromaticShotCounter = 0;
+      const elems: Array<'burn' | 'chill' | 'bleed' | 'hex'> = ['burn', 'chill', 'bleed', 'hex'];
+      const idx = (p.chromaticElementIndex ?? 0) % elems.length;
+      p.chromaticElementIndex = (idx + 1) % elems.length;
+      chromaticElem = elems[idx];
+      p.chromaticActiveBeamElem = chromaticElem;
+    }
+  }
+  try {
+    fireEyeFromSlotInner(ctx, _slotIndex, eyeId, tier, rawTipX, rawTipY, aimAngle, damageScale);
+    if (chromaticElem) {
+      for (let j = prevProjLen; j < ctx.projectiles.length; j++) {
+        ctx.projectiles[j].chromaticEffect = chromaticElem;
+      }
+    }
+  } finally {
+    p.chromaticActiveBeamElem = null;
+  }
+}
+
+function fireEyeFromSlotInner(
+  ctx: CombatContext,
+  _slotIndex: number,
+  eyeId: EyeId,
+  tier: 1 | 2 | 3,
+  rawTipX: number,
+  rawTipY: number,
+  aimAngle: number,
+  damageScale = 1,
 ): void {
   const safeMuzzle = resolveSafeMuzzle(
     ctx.room,
@@ -50,7 +98,7 @@ export function fireEyeFromSlot(
   const def = EYE_DEFINITIONS[eyeId];
   const dmgMult = getEffectiveDamageMult(ctx.player);
   const tierDmgScale = tier === 1 ? 1 : tier === 2 ? 1.38 : 1.78;
-  const dmg = def.baseDamage * dmgMult * tierDmgScale;
+  const dmg = def.baseDamage * dmgMult * tierDmgScale * damageScale;
   const range = def.range * ctx.player.stats.rangeMult;
   const synPow = getSynergyPower(ctx.player);
   const split = ctx.player.stats.splitShot;
@@ -61,6 +109,7 @@ export function fireEyeFromSlot(
   // 1. AMBER OPTIC — Crisp Bolt (+ Prismatic Volley bounces when adjacent to Mirror!)
   if (eyeId === 'amber') {
     const count = (tier >= 3 ? 2 : 1) + (split ? 1 : 0);
+    const boltDmg = tier >= 3 ? dmg * 0.68 : dmg;
     const spread = 0.14;
     const prismBounces = hasSynergy(ctx.player, 'prismatic_volley') ? 3 : 0;
     for (let i = 0; i < count; i++) {
@@ -72,7 +121,7 @@ export function fireEyeFromSlot(
         tipY,
         aimAngle + off,
         spd,
-        dmg,
+        boltDmg,
         def.color,
         def.coreColor,
         (range * (prismBounces > 0 ? 1.45 : 1)) / spd,
@@ -120,6 +169,19 @@ export function fireEyeFromSlot(
             ctx.sound.playSynergyProc();
             ctx.particles.spawnShockwave(pool.x, pool.y, pool.radius + 8, '#ffb833', 0.25);
             ctx.particles.spawnText(pool.x, pool.y - 12, 'NAPALM!', '#ffd452', 0.75);
+          }
+        }
+      }
+    }
+
+    // Synergy: Flash Mycosis (Cinder flames ignite drifting Mycelial Cap puffballs!)
+    if (hasSynergy(ctx.player, 'flash_mycosis')) {
+      for (const pr of ctx.projectiles) {
+        if (pr.sporeMine) {
+          const hit = pointToSegmentDistSq(pr.x, pr.y, tipX, tipY, endPos.x, endPos.y);
+          if (hit.distSq <= (pr.radius + width + 10) * (pr.radius + width + 10)) {
+            pr.life = 0;
+            detonateSporeMine(ctx, pr, true);
           }
         }
       }
@@ -181,9 +243,10 @@ export function fireEyeFromSlot(
     return;
   }
 
-  // 4. BILE GLAND — Parabolic Acid Lob over rocks!
+  // 4. BILE GLAND — Parabolic Acid Lob over rocks (lands right on your crosshair up to max range!)
   if (eyeId === 'bile') {
-    const lobDist = clamp(range * 0.72, 70, 180);
+    const cursorDist = dist(tipX, tipY, ctx.player.aimX, ctx.player.aimY);
+    const lobDist = clamp(cursorDist > 24 ? cursorDist : range * 0.72, 48, range * 0.92);
     const targetX = clamp(tipX + Math.cos(aimAngle) * lobDist, ROOM_OFFSET_X + 18, ROOM_OFFSET_X + ROOM_INNER_W - 18);
     const targetY = clamp(tipY + Math.sin(aimAngle) * lobDist, ROOM_OFFSET_Y + 18, ROOM_OFFSET_Y + ROOM_INNER_H - 18);
     spawnPlayerLobProjectile(ctx, tipX, tipY, targetX, targetY, dmg, def.color, def.coreColor, tier);
@@ -466,6 +529,7 @@ export function fireEyeFromSlot(
   // 13. SOLAR CORONA — Piercing Returning Boomerang Solar Saw-Disc!
   if (eyeId === 'nova') {
     const count = (tier >= 3 ? 2 : 1) + (split ? 1 : 0);
+    const discDmg = tier >= 3 ? dmg * 0.72 : dmg;
     const spd = def.projSpeed * ctx.player.stats.projSpeedMult;
     const maxDist = clamp(range * 0.8, 110, 230);
     for (let i = 0; i < count; i++) {
@@ -476,7 +540,7 @@ export function fireEyeFromSlot(
         tipY,
         aimAngle + off,
         spd,
-        dmg,
+        discDmg,
         def.color,
         def.coreColor,
         2.6,
@@ -698,7 +762,7 @@ export function fireEyeFromSlot(
 
   // 20. HALO SENTINEL — Orbiting Guardian Spheres that slice foes & block enemy bullets!
   if (eyeId === 'halo') {
-    const maxOrbs = tier >= 3 ? 6 : 4;
+    const maxOrbs = tier >= 3 ? 5 : 3;
     const existing = ctx.projectiles.filter((p) => p.fromPlayer && p.orbital);
     const sawring = hasSynergy(ctx.player, 'orbital_chainsaw');
     const orbCount = tier >= 3 ? 2 : 1;
@@ -743,9 +807,511 @@ export function fireEyeFromSlot(
         angularSpeed: (sawring ? 4.8 : 3.2) * dir,
         blocksLeft: tier >= 2 ? 2 : 1,
         zapTimer: 0.45,
-        hitResetTimer: 0.34,
+        hitResetTimer: 0.48,
       };
     }
+    return;
+  }
+
+  // 21. GILDED IRIS (midas) — Piercing Golden Coin-Ray branding foes Gilded!
+  if (eyeId === 'midas') {
+    const count = (tier >= 3 ? 2 : 1) + (split ? 1 : 0);
+    const boltDmg = tier >= 3 ? dmg * 0.68 : dmg;
+    const spd = def.projSpeed * ctx.player.stats.projSpeedMult;
+    for (let i = 0; i < count; i++) {
+      const off = count === 1 ? 0 : (i - (count - 1) / 2) * 0.14;
+      const pr = spawnPlayerProjectile(
+        ctx,
+        tipX,
+        tipY,
+        aimAngle + off,
+        spd,
+        boltDmg,
+        def.color,
+        def.coreColor,
+        range / spd,
+        'midas',
+        tier,
+        0,
+        true,
+        45,
+      );
+      pr.isMidasCoin = true;
+      pr.radius = tier >= 2 ? 5.0 : 4.2;
+    }
+    return;
+  }
+
+  // 22. MYCELIAL CAP (spore) — Drifting Bioluminescent Spore Puffball Mines!
+  if (eyeId === 'spore') {
+    const existingMines = ctx.projectiles.filter((p) => p.fromPlayer && p.sporeMine);
+    if (existingMines.length >= 6) {
+      const oldest = existingMines[0];
+      oldest.life = 0;
+      detonateSporeMine(ctx, oldest, false);
+    }
+    const count = (tier >= 3 ? 2 : 1) + (split ? 1 : 0);
+    const mineDmg = tier >= 3 ? dmg * 0.68 : dmg;
+    const spd = def.projSpeed * ctx.player.stats.projSpeedMult;
+    for (let i = 0; i < count; i++) {
+      const off = count === 1 ? 0 : (i - (count - 1) / 2) * 0.24;
+      const pr = spawnPlayerProjectile(
+        ctx,
+        tipX,
+        tipY,
+        aimAngle + off,
+        spd,
+        mineDmg,
+        def.color,
+        def.coreColor,
+        2.5,
+        'spore',
+        tier,
+        1,
+        false,
+        35,
+      );
+      pr.radius = tier >= 2 ? 6.2 : 5.2;
+      pr.sporeMine = {
+        armed: false,
+        armTimer: 0.22,
+        blastRadius: tier >= 2 ? 52 : 42,
+        tier,
+      };
+    }
+    return;
+  }
+
+  // 23. BROOD LARVA (parasite) — Homing Ocular Grubs that Latch & Hatch on Death!
+  if (eyeId === 'parasite') {
+    const count = (tier >= 3 ? 2 : 1) + (split ? 1 : 0);
+    const larvaDmg = tier >= 3 ? dmg * 0.68 : dmg;
+    const spd = def.projSpeed * ctx.player.stats.projSpeedMult;
+    for (let i = 0; i < count; i++) {
+      const off = count === 1 ? 0 : (i - (count - 1) / 2) * 0.22;
+      const pr = spawnPlayerProjectile(
+        ctx,
+        tipX,
+        tipY,
+        aimAngle + off,
+        spd,
+        larvaDmg,
+        def.color,
+        def.coreColor,
+        1.75,
+        'parasite',
+        tier,
+        1,
+        false,
+        25,
+      );
+      pr.homing = true;
+      pr.isParasiteLarva = true;
+      pr.radius = 4.2;
+    }
+    return;
+  }
+
+  // 24. REFRACTED LANCE (prism_lance) — Instant Shield-Piercing Rail-Lance Splitting Off Walls!
+  if (eyeId === 'prism_lance') {
+    const endPos = raycastBeam(ctx, tipX, tipY, aimAngle, range, tier >= 3, false);
+    const width = (tier >= 2 ? 6 : 4.5) * (ctx.player.stats.glassLens ? 1.3 : 1);
+    ctx.beams.push({
+      x1: tipX,
+      y1: tipY,
+      x2: endPos.x,
+      y2: endPos.y,
+      color: def.color,
+      coreColor: '#ffffff',
+      width,
+      life: 0.2,
+      maxLife: 0.2,
+    });
+    ctx.particles.spawnShockwave(endPos.x, endPos.y, 20, '#ff94e8', 0.18);
+    ctx.particles.spawnBurst(endPos.x, endPos.y, 8, '#6bf0ff', 28, 95, 0.14, 0.32, 2);
+
+    for (const e of ctx.room.enemies) {
+      if (e.hp <= 0 || e.submergeTimer > 0) continue;
+      const seg = pointToSegmentDistSq(e.x, e.y, tipX, tipY, endPos.x, endPos.y);
+      if (seg.distSq <= (e.radius + width + 2) * (e.radius + width + 2)) {
+        damageEnemy(ctx, e, dmg, def.color, aimAngle, 45, 'prism_lance', tier);
+      }
+    }
+
+    // Refracted sub-beams bouncing back from impact point!
+    const backAng = aimAngle + Math.PI;
+    const subAngles = tier >= 2 ? [-0.62, 0, 0.62] : [-0.58, 0.58];
+    const subCols = ['#ff70e0', '#ffe066', '#6bf0ff'];
+    for (let s = 0; s < subAngles.length; s++) {
+      const sa = backAng + subAngles[s];
+      const sx = clamp(endPos.x + Math.cos(sa) * 5, ROOM_OFFSET_X + 4, ROOM_OFFSET_X + ROOM_INNER_W - 4);
+      const sy = clamp(endPos.y + Math.sin(sa) * 5, ROOM_OFFSET_Y + 4, ROOM_OFFSET_Y + ROOM_INNER_H - 4);
+      const subEnd = raycastBeam(ctx, sx, sy, sa, 165, false, false);
+      ctx.beams.push({
+        x1: sx,
+        y1: sy,
+        x2: subEnd.x,
+        y2: subEnd.y,
+        color: subCols[s % subCols.length],
+        coreColor: '#ffffff',
+        width: 2.8,
+        life: 0.16,
+        maxLife: 0.16,
+      });
+      for (const e of ctx.room.enemies) {
+        if (e.hp <= 0 || e.submergeTimer > 0) continue;
+        const seg = pointToSegmentDistSq(e.x, e.y, sx, sy, subEnd.x, subEnd.y);
+        if (seg.distSq <= (e.radius + 5) * (e.radius + 5)) {
+          damageEnemy(ctx, e, dmg * 0.48, subCols[s % subCols.length], sa, 25, 'prism_lance', tier);
+        }
+      }
+    }
+
+    // Synergy: Prism Railgun (prism_lance + mirror) splits off the wall into 4 ricocheting prism darts!
+    if (hasSynergy(ctx.player, 'prism_railgun')) {
+      ctx.sound.playSynergyProc();
+      for (let d = 0; d < 4; d++) {
+        const da = backAng + (d - 1.5) * 0.42;
+        const dart = spawnPlayerProjectile(
+          ctx,
+          endPos.x + Math.cos(da) * 6,
+          endPos.y + Math.sin(da) * 6,
+          da,
+          290,
+          dmg * 0.42 * synPow,
+          '#8cf5ff',
+          '#ffffff',
+          0.95,
+          'mirror',
+          tier,
+          3,
+          false,
+          25,
+        );
+        dart.bounceDmgScale = 1.35;
+      }
+    }
+    return;
+  }
+
+  // 25. PARADOX ECHO (echo_orb) — Fires Immediate Orb + Leaves Hovering Temporal Afterimage Replay!
+  if (eyeId === 'echo_orb') {
+    const spd = def.projSpeed * ctx.player.stats.projSpeedMult;
+    const astral = hasSynergy(ctx.player, 'astral_echoes');
+    const infinite = hasSynergy(ctx.player, 'infinite_loop');
+    const count = split ? 2 : 1;
+    const travelLife = range / spd;
+
+    for (let i = 0; i < count; i++) {
+      const off = count === 1 ? 0 : (i - 0.5) * 0.14;
+      const fireAng = aimAngle + off;
+      const primary = spawnPlayerProjectile(
+        ctx,
+        tipX,
+        tipY,
+        fireAng,
+        spd,
+        dmg,
+        def.color,
+        def.coreColor,
+        travelLife,
+        'echo_orb',
+        tier,
+        0,
+        tier >= 2,
+        45,
+      );
+      primary.radius = 4.6;
+      primary.ignoreObstacles = astral;
+      primary.ignoreShield = astral;
+      primary.dropsStasis = infinite;
+
+      const echoCount = (tier >= 3 ? 2 : 1) + (infinite ? 1 : 0);
+      const echoDmgScale = tier >= 3 ? 0.65 : tier >= 2 ? 0.85 : 0.72;
+      for (let k = 0; k < echoCount; k++) {
+        const wait = (tier >= 3 ? 0.4 : 0.52) * (k + 1);
+        const ghost = spawnPlayerProjectile(
+          ctx,
+          tipX,
+          tipY,
+          fireAng,
+          0,
+          dmg * echoDmgScale,
+          '#b3d4ff',
+          '#ffffff',
+          wait + travelLife,
+          'echo_orb',
+          tier,
+          0,
+          tier >= 2,
+          35,
+        );
+        ghost.radius = 4.4;
+        ghost.ignoreObstacles = astral;
+        ghost.ignoreShield = astral;
+        ghost.echoGhost = {
+          waitTimer: wait,
+          launchVx: Math.cos(fireAng) * spd,
+          launchVy: Math.sin(fireAng) * spd,
+          dropStasis: infinite,
+        };
+      }
+    }
+    return;
+  }
+
+  // 26. QUASAR WHIP (quasar) — Sweeping Midrange Piercing Crescent Plasma Cleave!
+  if (eyeId === 'quasar') {
+    const count = (tier >= 3 ? 2 : 1) + (split ? 1 : 0);
+    const waveDmg = tier >= 3 ? dmg * 0.68 : dmg;
+    const spd = def.projSpeed * ctx.player.stats.projSpeedMult;
+    for (let i = 0; i < count; i++) {
+      const off = count === 1 ? 0 : (i - (count - 1) / 2) * 0.24;
+      const pr = spawnPlayerProjectile(
+        ctx,
+        tipX,
+        tipY,
+        aimAngle + off,
+        spd,
+        waveDmg,
+        def.color,
+        def.coreColor,
+        (range * 0.92) / spd,
+        'quasar',
+        tier,
+        0,
+        true,
+        65,
+      );
+      pr.isQuasarWave = true;
+      pr.ignoreObstacles = true;
+      pr.radius = tier >= 2 ? 12.5 : 10.0;
+    }
+    return;
+  }
+
+  // 27. PYRE MINE (cinder_mine) — Armed Proximity Fire-Mine Blasting Radial Shrapnel!
+  if (eyeId === 'cinder_mine') {
+    const existingMines = ctx.projectiles.filter((p) => p.fromPlayer && p.pyreMine);
+    if (existingMines.length >= 6) {
+      const oldest = existingMines[0];
+      oldest.life = 0;
+      detonatePyreMine(ctx, oldest);
+    }
+    const count = (tier >= 3 ? 2 : 1) + (split ? 1 : 0);
+    const mineDmg = tier >= 3 ? dmg * 0.68 : dmg;
+    const spd = def.projSpeed * ctx.player.stats.projSpeedMult;
+    for (let i = 0; i < count; i++) {
+      const off = count === 1 ? 0 : (i - (count - 1) / 2) * 0.28;
+      const pr = spawnPlayerProjectile(
+        ctx,
+        tipX,
+        tipY,
+        aimAngle + off,
+        spd,
+        mineDmg,
+        def.color,
+        def.coreColor,
+        2.8,
+        'cinder_mine',
+        tier,
+        1,
+        false,
+        85,
+      );
+      pr.radius = 5.4;
+      pr.pyreMine = {
+        armed: false,
+        armTimer: 0.22,
+        blastRadius: tier >= 2 ? 56 : 46,
+        shrapnelCount: tier >= 2 ? 6 : 4,
+        tier,
+      };
+    }
+    return;
+  }
+
+  // 28. TETHER HOOK (vortex_chain) — Spectral Harpoon Yanking Foes & Soul-Linking Pairs!
+  if (eyeId === 'vortex_chain') {
+    const count = split ? 2 : 1;
+    const spd = def.projSpeed * ctx.player.stats.projSpeedMult;
+    for (let i = 0; i < count; i++) {
+      const off = count === 1 ? 0 : (i - 0.5) * 0.14;
+      const pr = spawnPlayerProjectile(
+        ctx,
+        tipX,
+        tipY,
+        aimAngle + off,
+        spd,
+        dmg,
+        def.color,
+        def.coreColor,
+        range / spd,
+        'vortex_chain',
+        tier,
+        0,
+        tier >= 2,
+        0,
+      );
+      pr.isTetherHook = true;
+      pr.radius = 4.8;
+    }
+    return;
+  }
+
+  // 29. SERAPHIC FLARE (seraph) — Instant Vertical Celestial Light Pillar Ignoring Cover & Shields!
+  if (eyeId === 'seraph') {
+    let target: Enemy | null = null;
+    let bestScore = Infinity;
+    for (const e of ctx.room.enemies) {
+      if (e.hp <= 0 || e.spawnTimer > 0 || e.submergeTimer > 0) continue;
+      const d = dist(ctx.player.x, ctx.player.y, e.x, e.y);
+      if (d > range) continue;
+      const angDelta = angleDiff(aimAngle, angleBetween(ctx.player.x, ctx.player.y, e.x, e.y));
+      const score = d + angDelta * 120;
+      if (score < bestScore) {
+        bestScore = score;
+        target = e;
+      }
+    }
+    const tx = target
+      ? target.x
+      : clamp(ctx.player.aimX, ROOM_OFFSET_X + 20, ROOM_OFFSET_X + ROOM_INNER_W - 20);
+    const ty = target
+      ? target.y
+      : clamp(ctx.player.aimY, ROOM_OFFSET_Y + 20, ROOM_OFFSET_Y + ROOM_INNER_H - 20);
+    const pillarR = tier >= 2 ? 46 : 36;
+    const eclipse = hasSynergy(ctx.player, 'eclipse_judgment');
+
+    ctx.beams.push({
+      x1: tx,
+      y1: ROOM_OFFSET_Y - 26,
+      x2: tx,
+      y2: ty,
+      color: eclipse ? '#d996ff' : def.color,
+      coreColor: '#ffffff',
+      width: tier >= 2 ? 15 : 11,
+      life: 0.24,
+      maxLife: 0.24,
+    });
+    ctx.particles.spawnShockwave(tx, ty, pillarR, eclipse ? '#c77dff' : '#fff099', 0.3);
+    ctx.particles.spawnBurst(tx, ty, 16, '#fff4b8', 25, 110, 0.16, 0.42, 2);
+
+    const smiteDmg = dmg * (eclipse ? 1.45 * synPow : 1.0);
+    for (const e of ctx.room.enemies) {
+      if (e.hp <= 0 || e.submergeTimer > 0) continue;
+      if (dist(tx, ty, e.x, e.y) <= pillarR + e.radius) {
+        damageEnemy(ctx, e, smiteDmg, eclipse ? '#d996ff' : '#fff099', angleBetween(tx, ty, e.x, e.y), 35, 'seraph', tier);
+        if (tier >= 2) {
+          e.armorMeltTimer = Math.max(e.armorMeltTimer, 3.0);
+          e.blindTimer = Math.max(e.blindTimer, 2.5);
+          e.shieldActive = false;
+        }
+        if (eclipse) {
+          e.nullifiedTimer = Math.max(e.nullifiedTimer, 3.0);
+        }
+      }
+    }
+
+    if (tier >= 3) {
+      for (let k = 0; k < 4; k++) {
+        const a = (k / 4) * Math.PI * 2 + 0.4;
+        const sp = spawnPlayerProjectile(
+          ctx,
+          tx,
+          ty,
+          a,
+          245,
+          dmg * 0.42,
+          '#fff099',
+          '#ffffff',
+          0.48,
+          'seraph',
+          1,
+          0,
+          true,
+          25,
+        );
+        sp.ignoreObstacles = true;
+        sp.radius = 3.4;
+        if (target) sp.hitEnemyIds.add(target.id);
+      }
+    }
+    return;
+  }
+
+  // 30. ABYSSAL FANG (abyss_maw) — Chomping Spectral Jaw Executing Low-HP Foes + Blood-Frenzy!
+  if (eyeId === 'abyss_maw') {
+    const count = split ? 2 : 1;
+    const spd = def.projSpeed * ctx.player.stats.projSpeedMult;
+    for (let i = 0; i < count; i++) {
+      const off = count === 1 ? 0 : (i - 0.5) * 0.18;
+      const pr = spawnPlayerProjectile(
+        ctx,
+        tipX,
+        tipY,
+        aimAngle + off,
+        spd,
+        dmg,
+        def.color,
+        def.coreColor,
+        range / spd,
+        'abyss_maw',
+        tier,
+        0,
+        true,
+        55,
+      );
+      pr.isAbyssFang = true;
+      pr.ignoreObstacles = tier >= 3;
+      pr.radius = tier >= 2 ? 9.5 : 7.8;
+    }
+  }
+}
+
+function triggerBloodEclipseRing(ctx: CombatContext, isInitial: boolean): void {
+  const p = ctx.player;
+  const dmgMult = getEffectiveDamageMult(p);
+  const ringR = isInitial ? 155 : 145;
+  const ringDmg = (isInitial ? 28 : 15) * dmgMult;
+  ctx.particles.spawnShockwave(p.x, p.y - 4, ringR, isInitial ? '#e63946' : '#ff6b78', 0.36);
+  ctx.particles.spawnBurst(p.x, p.y - 4, isInitial ? 24 : 14, '#ff4d63', 45, 165, 0.18, 0.45, 2);
+
+  if (!p.bloodEclipseHitIds) p.bloodEclipseHitIds = new Set<number>();
+  let struckBoss = false;
+  for (const e of ctx.room.enemies) {
+    if (e.hp <= 0 || e.submergeTimer > 0) continue;
+    if (dist(p.x, p.y, e.x, e.y) <= ringR + e.radius) {
+      p.bloodEclipseHitIds.add(e.id);
+      if (e.isBoss) struckBoss = true;
+      const a = angleBetween(p.x, p.y, e.x, e.y);
+      e.bleedTimer = Math.max(e.bleedTimer, 3.6);
+      e.bleedDps = Math.max(e.bleedDps, 7.5 * dmgMult);
+      damageEnemy(ctx, e, ringDmg, '#ff4d63', a, 65, 'leech');
+      ctx.beams.push({
+        x1: e.x,
+        y1: e.y,
+        x2: p.x,
+        y2: p.y - 6,
+        color: '#e63946',
+        coreColor: '#ff9ea6',
+        width: 2.5,
+        life: 0.22,
+        maxLife: 0.22,
+      });
+    }
+  }
+
+  if (!p.bloodEclipseHealed && (p.bloodEclipseHitIds.size >= 4 || struckBoss)) {
+    p.bloodEclipseHealed = true;
+    if (p.redHp < p.maxRedHp) {
+      p.redHp = Math.min(p.maxRedHp, p.redHp + 1);
+      ctx.particles.spawnText(p.x, p.y - 26, 'ECLIPSE +1/2 HP!', '#ff6b78', 0.95);
+    } else {
+      p.astralHp = Math.min(12, p.astralHp + 1);
+      ctx.particles.spawnText(p.x, p.y - 26, 'ECLIPSE SHIELD!', '#7ae8ff', 0.95);
+    }
+    ctx.sound.playPickup(false);
   }
 }
 
@@ -753,116 +1319,143 @@ export function activateCentralEye(ctx: CombatContext): void {
   const p = ctx.player;
   if (p.centralCharge < p.centralMaxCharge || p.centralActiveTimer > 0) return;
   const lens = CENTRAL_LENSES[p.centralLens];
+  const overcharged = Boolean(p.centralOvercharge);
+  p.centralOvercharge = false;
+
+  const isSustainedLens =
+    p.centralLens === 'antimagic' ||
+    p.centralLens === 'prism' ||
+    p.centralLens === 'phase_rift' ||
+    p.centralLens === 'chronostasis' ||
+    p.centralLens === 'mirror_clone';
+  const duration = overcharged && isSustainedLens ? lens.duration * 1.6 : lens.duration;
+  const casts = overcharged ? 2 : 1;
+
   p.centralCharge = 0;
-  p.centralActiveTimer = lens.duration;
-  p.centralMaxActiveTimer = lens.duration;
+  p.centralActiveTimer = duration;
+  p.centralMaxActiveTimer = duration;
   p.centralAimAngle = p.aimAngle;
+  progression.recordEvent({ type: 'central_eye_cast' });
 
   ctx.sound.playCentralEye(p.centralLens);
-  ctx.shake = Math.max(ctx.shake, p.centralLens === 'cataclysm' ? 9.5 : 4.8);
+  ctx.shake = Math.max(ctx.shake, p.centralLens === 'cataclysm' || p.centralLens === 'tectonic_gaze' ? 9.5 : 5.0);
   ctx.particles.spawnShockwave(p.x, p.y - 6, p.centralLens === 'chronostasis' ? 230 : 48, lens.color, 0.34);
-  ctx.particles.spawnText(p.x, p.y - 24, lens.name.toUpperCase(), lens.color, 1.0);
+  ctx.particles.spawnText(
+    p.x,
+    p.y - 24,
+    overcharged ? `2X ${lens.name.toUpperCase()}!` : lens.name.toUpperCase(),
+    overcharged ? '#fff08a' : lens.color,
+    1.05,
+  );
+  if (overcharged) {
+    ctx.particles.spawnShockwave(p.x, p.y - 6, 84, '#ffe880', 0.42);
+    ctx.sound.playSynergyProc();
+  }
 
   const dmgMult = getEffectiveDamageMult(p);
 
   if (p.centralLens === 'gorgon') {
-    const coneHalf = p.stats.thirdEyeCrown ? 0.65 : 0.48;
-    const coneRange = 220 * p.stats.rangeMult;
-    for (const e of ctx.room.enemies) {
-      if (e.hp <= 0) continue;
-      const d = dist(p.x, p.y, e.x, e.y);
-      const a = angleBetween(p.x, p.y, e.x, e.y);
-      if (d <= coneRange && angleDiff(p.centralAimAngle, a) <= coneHalf) {
-        if (e.petrifiedTimer > 0) {
-          damageEnemy(ctx, e, 58 * dmgMult, '#fff3d1', a, 120, 'ossuary');
-          triggerPetrifyShatter(ctx, e);
-        } else {
-          e.petrifiedTimer = e.isBoss ? 1.6 : 4.5;
-          e.calcify = 100;
-          damageEnemy(ctx, e, 24 * dmgMult, '#9effcc', a, 60, 'ossuary');
+    for (let castIdx = 0; castIdx < casts; castIdx++) {
+      const coneHalf = p.stats.thirdEyeCrown ? 0.65 : 0.48;
+      const coneRange = 220 * p.stats.rangeMult;
+      for (const e of ctx.room.enemies) {
+        if (e.hp <= 0) continue;
+        const d = dist(p.x, p.y, e.x, e.y);
+        const a = angleBetween(p.x, p.y, e.x, e.y);
+        if (d <= coneRange && angleDiff(p.centralAimAngle, a) <= coneHalf) {
+          if (e.petrifiedTimer > 0) {
+            damageEnemy(ctx, e, 58 * dmgMult, '#fff3d1', a, 120, 'ossuary');
+            triggerPetrifyShatter(ctx, e);
+          } else {
+            e.petrifiedTimer = e.isBoss ? 1.6 : 4.5;
+            e.calcify = 100;
+            damageEnemy(ctx, e, 24 * dmgMult, '#9effcc', a, 60, 'ossuary');
+          }
         }
       }
-    }
-    // Blind Oracle synergy: Gorgon's Stare hatches 2 homing Brood Gazers from the petrifying flash!
-    for (let k = -1; k <= 1; k += 2) {
-      const gz = spawnPlayerProjectile(
-        ctx,
-        p.x + Math.cos(p.centralAimAngle + k * 0.45) * 14,
-        p.y - 6 + Math.sin(p.centralAimAngle + k * 0.45) * 14,
-        p.centralAimAngle + k * 0.35,
-        165,
-        14 * dmgMult,
-        '#72f2b3',
-        '#ffffff',
-        2.3,
-        'hive',
-        2,
-        1,
-        false,
-        35,
-      );
-      gz.homing = true;
-      gz.isGazerSummon = true;
+      // Blind Oracle synergy: Gorgon's Stare hatches 2 homing Brood Gazers from the petrifying flash!
+      for (let k = -1; k <= 1; k += 2) {
+        const gz = spawnPlayerProjectile(
+          ctx,
+          p.x + Math.cos(p.centralAimAngle + k * 0.45) * 14,
+          p.y - 6 + Math.sin(p.centralAimAngle + k * 0.45) * 14,
+          p.centralAimAngle + k * 0.35 + castIdx * 0.14,
+          165,
+          14 * dmgMult,
+          '#72f2b3',
+          '#ffffff',
+          2.3,
+          'hive',
+          2,
+          1,
+          false,
+          35,
+        );
+        gz.homing = true;
+        gz.isGazerSummon = true;
+      }
     }
   } else if (p.centralLens === 'cataclysm') {
-    // CINDERMAW — PYROCLASM NOVA: 360-degree volcanic detonation shattering rocks, clearing bullets & dropping Napalm!
-    const blastR = 128;
-    ctx.particles.spawnShockwave(p.x, p.y, blastR, '#ff6624', 0.42);
-    ctx.particles.spawnShockwave(p.x, p.y, blastR * 0.62, '#ffe066', 0.3);
-    ctx.particles.spawnBurst(p.x, p.y, 42, '#ff6a1f', 60, 210, 0.24, 0.62, 3);
-    ctx.particles.spawnBurst(p.x, p.y, 24, '#ffe880', 40, 150, 0.2, 0.48, 2);
-    ctx.particles.addDecal(ctx.room.decals, p.x, p.y, 'scorch', '#26100a', 26);
-    scorchMyceliumInRadius(ctx, p.x, p.y, blastR);
+    for (let castIdx = 0; castIdx < casts; castIdx++) {
+      // CINDERMAW — PYROCLASM NOVA: 360-degree volcanic detonation shattering rocks, clearing bullets & dropping Napalm!
+      const blastR = castIdx === 0 ? 128 : 148;
+      ctx.particles.spawnShockwave(p.x, p.y, blastR, '#ff6624', 0.42);
+      ctx.particles.spawnShockwave(p.x, p.y, blastR * 0.62, '#ffe066', 0.3);
+      ctx.particles.spawnBurst(p.x, p.y, 38, '#ff6a1f', 60, 210, 0.24, 0.62, 3);
+      ctx.particles.spawnBurst(p.x, p.y, 20, '#ffe880', 40, 150, 0.2, 0.48, 2);
+      ctx.particles.addDecal(ctx.room.decals, p.x, p.y, 'scorch', '#26100a', 26);
+      scorchMyceliumInRadius(ctx, p.x, p.y, blastR);
 
-    // Vaporize all enemy bullets inside blast radius!
-    for (let i = ctx.projectiles.length - 1; i >= 0; i--) {
-      const pr = ctx.projectiles[i];
-      if (!pr.fromPlayer && dist(p.x, p.y, pr.x, pr.y) <= blastR) {
-        ctx.particles.spawnBurst(pr.x, pr.y, 5, '#ffaa44', 20, 75, 0.12, 0.26, 2);
-        ctx.projectiles.splice(i, 1);
-      }
-    }
-
-    // Shatter rocks, urns, barrels & reveal Secret Walls!
-    for (let r = 0; r < ROOM_ROWS; r++) {
-      for (let c = 0; c < ROOM_COLS; c++) {
-        const tx = ROOM_OFFSET_X + c * TILE_SIZE + TILE_SIZE / 2;
-        const ty = ROOM_OFFSET_Y + r * TILE_SIZE + TILE_SIZE / 2;
-        if (dist(p.x, p.y, tx, ty) <= 118) {
-          breakTile(ctx, c, r, true);
+      // Vaporize all enemy bullets inside blast radius!
+      for (let i = ctx.projectiles.length - 1; i >= 0; i--) {
+        const pr = ctx.projectiles[i];
+        if (!pr.fromPlayer && dist(p.x, p.y, pr.x, pr.y) <= blastR) {
+          ctx.particles.spawnBurst(pr.x, pr.y, 5, '#ffaa44', 20, 75, 0.12, 0.26, 2);
+          ctx.projectiles.splice(i, 1);
         }
       }
-    }
-    revealNearbySecretDoors(ctx, p.x, p.y, 118);
 
-    // Massive volcanic damage + heavy Ignite on all nearby foes!
-    for (const e of ctx.room.enemies) {
-      if (e.hp <= 0 || e.submergeTimer > 0) continue;
-      if (dist(p.x, p.y, e.x, e.y) <= blastR + e.radius) {
-        const a = angleBetween(p.x, p.y, e.x, e.y);
-        damageEnemy(ctx, e, 44 * dmgMult, '#ff8533', a, 175, 'cinder');
-        e.igniteTimer = Math.max(e.igniteTimer, 4.2);
-        e.igniteDps = Math.max(e.igniteDps, 10 * dmgMult);
-        e.shieldActive = false;
+      // Shatter rocks, urns, barrels & reveal Secret Walls!
+      for (let r = 0; r < ROOM_ROWS; r++) {
+        for (let c = 0; c < ROOM_COLS; c++) {
+          const tx = ROOM_OFFSET_X + c * TILE_SIZE + TILE_SIZE / 2;
+          const ty = ROOM_OFFSET_Y + r * TILE_SIZE + TILE_SIZE / 2;
+          if (dist(p.x, p.y, tx, ty) <= 118) {
+            breakTile(ctx, c, r, true);
+          }
+        }
       }
-    }
+      revealNearbySecretDoors(ctx, p.x, p.y, 118);
 
-    // Drop 3 friendly scorching Napalm patches around Cindermaw!
-    for (let k = 0; k < 3; k++) {
-      const a = p.centralAimAngle + (k * Math.PI * 2) / 3;
-      const nx = clamp(p.x + Math.cos(a) * 44, ROOM_OFFSET_X + 20, ROOM_OFFSET_X + ROOM_INNER_W - 20);
-      const ny = clamp(p.y + Math.sin(a) * 38, ROOM_OFFSET_Y + 20, ROOM_OFFSET_Y + ROOM_INNER_H - 20);
-      ctx.pools.push({
-        x: nx,
-        y: ny,
-        radius: 26,
-        kind: 'napalm',
-        life: 4.5,
-        maxLife: 4.5,
-        damagePerSec: 17 * dmgMult,
-        fromPlayer: true,
-        tickTimer: 0.1,
-      });
+      // Massive volcanic damage + heavy Ignite on all nearby foes!
+      for (const e of ctx.room.enemies) {
+        if (e.hp <= 0 || e.submergeTimer > 0) continue;
+        if (dist(p.x, p.y, e.x, e.y) <= blastR + e.radius) {
+          const a = angleBetween(p.x, p.y, e.x, e.y);
+          damageEnemy(ctx, e, 44 * dmgMult, '#ff8533', a, 175, 'cinder');
+          e.igniteTimer = Math.max(e.igniteTimer, 4.2);
+          e.igniteDps = Math.max(e.igniteDps, 10 * dmgMult);
+          e.shieldActive = false;
+        }
+      }
+
+      // Drop 3 friendly scorching Napalm patches around Cindermaw!
+      for (let k = 0; k < 3; k++) {
+        const a = p.centralAimAngle + castIdx * 0.52 + (k * Math.PI * 2) / 3;
+        const nx = clamp(p.x + Math.cos(a) * 44, ROOM_OFFSET_X + 20, ROOM_OFFSET_X + ROOM_INNER_W - 20);
+        const ny = clamp(p.y + Math.sin(a) * 38, ROOM_OFFSET_Y + 20, ROOM_OFFSET_Y + ROOM_INNER_H - 20);
+        ctx.pools.push({
+          x: nx,
+          y: ny,
+          radius: 26,
+          kind: 'napalm',
+          life: 4.5,
+          maxLife: 4.5,
+          damagePerSec: 17 * dmgMult,
+          fromPlayer: true,
+          tickTimer: 0.1,
+        });
+      }
     }
   } else if (p.centralLens === 'phase_rift') {
     // PALE SPECTER — SPECTRAL PHASE: Departure Hex-Nova + instant safe Blink toward cursor + 2.2s Ghostwalk!
@@ -871,7 +1464,7 @@ export function activateCentralEye(ctx: CombatContext): void {
     p.phaseHitIds.clear();
 
     // Detonating Phantom Decoy Nova at departure point!
-    const novaR = 70;
+    const novaR = overcharged ? 95 : 70;
     ctx.particles.spawnShockwave(oldX, oldY, novaR, '#d28aff', 0.32);
     ctx.particles.spawnBurst(oldX, oldY, 22, '#d28aff', 35, 130, 0.18, 0.45, 2);
     ctx.particles.spawnBurst(oldX, oldY, 12, '#78f5d6', 25, 95, 0.15, 0.36, 2);
@@ -881,7 +1474,7 @@ export function activateCentralEye(ctx: CombatContext): void {
         const a = angleBetween(oldX, oldY, e.x, e.y);
         e.hexTimer = Math.max(e.hexTimer, 5.0);
         e.hexTier = Math.max(e.hexTier, 2);
-        damageEnemy(ctx, e, 38 * dmgMult, '#df9eff', a, 105, 'wraith');
+        damageEnemy(ctx, e, (overcharged ? 64 : 38) * dmgMult, '#df9eff', a, 105, 'wraith');
       }
     }
 
@@ -940,11 +1533,336 @@ export function activateCentralEye(ctx: CombatContext): void {
     ctx.particles.spawnBurst(p.x, p.y, 26, '#5ee6d0', 40, 140, 0.22, 0.55, 2);
     ctx.particles.spawnBurst(p.x, p.y, 16, '#ffe382', 30, 110, 0.2, 0.48, 2);
     ctx.particles.spawnText(p.x, p.y - 34, 'TIME FROZEN!', '#5ee6d0', 1.0);
+  } else if (p.centralLens === 'avarice_maw') {
+    // DEVOURING VAULT (Mimic-Maw Signature): Vacuum room pickups, transmute enemy bullets -> Gold Teeth + Coin-Shrapnel Nova!
+    let converted = 0;
+    const maxTeethDrops = overcharged ? 10 : 6;
+    for (let i = ctx.projectiles.length - 1; i >= 0; i--) {
+      const pr = ctx.projectiles[i];
+      if (pr.fromPlayer) continue;
+      ctx.particles.spawnBurst(pr.x, pr.y, 6, '#ffd54f', 24, 90, 0.14, 0.34, 2);
+      if (converted < maxTeethDrops) {
+        const pullAng = angleBetween(pr.x, pr.y, p.x, p.y);
+        ctx.room.pickups.push(
+          makePickup('tooth', pr.x, pr.y, Math.cos(pullAng) * 85, Math.sin(pullAng) * 85, undefined, undefined, ctx.rng),
+        );
+      }
+      converted++;
+      ctx.projectiles.splice(i, 1);
+    }
+    if (converted > 0) {
+      ctx.particles.spawnText(p.x, p.y - 34, `TRANSMUTED ${converted} TO GOLD!`, '#ffd54f', 0.95);
+    }
+    // Launch 12-bolt (24 if Overcharged) 360-degree Gilded Coin-Shrapnel Nova!
+    const bolts = 12 * casts;
+    for (let k = 0; k < bolts; k++) {
+      const a = (k / bolts) * Math.PI * 2 + p.centralAimAngle;
+      const coin = spawnPlayerProjectile(
+        ctx,
+        p.x + Math.cos(a) * 12,
+        p.y - 4 + Math.sin(a) * 12,
+        a,
+        245,
+        18 * dmgMult,
+        '#ffd54f',
+        '#ffffff',
+        0.95,
+        'midas',
+        2,
+        1,
+        false,
+        65,
+      );
+      coin.isMidasCoin = true;
+      coin.radius = 4.6;
+    }
+    ctx.particles.spawnShockwave(p.x, p.y - 4, 108, '#ffd54f', 0.38);
+    ctx.particles.spawnBurst(p.x, p.y - 4, 28, '#ffd54f', 45, 165, 0.18, 0.45, 2);
+  } else if (p.centralLens === 'bloom_rift') {
+    // FUNGAL OVERGROWTH (Mycelia Signature): Friendly living Mycelium carpet + 6 Spore Puffballs!
+    for (let castIdx = 0; castIdx < casts; castIdx++) {
+      const ringCount = 5;
+      for (let k = 0; k < ringCount; k++) {
+        const a = p.centralAimAngle + castIdx * 0.6 + (k * Math.PI * 2) / ringCount;
+        const rDist = k === 0 ? 0 : 48 + castIdx * 18;
+        const mx = clamp(p.x + Math.cos(a) * rDist, ROOM_OFFSET_X + 26, ROOM_OFFSET_X + ROOM_INNER_W - 26);
+        const my = clamp(p.y + Math.sin(a) * rDist, ROOM_OFFSET_Y + 26, ROOM_OFFSET_Y + ROOM_INNER_H - 26);
+        ctx.pools.push({
+          x: mx,
+          y: my,
+          radius: 42,
+          kind: 'mycelium_bloom',
+          life: 8.5,
+          maxLife: 8.5,
+          damagePerSec: 12 * dmgMult,
+          fromPlayer: true,
+          tickTimer: 0.05,
+        });
+      }
+      // Launch 6 drifting Spore Puffball Mines outward in a bloom ring!
+      for (let s = 0; s < 6; s++) {
+        const a = p.centralAimAngle + castIdx * 0.52 + (s * Math.PI * 2) / 6;
+        const sp = spawnPlayerProjectile(
+          ctx,
+          p.x + Math.cos(a) * 14,
+          p.y - 4 + Math.sin(a) * 14,
+          a,
+          125,
+          18 * dmgMult,
+          '#b8ff57',
+          '#f580d8',
+          3.4,
+          'spore',
+          2,
+          0,
+          false,
+          30,
+        );
+        sp.radius = 6.2;
+        sp.sporeMine = {
+          armed: false,
+          armTimer: 0.25,
+          blastRadius: 42,
+          tier: 2,
+        };
+      }
+    }
+    ctx.particles.spawnShockwave(p.x, p.y - 4, 118, '#a3ff57', 0.4);
+    ctx.particles.spawnBurst(p.x, p.y - 4, 24, '#f576d1', 35, 130, 0.2, 0.48, 2);
+  } else if (p.centralLens === 'paradox_collapse') {
+    // OPHANIM OVERDRIVE (The Unblinking Signature): 360-degree synchronized volley of ALL equipped stalks + 2 Floating Eye-Turret Echoes for 4s!
+    const equipped = p.slots
+      .map((s, idx) => (s ? { eq: s, idx } : null))
+      .filter((x): x is { eq: NonNullable<(typeof p.slots)[0]>; idx: number } => x !== null);
+    for (let castIdx = 0; castIdx < casts; castIdx++) {
+      // Fire every equipped stalk aimed at the nearest live enemy (or radiating around 360 degrees!)
+      const liveEnemies = ctx.room.enemies.filter((e) => e.hp > 0 && e.spawnTimer <= 0);
+      for (let i = 0; i < equipped.length; i++) {
+        const { eq, idx } = equipped[i];
+        const ringA = (idx / 8) * Math.PI * 2 - Math.PI / 2 + castIdx * 0.2;
+        const muzzleX = p.x + Math.cos(ringA) * 18;
+        const muzzleY = p.y - 6 + Math.sin(ringA) * 18;
+        const target = liveEnemies.length > 0 ? liveEnemies[i % liveEnemies.length] : null;
+        const fireA = target ? angleBetween(muzzleX, muzzleY, target.x, target.y) : ringA;
+        fireEyeFromSlot(ctx, idx, eq.id, eq.tier, muzzleX, muzzleY, fireA, 1.0);
+      }
+      // Bonus celestial golden Ophanim radiance ring so even early 1-2 stalk builds unleash a full 360 burst!
+      const ringBolts = 8;
+      for (let k = 0; k < ringBolts; k++) {
+        const a = (k / ringBolts) * Math.PI * 2 + p.centralAimAngle + castIdx * 0.39;
+        spawnPlayerProjectile(
+          ctx,
+          p.x + Math.cos(a) * 14,
+          p.y - 6 + Math.sin(a) * 14,
+          a,
+          250,
+          14 * dmgMult,
+          '#ffd54f',
+          '#ffffff',
+          0.95,
+          'seraph',
+          2,
+          0,
+          true,
+          45,
+        );
+      }
+    }
+    // Spawn 2 (or 4 if Overcharged!) Floating Eye-Turret Echoes for 4.0s!
+    const turretCount = 2 * casts;
+    p.ophanimTurrets = [];
+    for (let t = 0; t < turretCount; t++) {
+      const offA = p.centralAimAngle + Math.PI / 2 + (t * Math.PI * 2) / turretCount;
+      const tx = clamp(p.x + Math.cos(offA) * 34, ROOM_OFFSET_X + 18, ROOM_OFFSET_X + ROOM_INNER_W - 18);
+      const ty = clamp(p.y + Math.sin(offA) * 28, ROOM_OFFSET_Y + 18, ROOM_OFFSET_Y + ROOM_INNER_H - 18);
+      const pickEye: EyeId = equipped.length > 0 ? equipped[t % equipped.length].eq.id : 'amber';
+      p.ophanimTurrets.push({
+        x: tx,
+        y: ty,
+        eyeId: pickEye,
+        fireTimer: 0.25 + t * 0.12,
+        life: 4.0,
+        maxLife: 4.0,
+      });
+      ctx.particles.spawnShockwave(tx, ty, 24, '#ffd54f', 0.25);
+    }
+    ctx.particles.spawnShockwave(p.x, p.y - 6, 92, '#ffd54f', 0.38);
+  } else if (p.centralLens === 'mirror_clone') {
+    // ASTRAL DOPPELGANGER: Translucent mirror-clone for 6s mirroring movement & firing front 3 eye stalks at 60% dmg!
+    const cx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
+    const cy = ROOM_OFFSET_Y + ROOM_INNER_H / 2;
+    const mx = clamp(cx * 2 - p.x, ROOM_OFFSET_X + 20, ROOM_OFFSET_X + ROOM_INNER_W - 20);
+    const my = clamp(cy * 2 - p.y, ROOM_OFFSET_Y + 20, ROOM_OFFSET_Y + ROOM_INNER_H - 20);
+    // If player is dead-center, offset clone cleanly beside the player so it is immediately distinct!
+    const finalX = dist(mx, my, p.x, p.y) < 28 ? clamp(p.x - Math.cos(p.centralAimAngle) * 44, ROOM_OFFSET_X + 20, ROOM_OFFSET_X + ROOM_INNER_W - 20) : mx;
+    const finalY = dist(mx, my, p.x, p.y) < 28 ? clamp(p.y + 32, ROOM_OFFSET_Y + 20, ROOM_OFFSET_Y + ROOM_INNER_H - 20) : my;
+    p.mirrorClone = {
+      x: finalX,
+      y: finalY,
+      aimAngle: p.centralAimAngle,
+      fireTimer: 0.15,
+      life: duration,
+      maxLife: duration,
+      overcharged,
+    };
+    ctx.particles.spawnShockwave(finalX, finalY - 6, 42, '#8cf0ff', 0.3);
+    ctx.particles.spawnBurst(finalX, finalY - 6, 16, '#c77dff', 25, 95, 0.18, 0.42, 2);
+  } else if (p.centralLens === 'blood_eclipse') {
+    // SANGUINE ECLIPSE: 3 widening crimson life-drain rings + +45% Damage buff for 5s + heal on 4+ foes or Boss!
+    p.bloodEclipseHitIds = new Set<number>();
+    p.bloodEclipseHealed = false;
+    p.bloodEclipseBuffTimer = overcharged ? 7.5 : 5.0;
+    p.bloodEclipseWavesLeft = overcharged ? 4 : 2;
+    p.bloodEclipseWaveTimer = 0.42;
+    triggerBloodEclipseRing(ctx, true);
+    ctx.particles.spawnText(p.x, p.y - 36, '+45% BLOOD POWER!', '#ff6b78', 0.9);
+  } else if (p.centralLens === 'tectonic_gaze') {
+    // TECTONIC RUPTURE: Jagged molten seismic fissure crushing rocks/shields, stunning foes & erupting 5 volcanic geysers!
+    for (let castIdx = 0; castIdx < casts; castIdx++) {
+      const ang = p.centralAimAngle + (castIdx === 0 ? 0 : 0.28);
+      const fisLen = 250 * p.stats.rangeMult;
+      const x1 = p.x + Math.cos(ang) * 14;
+      const y1 = p.y + Math.sin(ang) * 14;
+      const x2 = clamp(p.x + Math.cos(ang) * fisLen, ROOM_OFFSET_X + 12, ROOM_OFFSET_X + ROOM_INNER_W - 12);
+      const y2 = clamp(p.y + Math.sin(ang) * fisLen, ROOM_OFFSET_Y + 12, ROOM_OFFSET_Y + ROOM_INNER_H - 12);
+      p.tectonicFissure = { x1, y1, x2, y2, timer: 2.0, maxTimer: 2.0 };
+
+      // Crush every breakable rock, cracked rock, urn, barrel & reveal Secret Walls along the seismic fissure!
+      for (let r = 0; r < ROOM_ROWS; r++) {
+        for (let c = 0; c < ROOM_COLS; c++) {
+          const tx = ROOM_OFFSET_X + c * TILE_SIZE + TILE_SIZE / 2;
+          const ty = ROOM_OFFSET_Y + r * TILE_SIZE + TILE_SIZE / 2;
+          const seg = pointToSegmentDistSq(tx, ty, x1, y1, x2, y2);
+          if (seg.distSq <= 26 * 26) {
+            breakTile(ctx, c, r, true);
+          }
+        }
+      }
+      revealNearbySecretDoors(ctx, x2, y2, 48);
+
+      // Crush enemy shields, stun foes/bosses briefly, and deal heavy seismic rupture damage!
+      for (const e of ctx.room.enemies) {
+        if (e.hp <= 0 || e.submergeTimer > 0) continue;
+        const seg = pointToSegmentDistSq(e.x, e.y, x1, y1, x2, y2);
+        if (seg.distSq <= (e.radius + 26) * (e.radius + 26)) {
+          e.shieldActive = false;
+          e.armorMeltTimer = Math.max(e.armorMeltTimer, 4.5);
+          e.petrifiedTimer = Math.max(e.petrifiedTimer, e.isBoss ? 1.15 : 2.6);
+          damageEnemy(ctx, e, 42 * dmgMult, '#ff7b29', ang, 115, 'mortar');
+          ctx.particles.spawnText(e.x, e.y - 20, 'STUNNED!', '#ffe066', 0.75);
+        }
+      }
+
+      // Erupt 5 volcanic geysers spaced cleanly along the fissure!
+      const geyserCount = 5;
+      for (let g = 0; g < geyserCount; g++) {
+        const t = (g + 0.5) / geyserCount;
+        const gx = clamp(x1 + (x2 - x1) * t, ROOM_OFFSET_X + 18, ROOM_OFFSET_X + ROOM_INNER_W - 18);
+        const gy = clamp(y1 + (y2 - y1) * t, ROOM_OFFSET_Y + 18, ROOM_OFFSET_Y + ROOM_INNER_H - 18);
+        ctx.particles.spawnShockwave(gx, gy, 34, '#ff6a1f', 0.3);
+        ctx.particles.spawnBurst(gx, gy, 10, '#ffe066', 30, 110, 0.16, 0.38, 2);
+        ctx.particles.addDecal(ctx.room.decals, gx, gy, 'crater', '#26100a', 14);
+        ctx.pools.push({
+          x: gx,
+          y: gy,
+          radius: 22,
+          kind: 'napalm',
+          life: 3.4,
+          maxLife: 3.4,
+          damagePerSec: 15 * dmgMult,
+          fromPlayer: true,
+          tickTimer: 0.08,
+        });
+        for (const e of ctx.room.enemies) {
+          if (e.hp <= 0 || e.submergeTimer > 0) continue;
+          if (dist(gx, gy, e.x, e.y) <= 34 + e.radius) {
+            e.igniteTimer = Math.max(e.igniteTimer, 3.2);
+            e.igniteDps = Math.max(e.igniteDps, 8 * dmgMult);
+            damageEnemy(ctx, e, 16 * dmgMult, '#ff9c38', angleBetween(gx, gy, e.x, e.y), 60, 'cinder');
+          }
+        }
+      }
+    }
   }
 }
 
 export function updateCentralEyeActive(ctx: CombatContext, dt: number): void {
   const p = ctx.player;
+
+  // Update floating Ophanim Eye-Turret Echoes (auto-aim & fire independently for their full 4s duration!)
+  if (p.ophanimTurrets && p.ophanimTurrets.length > 0) {
+    for (let i = p.ophanimTurrets.length - 1; i >= 0; i--) {
+      const tur = p.ophanimTurrets[i];
+      tur.life -= dt;
+      if (tur.life <= 0) {
+        ctx.particles.spawnBurst(tur.x, tur.y, 8, '#ffd54f', 20, 70, 0.14, 0.3, 2);
+        p.ophanimTurrets.splice(i, 1);
+        continue;
+      }
+      tur.fireTimer -= dt;
+      if (tur.fireTimer <= 0) {
+        tur.fireTimer = 0.52;
+        let nearest: Enemy | null = null;
+        let bestD = 280;
+        for (const e of ctx.room.enemies) {
+          if (e.hp <= 0 || e.spawnTimer > 0 || e.submergeTimer > 0) continue;
+          const d = dist(tur.x, tur.y, e.x, e.y);
+          if (d < bestD) {
+            bestD = d;
+            nearest = e;
+          }
+        }
+        if (nearest) {
+          const ang = angleBetween(tur.x, tur.y, nearest.x, nearest.y);
+          fireEyeFromSlot(ctx, 0, tur.eyeId, 2, tur.x, tur.y, ang, 0.7);
+        }
+      }
+    }
+  }
+
+  // Update Sanguine Eclipse staggered secondary life-drain rings!
+  if ((p.bloodEclipseWavesLeft ?? 0) > 0) {
+    p.bloodEclipseWaveTimer = (p.bloodEclipseWaveTimer ?? 0) - dt;
+    if (p.bloodEclipseWaveTimer <= 0) {
+      p.bloodEclipseWavesLeft = (p.bloodEclipseWavesLeft ?? 1) - 1;
+      p.bloodEclipseWaveTimer = 0.45;
+      triggerBloodEclipseRing(ctx, false);
+    }
+  }
+
+  // Update Astral Doppelganger Mirror Clone position & lifetime!
+  if (p.mirrorClone) {
+    p.mirrorClone.life -= dt;
+    if (p.mirrorClone.life <= 0) {
+      ctx.particles.spawnShockwave(p.mirrorClone.x, p.mirrorClone.y - 6, 30, '#8cf0ff', 0.25);
+      p.mirrorClone = null;
+    } else {
+      const cx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
+      const cy = ROOM_OFFSET_Y + ROOM_INNER_H / 2;
+      let tx = clamp(cx * 2 - p.x, ROOM_OFFSET_X + 20, ROOM_OFFSET_X + ROOM_INNER_W - 20);
+      let ty = clamp(cy * 2 - p.y, ROOM_OFFSET_Y + 20, ROOM_OFFSET_Y + ROOM_INNER_H - 20);
+      if (dist(tx, ty, p.x, p.y) < 28) {
+        tx = clamp(p.x - Math.cos(p.aimAngle) * 42, ROOM_OFFSET_X + 20, ROOM_OFFSET_X + ROOM_INNER_W - 20);
+        ty = clamp(p.y + 30, ROOM_OFFSET_Y + 20, ROOM_OFFSET_Y + ROOM_INNER_H - 20);
+      }
+      p.mirrorClone.x += (tx - p.mirrorClone.x) * Math.min(1, dt * 10);
+      p.mirrorClone.y += (ty - p.mirrorClone.y) * Math.min(1, dt * 10);
+      // Aim toward nearest enemy if present, else player's cursor!
+      let nearest: Enemy | null = null;
+      let bestD = 280;
+      for (const e of ctx.room.enemies) {
+        if (e.hp <= 0 || e.spawnTimer > 0 || e.submergeTimer > 0) continue;
+        const d = dist(p.mirrorClone.x, p.mirrorClone.y, e.x, e.y);
+        if (d < bestD) {
+          bestD = d;
+          nearest = e;
+        }
+      }
+      p.mirrorClone.aimAngle = nearest
+        ? angleBetween(p.mirrorClone.x, p.mirrorClone.y, nearest.x, nearest.y)
+        : angleBetween(p.mirrorClone.x, p.mirrorClone.y, p.aimX, p.aimY);
+    }
+  }
 
   // Release Chronarch's accumulated +30% Time-Echo Burst right when Chrono Singularity finishes!
   if (p.centralActiveTimer <= 0) {
@@ -1050,6 +1968,25 @@ export function updateCentralEyeActive(ctx: CombatContext, dt: number): void {
         ctx.particles.spawnText(e.x, e.y - 18, 'PHASE SLICE!', '#dfb0ff', 0.75);
       }
     }
+  } else if (p.centralLens === 'avarice_maw') {
+    // Devouring Vault: aggressively vacuum all unpriced room pickups & transmute touching bullets!
+    for (const pk of ctx.room.pickups) {
+      if (pk.price) continue;
+      if (pk.kind === 'scroll' && p.heldScroll !== null) continue;
+      const d = dist(pk.x, pk.y, p.x, p.y);
+      if (d > 6) {
+        const a = angleBetween(pk.x, pk.y, p.x, p.y);
+        pk.x += Math.cos(a) * 260 * dt;
+        pk.y += Math.sin(a) * 260 * dt;
+      }
+    }
+    for (let i = ctx.projectiles.length - 1; i >= 0; i--) {
+      const pr = ctx.projectiles[i];
+      if (!pr.fromPlayer && dist(p.x, p.y, pr.x, pr.y) <= 38) {
+        ctx.particles.spawnBurst(pr.x, pr.y, 4, '#ffd54f', 18, 65, 0.12, 0.25, 2);
+        ctx.projectiles.splice(i, 1);
+      }
+    }
   } else if (p.centralLens === 'prism') {
     const equippedCount = Math.max(1, p.slots.filter(Boolean).length);
     if (Math.floor((p.centralActiveTimer + dt) / 0.11) !== Math.floor(p.centralActiveTimer / 0.11)) {
@@ -1107,6 +2044,32 @@ export function updatePlayerWeapons(ctx: CombatContext, isFiring: boolean, dt: n
   const fireMult = getEffectiveFireRateMult(p);
   const prismLock = p.centralActiveTimer > 0 && p.centralLens === 'prism';
 
+  // Scroll of the Veil Ambush: very first volley fired from Shadow Veil triggers a 0.16s 2.5x crit ambush window!
+  if (isFiring && !prismLock && p.shadowAmbushReady && (p.shadowVeilTimer ?? 0) > 0) {
+    const anyReady = p.slots.some((eq) => eq !== null && eq.cooldown <= dt);
+    if (anyReady) {
+      p.shadowAmbushReady = false;
+      p.shadowAmbushWindow = 0.16;
+      p.shadowVeilTimer = Math.min(p.shadowVeilTimer ?? 0, 0.45);
+      ctx.sound.playSynergyProc();
+      ctx.particles.spawnShockwave(p.x, p.y - 6, 46, '#e0b8ff', 0.26);
+      ctx.particles.spawnText(p.x, p.y - 24, 'AMBUSH 2.5X!', '#f0c7ff', 0.9);
+    }
+  }
+
+  // Optic Capacitor Relic: releasing fire after 1.2s pause supercharges your next volley (+85% dmg & larger shots)!
+  if (isFiring && !prismLock && p.stats.opticCapacitor && p.capacitorCharged) {
+    const anyReady = p.slots.some((eq) => eq !== null && eq.cooldown <= dt);
+    if (anyReady) {
+      p.capacitorCharged = false;
+      p.capacitorIdleTimer = 0;
+      p.capacitorDischargeWindow = 0.16;
+      ctx.sound.playSynergyProc();
+      ctx.particles.spawnShockwave(p.x, p.y - 6, 40, '#5ce1ff', 0.24);
+      ctx.particles.spawnText(p.x, p.y - 24, 'CAPACITOR +85%!', '#8cf2ff', 0.85);
+    }
+  }
+
   for (let i = 0; i < 8; i++) {
     const eq = p.slots[i];
     if (!eq) continue;
@@ -1118,13 +2081,22 @@ export function updatePlayerWeapons(ctx: CombatContext, isFiring: boolean, dt: n
     if (isFiring && !prismLock && eq.cooldown <= 0) {
       const rig = ctx.tentacles[i];
       const tip = getTentacleTip(rig);
-      fireEyeFromSlot(ctx, i, eq.id, eq.tier, tip.x, tip.y, rig.aimAngle);
-      // Chronarch Clockwork Overclock: every 5th stalk shot triggers an instant free Echo volley!
+      // The Unblinking Revolving Aperture: stalk aligned with aim aperture fires at +65% amplified power!
+      let apertureScale = 1.0;
+      if (p.revolvingAperture) {
+        const slotAngle = wrapAngle(SLOT_ANGLES[i] + (p.ophanimSpinAngle ?? 0));
+        if (angleDiff(slotAngle, p.aimAngle) <= 0.62) {
+          apertureScale = 1.65;
+          ctx.particles.spawnBurst(tip.x, tip.y, 5, '#ffe382', 20, 75, 0.1, 0.24, 2);
+        }
+      }
+      fireEyeFromSlot(ctx, i, eq.id, eq.tier, tip.x, tip.y, rig.aimAngle, apertureScale);
+      // Chronarch Clockwork Overclock: every 6th stalk shot triggers an instant free Echo volley (72% dmg)!
       if (p.clockworkOverclock) {
         p.overclockCounter += 1;
-        if (p.overclockCounter >= 5) {
+        if (p.overclockCounter >= 6) {
           p.overclockCounter = 0;
-          fireEyeFromSlot(ctx, i, eq.id, eq.tier, tip.x, tip.y, rig.aimAngle + 0.08);
+          fireEyeFromSlot(ctx, i, eq.id, eq.tier, tip.x, tip.y, rig.aimAngle + 0.08, 0.72);
           ctx.particles.spawnBurst(tip.x, tip.y, 6, '#5ee6d0', 22, 75, 0.12, 0.28, 2);
           ctx.particles.spawnText(p.x, p.y - 24, 'OVERCLOCK!', '#ffe382', 0.55);
         }
@@ -1135,6 +2107,36 @@ export function updatePlayerWeapons(ctx: CombatContext, isFiring: boolean, dt: n
     }
   }
 
+  // Mycelia Rooted Stance: emits periodic defensive friendly spore puffballs & blinding ring every 2.2s!
+  if (p.fungalColony && p.rootedStance) {
+    p.rootedSporeCooldown = Math.max(0, (p.rootedSporeCooldown ?? 0) - dt);
+    const hasLiveFoe = ctx.room.enemies.some((e) => e.hp > 0 && e.spawnTimer <= 0 && e.submergeTimer <= 0);
+    if (hasLiveFoe && p.rootedSporeCooldown <= 0) {
+      p.rootedSporeCooldown = 2.2;
+      const dmgMult = getEffectiveDamageMult(p);
+      ctx.particles.spawnShockwave(p.x, p.y - 4, 46, '#b8ff57', 0.26);
+      ctx.particles.spawnBurst(p.x, p.y - 4, 10, '#f580d8', 22, 75, 0.16, 0.38, 2);
+      ctx.pools.push({
+        x: p.x,
+        y: p.y,
+        radius: 34,
+        kind: 'spore',
+        life: 3.0,
+        maxLife: 3.0,
+        damagePerSec: 8 * dmgMult,
+        fromPlayer: true,
+        tickTimer: 0.15,
+      });
+      for (const e of ctx.room.enemies) {
+        if (e.hp <= 0 || e.spawnTimer > 0 || e.submergeTimer > 0) continue;
+        if (dist(p.x, p.y, e.x, e.y) <= 50 + e.radius) {
+          e.blindTimer = Math.max(e.blindTimer, 1.8);
+          damageEnemy(ctx, e, 10 * dmgMult, '#b8ff57', angleBetween(p.x, p.y, e.x, e.y), 65, 'spore', 1);
+        }
+      }
+    }
+  }
+
   // Polyp 9th Phantom Eye Relic
   if (p.stats.polypStalk && p.polypEyeId) {
     p.polypCooldown -= dt;
@@ -1142,6 +2144,86 @@ export function updatePlayerWeapons(ctx: CombatContext, isFiring: boolean, dt: n
       const def = EYE_DEFINITIONS[p.polypEyeId];
       fireEyeFromSlot(ctx, 0, p.polypEyeId, 1, p.x, p.y - 16, p.aimAngle);
       p.polypCooldown = Math.max(0.25, def.baseCooldown / fireMult);
+    }
+  }
+
+  // Scroll of Aberration (scroll_chaos): 2 temporary Tier-II phantom Eye Stalks orbiting the Beholder for the floor!
+  if (p.chaosPhantomEyes && p.chaosPhantomEyes.length > 0) {
+    for (let i = 0; i < p.chaosPhantomEyes.length; i++) {
+      const pe = p.chaosPhantomEyes[i];
+      pe.cooldown = Math.max(0, pe.cooldown - dt);
+      if (isFiring && !prismLock && pe.cooldown <= 0) {
+        const def = EYE_DEFINITIONS[pe.eyeId];
+        const orbA = p.bobPhase * 0.7 + pe.angleOffset;
+        const ox = p.x + Math.cos(orbA) * 20;
+        const oy = p.y - 10 + Math.sin(orbA) * 12;
+        fireEyeFromSlot(ctx, 0, pe.eyeId, 2, ox, oy, p.aimAngle, 0.85);
+        pe.cooldown = Math.max(0.24, (def.baseCooldown * 0.95) / fireMult);
+      }
+    }
+  }
+
+  // Astral Doppelganger (mirror_clone): fires copies of your front 3 equipped eye stalks at 60% power!
+  if (p.mirrorClone && p.mirrorClone.life > 0) {
+    p.mirrorClone.fireTimer = Math.max(0, p.mirrorClone.fireTimer - dt);
+    if (isFiring && p.mirrorClone.fireTimer <= 0) {
+      const frontPriority = [0, 1, 7, 2, 6, 3, 5, 4];
+      const chosen = frontPriority
+        .map((slot) => p.slots[slot])
+        .filter((s): s is NonNullable<typeof s> => s !== null)
+        .slice(0, 3);
+      const scale = p.mirrorClone.overcharged ? 0.9 : 0.6;
+      for (let k = 0; k < chosen.length; k++) {
+        const eq = chosen[k];
+        const spread = (k - (chosen.length - 1) / 2) * 0.14;
+        const prevProjLen = ctx.projectiles.length;
+        fireEyeFromSlot(
+          ctx,
+          0,
+          eq.id,
+          eq.tier,
+          p.mirrorClone.x + Math.cos(p.mirrorClone.aimAngle + spread) * 12,
+          p.mirrorClone.y - 6 + Math.sin(p.mirrorClone.aimAngle + spread) * 12,
+          p.mirrorClone.aimAngle + spread,
+          scale,
+        );
+        // Astral Doppelganger shots are spectral projections that phase cleanly past rocks & pillars!
+        for (let pj = prevProjLen; pj < ctx.projectiles.length; pj++) {
+          ctx.projectiles[pj].ignoreObstacles = true;
+        }
+      }
+      p.mirrorClone.fireTimer = Math.max(0.32, 0.5 / fireMult);
+    }
+  }
+
+  // Twin Orbiters Relic (parasitic_twins): 2 permanent orbiting mini-Gazers fire amber bolts whenever you fire!
+  if (p.stats.parasiticTwins) {
+    p.twinOrbiterCooldown = Math.max(0, (p.twinOrbiterCooldown ?? 0) - dt);
+    if (isFiring && !prismLock && p.twinOrbiterCooldown <= 0) {
+      const dmgMult = getEffectiveDamageMult(p);
+      for (let k = 0; k < 2; k++) {
+        const orbA = p.bobPhase * 0.9 + k * Math.PI;
+        const ox = p.x + Math.cos(orbA) * 22;
+        const oy = p.y - 6 + Math.sin(orbA) * 14;
+        const b = spawnPlayerProjectile(
+          ctx,
+          ox,
+          oy,
+          p.aimAngle,
+          245,
+          6.5 * dmgMult,
+          '#c9ff73',
+          '#ffffff',
+          0.95,
+          'amber',
+          1,
+          0,
+          false,
+          25,
+        );
+        b.radius = 3.0;
+      }
+      p.twinOrbiterCooldown = Math.max(0.24, 0.54 / fireMult);
     }
   }
 

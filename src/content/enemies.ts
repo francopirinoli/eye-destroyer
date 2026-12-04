@@ -404,7 +404,7 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
   boss_ossuary: {
     kind: 'boss_ossuary',
     name: 'THE OSSUARY WARDEN',
-    hp: 415,
+    hp: 580,
     speed: 52,
     radius: 16,
     flying: false,
@@ -415,7 +415,7 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
   boss_matriarch: {
     kind: 'boss_matriarch',
     name: 'BLOAT-SLIME MATRIARCH',
-    hp: 660,
+    hp: 940,
     speed: 42,
     radius: 17,
     flying: false,
@@ -426,7 +426,7 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
   boss_malakor: {
     kind: 'boss_malakor',
     name: 'VIVISECTOR MALAKOR',
-    hp: 1020,
+    hp: 1460,
     speed: 50,
     radius: 16,
     flying: false,
@@ -437,7 +437,7 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
   boss_ignis: {
     kind: 'boss_ignis',
     name: 'IGNIS-KAR, IRON CENSER',
-    hp: 1320,
+    hp: 1960,
     speed: 44,
     radius: 18,
     flying: false,
@@ -448,7 +448,7 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
   boss_velora: {
     kind: 'boss_velora',
     name: 'VELORA, FROSTED MIRROR',
-    hp: 1680,
+    hp: 2520,
     speed: 48,
     radius: 17,
     flying: true,
@@ -459,7 +459,7 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
   boss_xylos: {
     kind: 'boss_xylos',
     name: 'XYLOS, MYCELIAL OVERMIND',
-    hp: 2050,
+    hp: 3150,
     speed: 36,
     radius: 20,
     flying: false,
@@ -470,7 +470,7 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
   boss_astraeos: {
     kind: 'boss_astraeos',
     name: 'ASTRAEOS, GRAND ASTROLABE',
-    hp: 2420,
+    hp: 3800,
     speed: 46,
     radius: 19,
     flying: true,
@@ -481,7 +481,7 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
   boss_xanathos: {
     kind: 'boss_xanathos',
     name: 'XANATHOS, UNDYING TYRANT',
-    hp: 2950,
+    hp: 4750,
     speed: 58,
     radius: 20,
     flying: true,

@@ -62,6 +62,11 @@ export function updateEnemies(ctx: CombatContext, dt: number): void {
     e.stasisTimer = Math.max(0, e.stasisTimer - dt);
     if (e.stasisTimer <= 0) e.stasisAmp = false;
     e.hasteTimer = Math.max(0, e.hasteTimer - dt);
+    e.gildedTimer = Math.max(0, (e.gildedTimer ?? 0) - dt);
+    e.soulTetherTimer = Math.max(0, (e.soulTetherTimer ?? 0) - dt);
+    if (e.soulTetherTimer <= 0) {
+      e.soulTetherId = null;
+    }
     e.healPulseTimer = Math.max(0, (e.healPulseTimer ?? 0) - dt);
     e.tetherActive = false;
     if (e.shellHits > 0 && e.shellTimer <= 0) {
@@ -104,6 +109,46 @@ export function updateEnemies(ctx: CombatContext, dt: number): void {
         damageEnemy(ctx, e, e.bleedDps * 0.35 * bleedBoost, '#ff5978', 0, 0, 'thorn');
         ctx.particles.spawnBurst(e.x, e.y - 2, 2, '#e02847', 12, 35, 0.14, 0.28, 2);
         if (e.hp <= 0) continue;
+      }
+    }
+
+    // Brood Larva Parasite gnawing DoT tick (scales with stacks + Gilded Swarm + Endless Brood!)
+    if ((e.parasiteTimer ?? 0) > 0) {
+      const prevT = e.parasiteTimer!;
+      e.parasiteTimer = Math.max(0, prevT - dt);
+      if (Math.floor(prevT / 0.4) !== Math.floor(e.parasiteTimer / 0.4)) {
+        const stacks = Math.max(1, e.parasiteStacks ?? 1);
+        const stackScale = 1 + (stacks - 1) * 0.35;
+        const gildedBoost = (e.gildedTimer ?? 0) > 0 && hasSynergy(ctx.player, 'gilded_swarm') ? 1.35 : 1.0;
+        const tickDmg = (e.parasiteDps ?? 9) * 0.4 * stackScale * gildedBoost;
+        damageEnemy(ctx, e, tickDmg, '#e66ba8', 0, 0, 'parasite', e.parasiteTier ?? 1);
+        ctx.particles.spawnBurst(e.x, e.y - 3, 2, gildedBoost > 1 ? '#ffd54f' : '#e66ba8', 12, 38, 0.14, 0.28, 2);
+        if (hasSynergy(ctx.player, 'endless_brood') && ctx.rng.chance(0.28)) {
+          const gz = spawnPlayerProjectile(
+            ctx,
+            e.x,
+            e.y,
+            ctx.rng.range(0, Math.PI * 2),
+            170,
+            10 * getEffectiveDamageMult(ctx.player),
+            '#d4ff66',
+            '#ffffff',
+            1.6,
+            'hive',
+            1,
+            1,
+            false,
+            25,
+          );
+          gz.homing = true;
+          gz.isGazerSummon = true;
+          gz.hitEnemyIds.add(e.id);
+        }
+        if (e.hp <= 0) continue;
+      }
+      if (e.parasiteTimer <= 0) {
+        e.parasiteStacks = 0;
+        e.parasiteDps = 0;
       }
     }
 
@@ -191,6 +236,17 @@ export function updateEnemies(ctx: CombatContext, dt: number): void {
       continue;
     }
 
+    // Scroll of the Veil: invisible Beholder breaks enemy target lock (foes wander aimlessly & cannot contact-hit!)
+    if ((p.shadowVeilTimer ?? 0) > 0) {
+      const wanderA = e.animTimer * 1.4 + e.id * 2.17;
+      const wanderSpd = e.speed * speedMult * 0.35;
+      e.vx += (Math.cos(wanderA) * wanderSpd - e.vx) * Math.min(1, dt * 3.5);
+      e.vy += (Math.sin(wanderA) * wanderSpd - e.vy) * Math.min(1, dt * 3.5);
+      e.telegraphTimer = Math.max(0, e.telegraphTimer - dt * 2);
+      moveEnemyWithCollision(ctx, e, dt);
+      continue;
+    }
+
     const toPlayerAng = angleBetween(e.x, e.y, p.x, p.y);
     const dToPlayer = dist(e.x, e.y, p.x, p.y);
 
@@ -214,7 +270,8 @@ export function updateEnemies(ctx: CombatContext, dt: number): void {
     const vanished = Boolean(e.heroState && e.heroState.vanishTimer > 0);
     const submerged = e.submergeTimer > 0;
     if (!airborne && !vanished && !submerged && dist(e.x, e.y, p.x, p.y) < e.radius + p.radius - 2) {
-      hitPlayer(ctx, 1);
+      const heavyContact = e.kind === 'boss_ossuary' && e.bossState?.action === 'dashing';
+      hitPlayer(ctx, heavyContact ? 2 : 1);
     }
   }
 }
@@ -231,8 +288,9 @@ function updateRegularEnemyAI(
   const blindWobble = e.blindTimer > 0 ? Math.sin(e.animTimer * 12) * 1.6 : 0;
   const spd = e.speed * speedMult;
   const fl = e.floorLevel;
-  const cadenceBoost = (1 + (fl - 1) * 0.14) * (e.champion === 'swift' ? 1.25 : 1);
-  const bulletSpdScale = 1 + (fl - 1) * 0.1;
+  // Smooth capped late-depth cadence & bullet speed ramp so Depths V-VIII stay intense yet skill-dodgeable!
+  const cadenceBoost = (1 + Math.min(6, fl - 1) * 0.08) * (e.champion === 'swift' ? 1.2 : 1);
+  const bulletSpdScale = 1 + Math.min(6, fl - 1) * 0.055;
 
   if (e.kind === 'crawler') {
     const clearDirect = hasClearGroundedPath(ctx.room, e.x, e.y, p.x, p.y, e.radius);
