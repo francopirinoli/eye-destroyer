@@ -184,10 +184,10 @@ export const CURSE_LABELS: Record<FloorCurse, { name: string; subtitle: string; 
     subtitle: 'UNVISITED CHAMBERS SHROUDED ON MAP',
     color: '#b58cff',
   },
-  twin_vaults: {
-    name: 'CURSE OF TWIN VAULTS',
-    subtitle: 'AN EXTRA RELIQUARY HIDES ON THIS FLOOR',
-    color: '#ffd559',
+  black_tide: {
+    name: 'CURSE OF THE BLACK TIDE',
+    subtitle: 'LOCH SMUGGLERS TAX SHOPS (+25%) ON THIS TIER',
+    color: '#5ce1ff',
   },
   powder_kegs: {
     name: 'CURSE OF VOLATILE STONE',

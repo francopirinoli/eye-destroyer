@@ -4933,3 +4933,528 @@ dialog.rpg-dialog.options-dialog {
   font-size: 0.82rem;
   padding: 6px 12px;
 }
+
+/* =========================================================================
+   v4.0 PHASE 3: BLACK LOCH ITEM LORE QUOTES & UNDERDARK NPC DIALOGUE MODAL
+   ========================================================================= */
+.item-lore-quote {
+  margin: 6px 0 4px;
+  padding: 5px 9px;
+  border-left: 2px solid rgba(232, 185, 72, 0.55);
+  background: rgba(15, 11, 24, 0.55);
+  font-style: italic;
+  font-size: 0.82rem;
+  line-height: 1.42;
+  color: #cbbd99;
+}
+
+dialog.rpg-dialog.npc-dialog {
+  width: min(92vw, 760px);
+  max-width: min(92vw, 760px);
+  padding: 0;
+  border: none;
+  background: transparent;
+  overflow: visible;
+}
+
+.npc-dialog-shell {
+  position: relative;
+  background: linear-gradient(180deg, #1b1429 0%, #100b1a 100%);
+  border: 2px solid var(--npc-col, #d4a64a);
+  box-shadow:
+    0 24px 64px rgba(0, 0, 0, 0.86),
+    0 0 0 1px rgba(255, 240, 195, 0.14) inset,
+    0 0 28px color-mix(in srgb, var(--npc-col, #d4a64a) 22%, transparent);
+  padding: clamp(18px, 2.6vw, 28px);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.npc-dialog-head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 16px;
+}
+
+.npc-portrait-frame {
+  width: 96px;
+  height: 96px;
+  padding: 3px;
+  background: #0b0812;
+  border: 2px solid var(--npc-col, #d4a64a);
+  box-shadow: 0 0 18px color-mix(in srgb, var(--npc-col, #d4a64a) 30%, transparent);
+  flex-shrink: 0;
+}
+
+.npc-portrait-img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  image-rendering: pixelated;
+}
+
+.npc-header-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.npc-badge-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+}
+
+.npc-species-pill,
+.npc-topic-pill,
+.npc-page-pill {
+  font-family: var(--font-ui);
+  font-size: 0.64rem;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  padding: 2px 8px;
+  border: 1px solid #4c4066;
+  background: #140f22;
+}
+
+.npc-species-pill {
+  border-color: var(--npc-col, #d4a64a);
+  color: var(--npc-col, #ffe066);
+  background: color-mix(in srgb, var(--npc-col, #d4a64a) 16%, #120d1f);
+}
+
+.npc-topic-pill {
+  border-color: #d4a64a;
+  color: #ffe89c;
+  background: rgba(84, 58, 20, 0.45);
+}
+
+.npc-page-pill {
+  color: #b4a7c9;
+}
+
+.npc-name {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: clamp(0.95rem, 1.8vw, 1.3rem);
+  font-weight: 400;
+  letter-spacing: 0.05em;
+  color: var(--npc-col, #fff2cc);
+  text-shadow: 0 2px 0 #090612;
+}
+
+.npc-title {
+  font-size: 0.92rem;
+  color: #cfc4b0;
+  letter-spacing: 0.03em;
+}
+
+.npc-speech-box {
+  margin: 0;
+  padding: 18px 20px;
+  background: rgba(8, 6, 15, 0.88);
+  border: 1px solid #3f3459;
+  border-left: 4px solid var(--npc-col, #d4a64a);
+}
+
+.npc-speech-text {
+  margin: 0;
+  font-size: clamp(1rem, 1.35vw, 1.14rem);
+  line-height: 1.62;
+  color: #f4ead6;
+}
+
+.npc-dialog-footer {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+@media (max-width: 600px) {
+  .npc-dialog-head {
+    grid-template-columns: 72px minmax(0, 1fr) auto;
+    gap: 12px;
+  }
+  .npc-portrait-frame {
+    width: 72px;
+    height: 72px;
+  }
+}
+
+/* =========================================================================
+   v4.0 PHASE 4: CASINO, SUNKEN ARCADE CRT CABINETS & SPIRE TREASURY COFFER
+   ========================================================================= */
+dialog.rpg-dialog.special-dialog {
+  width: min(94vw, 760px);
+  max-width: min(94vw, 760px);
+  padding: 0;
+  border: none;
+  background: transparent;
+  overflow: visible;
+}
+
+.special-modal-shell {
+  position: relative;
+  background: linear-gradient(180deg, #1b1429 0%, #0f0a1a 100%);
+  border: 2px solid var(--sp-col, #ffe066);
+  box-shadow:
+    0 24px 68px rgba(0, 0, 0, 0.88),
+    0 0 0 1px rgba(255, 240, 195, 0.14) inset,
+    0 0 32px color-mix(in srgb, var(--sp-col, #ffe066) 24%, transparent);
+  padding: clamp(16px, 2.4vw, 24px);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.sp-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.sp-kicker {
+  display: block;
+  font-family: var(--font-ui);
+  font-size: 0.66rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: var(--sp-col, #ffe066);
+  margin-bottom: 3px;
+}
+
+.sp-head h2 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: clamp(0.95rem, 1.8vw, 1.28rem);
+  font-weight: 400;
+  color: #fff3cc;
+  letter-spacing: 0.05em;
+}
+
+.sp-balance-pill {
+  font-family: var(--font-ui);
+  font-size: 0.78rem;
+  letter-spacing: 0.08em;
+  padding: 6px 12px;
+  background: #140f22;
+  border: 1px solid #d4a64a;
+  color: #dfd4be;
+}
+
+.sp-balance-pill strong {
+  color: #ffe066;
+  font-size: 0.92rem;
+}
+
+.sp-canvas-frame {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  background: #080610;
+  border: 2px solid #443761;
+  padding: 8px;
+}
+
+.sp-pixel-canvas {
+  width: min(100%, 540px);
+  height: auto;
+  image-rendering: pixelated;
+  display: block;
+  cursor: pointer;
+}
+
+.sp-status-bar {
+  background: rgba(10, 8, 18, 0.9);
+  border: 1px solid #3f3459;
+  border-left: 3px solid var(--sp-col, #ffe066);
+  padding: 10px 14px;
+  font-size: 0.92rem;
+  color: #efe5d1;
+  line-height: 1.4;
+}
+
+.sp-pick-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.sp-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+/* Wheel of Black Loch layout */
+.sp-wheel-layout {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 14px;
+  align-items: center;
+}
+
+.sp-wheel-layout .sp-pixel-canvas {
+  width: min(100%, 340px);
+  aspect-ratio: 4 / 3;
+}
+
+@media (max-width: 680px) {
+  .sp-wheel-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
+.sp-wheel-legend {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.sp-wedge-row {
+  background: rgba(12, 9, 22, 0.85);
+  border: 1px solid #332a4a;
+  border-left: 3px solid #ffe066;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sp-wedge-row strong {
+  font-family: var(--font-ui);
+  font-size: 0.66rem;
+  letter-spacing: 0.06em;
+}
+
+.sp-wedge-row span {
+  font-size: 0.74rem;
+  color: #c8bddb;
+  line-height: 1.25;
+}
+
+/* Sunken Arcade Retro CRT Cabinet */
+.arcade-led-strip {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  background: #080b14;
+  border: 1px solid #374a66;
+  padding: 7px 14px;
+  font-family: var(--font-ui);
+  font-size: 0.76rem;
+  letter-spacing: 0.08em;
+  color: #9be8ff;
+}
+
+.arc-tix-pill {
+  color: #ffe066;
+  font-weight: 700;
+}
+
+.arcade-crt-bezel {
+  position: relative;
+  background: #060912;
+  border: 4px solid #383052;
+  box-shadow: inset 0 0 28px rgba(92, 225, 255, 0.16);
+  padding: 6px;
+  display: flex;
+  justify-content: center;
+}
+
+.arcade-crt-bezel::after {
+  content: '';
+  position: absolute;
+  inset: 6px;
+  pointer-events: none;
+  background: repeating-linear-gradient(
+    0deg,
+    rgba(0, 0, 0, 0.16) 0px,
+    rgba(0, 0, 0, 0.16) 1px,
+    transparent 1px,
+    transparent 3px
+  );
+}
+
+.arcade-crt-canvas {
+  width: min(100%, 560px);
+  aspect-ratio: 3 / 2;
+  image-rendering: pixelated;
+  display: block;
+  cursor: crosshair;
+}
+
+.arc-controls-hint {
+  font-size: 0.82rem;
+  color: #b7acc9;
+}
+
+.arc-controls-hint strong {
+  color: #fff2cc;
+}
+
+/* Prize Counter & Spire Treasury Coffer Grids */
+.sp-prize-grid,
+.treasury-milestone-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 600px) {
+  .sp-prize-grid,
+  .treasury-milestone-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.sp-prize-card {
+  appearance: none;
+  text-align: left;
+  background: rgba(16, 12, 28, 0.92);
+  border: 2px solid color-mix(in srgb, var(--card-col, #ffe066) 65%, #3d3357);
+  padding: 12px 14px;
+  color: #efe5d1;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: transform 0.1s ease, border-color 0.12s ease, background 0.12s ease;
+}
+
+.sp-prize-card:hover:not(:disabled),
+.sp-prize-card:focus-visible:not(:disabled) {
+  background: #271e42;
+  border-color: var(--card-col, #ffe066);
+  transform: translateY(-2px);
+  outline: none;
+}
+
+.sp-prize-card.disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.sp-prize-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.sp-prize-top strong {
+  font-family: var(--font-ui);
+  font-size: 0.82rem;
+  letter-spacing: 0.05em;
+}
+
+.sp-cost-pill {
+  font-family: var(--font-ui);
+  font-size: 0.68rem;
+  font-weight: 700;
+  padding: 2px 7px;
+  background: #2b2142;
+  border: 1px solid #d4a64a;
+  color: #ffe89c;
+}
+
+.sp-prize-card p {
+  margin: 0;
+  font-size: 0.84rem;
+  color: #cfc4b0;
+  line-height: 1.38;
+}
+
+.treasury-meter-box {
+  background: #0b0814;
+  border: 1px solid #4c3e6b;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.treasury-meter-head {
+  display: flex;
+  justify-content: space-between;
+  font-family: var(--font-ui);
+  font-size: 0.76rem;
+  letter-spacing: 0.1em;
+  color: #c2b6d6;
+}
+
+.treasury-meter-head strong {
+  color: #ffe066;
+  font-size: 0.9rem;
+}
+
+.treasury-progress-track {
+  height: 12px;
+  background: #1a1429;
+  border: 1px solid #594b78;
+  overflow: hidden;
+}
+
+.treasury-progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #b87c24 0%, #ffd54f 65%, #fff5b8 100%);
+  transition: width 0.2s ease;
+}
+
+.treasury-m-card {
+  background: rgba(14, 10, 24, 0.86);
+  border: 1px solid #382e52;
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.treasury-m-card.unlocked {
+  border-color: var(--m-col, #ffe066);
+  background: color-mix(in srgb, var(--m-col, #ffe066) 11%, #130e21);
+}
+
+.treasury-m-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.treasury-m-top strong {
+  font-family: var(--font-ui);
+  font-size: 0.72rem;
+  letter-spacing: 0.04em;
+}
+
+.treasury-m-badge {
+  font-family: var(--font-ui);
+  font-size: 0.58rem;
+  padding: 2px 6px;
+  border: 1px solid #4c4066;
+  color: #a69ab8;
+}
+
+.treasury-m-card.unlocked .treasury-m-badge {
+  border-color: var(--m-col, #ffe066);
+  color: var(--m-col, #ffe066);
+}
+
+.treasury-m-card p {
+  margin: 0;
+  font-size: 0.8rem;
+  color: #c8bddb;
+  line-height: 1.35;
+}

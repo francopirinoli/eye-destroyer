@@ -137,7 +137,10 @@ export type RoomType =
   | 'pact'
   | 'altar'
   | 'arena'
-  | 'hero_party';
+  | 'hero_party'
+  | 'casino'
+  | 'arcade'
+  | 'treasury';
 
 export type ScrollId =
   | 'scroll_all_seeing'
@@ -159,16 +162,47 @@ export type ScrollId =
   | 'scroll_haste'
   | 'scroll_necromancy';
 
-export type FloorCurse = 'none' | 'blindfolded' | 'twin_vaults' | 'powder_kegs';
+export type FloorCurse = 'none' | 'blindfolded' | 'black_tide' | 'powder_kegs';
+
+export type SecretFloorId = 'guildhall' | 'mindflayer_deep';
+
+export type ArcadeGameId =
+  | 'beholder_dodge'
+  | 'mimic_smash'
+  | 'abyssal_claw'
+  | 'loch_breaker'
+  | 'drow_runes'
+  | 'spire_flap';
+
+export type SlotSymbol = 'tooth' | 'heart' | 'key' | 'skull' | 'eye' | 'crown';
 
 export interface AltarMachine {
   id: number;
-  kind: 'reroll' | 'fusion' | 'blood_bowl';
+  kind:
+    | 'reroll'
+    | 'fusion'
+    | 'blood_bowl'
+    | 'slot_machine'
+    | 'shell_game'
+    | 'fortune_wheel'
+    | 'arcade_cabinet'
+    | 'prize_counter'
+    | 'donation_coffer'
+    | 'restock_lever'
+    | 'psionic_shrine';
   x: number;
   y: number;
   usesLeft: number;
   cooldown: number;
   costTeeth?: number;
+  /** Sunken Arcade cabinet game type */
+  cabinetGame?: ArcadeGameId;
+  /** Casino Ocular Slot Machine reels & visual spin animation */
+  lastReels?: [SlotSymbol, SlotSymbol, SlotSymbol];
+  spinTimer?: number;
+  /** Donation Coffer Isaac-style per-floor jam state */
+  jammed?: boolean;
+  depositsThisFloor?: number;
 }
 
 export interface ArenaChallengeState {
@@ -291,6 +325,15 @@ export interface PlayerStats {
   afterimageLens: boolean;
   kineticIris: boolean;
   vanguardAegis: boolean;
+  // v4.0 Phase 4 Arcade & Treasury Relics
+  quarterCornea: boolean;
+  highscoreMonocle: boolean;
+  pinballIris: boolean;
+  pixelAfterglow: boolean;
+  vaultLordSignet: boolean;
+  // v4.0 Phase 6 Secret Floor Boss Relics
+  bountyHuntersMonocle: boolean;
+  illithidCrown: boolean;
 }
 
 export interface PlayerState {
@@ -343,6 +386,17 @@ export interface PlayerState {
   teeth: number;
   keys: number;
   bombs: number;
+  /** v4.0 Sunken Arcade Tickets, Adventurers' Guild Bounty Seals & Rival Party History */
+  arcadeTickets: number;
+  guildSeals: number;
+  runPartiesSlain?: number;
+  lastSlainCompanyName?: string;
+  visitedGuildhall?: boolean;
+  visitedMindflayer?: boolean;
+  illithidShotCounter?: number;
+  quarterFrenzyTimer?: number;
+  highscoreStacks?: number;
+  stickyTeethRooms?: number;
   heldScroll: ScrollId | null;
   // 8-slot Ocular Wheel
   slots: (EquippedEye | null)[];
@@ -501,6 +555,7 @@ export interface Projectile {
     pullRadius: number;
     pulseTimer: number;
     supercharged?: boolean;
+    sourceSlotIdx?: number;
   };
   explosive?: {
     blastRadius: number;
@@ -561,7 +616,7 @@ export interface GroundPool {
   x: number;
   y: number;
   radius: number;
-  kind: 'acid' | 'napalm' | 'ink' | 'slime' | 'stasis' | 'spore' | 'mycelium_bloom';
+  kind: 'acid' | 'napalm' | 'ink' | 'slime' | 'stasis' | 'spore' | 'mycelium_bloom' | 'caltrop';
   life: number;
   maxLife: number;
   damagePerSec: number;
@@ -615,7 +670,14 @@ export type BossActionKind =
   | 'laser_sweep'
   | 'blink_charge'
   | 'phase_transform'
-  | 'mimic_cast';
+  | 'mimic_cast'
+  | 'aldric_volley'
+  | 'aldric_lance_windup'
+  | 'aldric_lance_charge'
+  | 'aldric_shield_bash'
+  | 'xyrath_spiral'
+  | 'xyrath_shockwave'
+  | 'xyrath_psi_sweep';
 
 export interface BossState {
   action: BossActionKind;
@@ -632,6 +694,29 @@ export interface BossState {
   subTick: number;
   patternIndex: number;
   shieldTimer?: number;
+  // v4.0 Phase 2 Tactical Boss Stances & Vulnerability Windows
+  guardKind?: 'none' | 'all' | 'frontal';
+  guardMitigation?: number;
+  guardAngle?: number;
+  guardHalfAngle?: number;
+  guardLabel?: string;
+  guardColor?: string;
+  flankBonusMult?: number;
+  vulnerableTimer?: number;
+  maxVulnerableTimer?: number;
+  vulnerableMult?: number;
+  vulnerableLabel?: string;
+  staggered?: boolean;
+  guardCooldown?: number;
+  activeStarNodeId?: number;
+  starCycleTimer?: number;
+  oozelingPopped?: number;
+  oozelingMerged?: number;
+  barkScorchAccum?: number;
+  thermalShockUsed?: boolean;
+  // v4.0 Phase 6 Secret Boss trackers
+  volleyZones?: Array<{ x: number; y: number; timer: number; maxTimer: number; radius: number }>;
+  flankCritsTaken?: number;
 }
 
 export type HeroActionKind =
@@ -642,7 +727,10 @@ export type HeroActionKind =
   | 'heal_channel'
   | 'smoke_vanish'
   | 'snipe_aim'
-  | 'rage_leap';
+  | 'rage_leap'
+  | 'bulwark_taunt'
+  | 'haste_tether'
+  | 'revive_channel';
 
 export interface HeroState {
   role: 'frontline' | 'backline';
@@ -656,6 +744,12 @@ export interface HeroState {
   targetX2?: number;
   targetY2?: number;
   healTargetId?: number;
+  reviveTargetId?: number;
+  hasteTargetId?: number;
+  bulwarkTimer?: number;
+  bulwarkAngle?: number;
+  revivedOnce?: boolean;
+  oathBuffActive?: boolean;
   aimAngle: number;
   enraged: boolean;
   vanishTimer: number;
@@ -720,6 +814,11 @@ export type EnemyKind =
   | 'blood_cherub'
   | 'abyssal_beholder_hulk'
   | 'imperial_node'
+  | 'guild_banner'
+  | 'intellect_devourer'
+  | 'mind_thrall'
+  | 'illithid_arcanist'
+  | 'synapse_node'
   | 'chest_mimic'
   | 'myconid'
   | 'knight'
@@ -733,6 +832,8 @@ export type EnemyKind =
   | 'boss_xylos'
   | 'boss_astraeos'
   | 'boss_xanathos'
+  | 'boss_aldric'
+  | 'boss_xyrath'
   | HeroEnemyKind;
 
 export interface Enemy {
@@ -768,7 +869,11 @@ export interface Enemy {
   igniteDps: number;
   calcify: number; // 0..100
   petrifiedTimer: number;
+  brittleTimer?: number; // Boss/Hero Brittle Stone state (-30% move speed, +25% dmg taken, never locks AI!)
+  ccImmunityTimer?: number; // Post-Petrify / Post-Brittle immunity window (prevents infinite CC lock!)
+  petrifyStacks?: number; // Diminishing returns counter for repeated Calcification
   charmedTimer: number;
+  charmImmunityTimer?: number; // Post-Charm immunity window
   nullifiedTimer: number;
   blindTimer: number;
   armorMeltTimer: number;
@@ -814,6 +919,8 @@ export interface Enemy {
   repelPulseTimer?: number; // Singularity Obelisk expanding Golden Repulsion Ring visual
   // Gilded Mimic boosted spoils flag
   isGildedMimic?: boolean;
+  // v4.0 Phase 6 Synapse Node orbit angle around Xyrath
+  orbitAngle?: number;
   // Boss & Hero Party extras
   beamAngle: number;
   beamActiveTimer: number;
@@ -884,6 +991,15 @@ export interface FloorDecal {
   seed: number;
 }
 
+export type NpcId = 'morgath' | 'vaelora' | 'tink' | 'grisk' | 'barnaby';
+
+export interface RoomNpc {
+  id: NpcId;
+  x: number;
+  y: number;
+  spokeCount: number;
+}
+
 export interface RoomChest {
   id: number;
   x: number;
@@ -909,6 +1025,8 @@ export interface RoomData {
   pedestals: Pedestal[];
   machines: AltarMachine[];
   chests: RoomChest[];
+  npc?: RoomNpc;
+  extraNpcs?: RoomNpc[];
   arena?: ArenaChallengeState;
   hazardClock: number;
   turretTimer: number;
@@ -919,11 +1037,16 @@ export interface RoomData {
   decals: FloorDecal[];
   trapdoorOpen: boolean;
   pactPortalOpen: boolean;
+  secretPortal?: SecretFloorId | null;
+  isBannerRoom?: boolean;
   bossName?: string;
   bossSubtitle?: string;
   bossIntroShown?: boolean;
   heroPartyName?: string;
   heroPartyLevel?: number;
+  heroPartyRankTitle?: string;
+  heroPartyRankColor?: string;
+  heroPartyQuip?: string;
   heroPartyRoster?: { id: number; kind: HeroEnemyKind; shortTag: string; accentColor: string; maxHp: number }[];
   roomSeed: number;
 }
@@ -939,6 +1062,10 @@ export interface FloorData {
   currentGy: number;
   bossGx: number;
   bossGy: number;
+  /** v4.0 Phase 6 Secret Branch Floor metadata */
+  secretFloorId?: SecretFloorId;
+  returnToTier?: number;
+  guildBannersRemaining?: number;
 }
 
 export interface Particle {

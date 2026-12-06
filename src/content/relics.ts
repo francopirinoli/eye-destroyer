@@ -1,11 +1,15 @@
 import { PlayerState } from '../game/types';
+import { BLACK_LOCH_RELIC_LORE } from './blackLochLore';
 
 export interface RelicDefinition {
   id: string;
   name: string;
   subtitle: string;
+  lore?: string;
   color: string;
   pactOnly?: boolean;
+  arcadeOnly?: boolean;
+  secretOnly?: boolean;
   apply: (player: PlayerState) => void;
 }
 
@@ -494,7 +498,95 @@ export const RELICS: RelicDefinition[] = [
       p.astralHp = Math.min(12, p.astralHp + 2);
     },
   },
+  // =========================================================================
+  // 5 NEW v4.0 ARCADE & TREASURY RELICS (51 TOTAL!)
+  // =========================================================================
+  {
+    id: 'quarter_cornea',
+    name: 'Quarter-Fed Cornea',
+    subtitle: 'ARCADE: Collecting Gold Teeth triggers 3.5s +22% Blink Frenzy (+1 Luck & +5T)',
+    color: '#ffd54f',
+    arcadeOnly: true,
+    apply: (p) => {
+      p.stats.quarterCornea = true;
+      p.stats.luck += 1;
+      p.teeth += 5;
+    },
+  },
+  {
+    id: 'highscore_monocle',
+    name: 'High-Score Monocle',
+    subtitle: 'ARCADE: Flawless room clears stack +4% Ocular Power (up to +32%) & award +2 Gold Teeth',
+    color: '#6ef0d4',
+    arcadeOnly: true,
+    apply: (p) => {
+      p.stats.highscoreMonocle = true;
+      p.highscoreStacks = Math.max(1, p.highscoreStacks ?? 0);
+    },
+  },
+  {
+    id: 'pinball_iris',
+    name: 'Pinball Bumper Iris',
+    subtitle: 'ARCADE: +2 Projectile Bounces; every ricochet boosts bolt damage by +25%',
+    color: '#ff70c8',
+    arcadeOnly: true,
+    apply: (p) => {
+      p.stats.pinballIris = true;
+      p.stats.extraBounces += 2;
+    },
+  },
+  {
+    id: 'pixel_afterglow',
+    name: 'Pixelated Afterglow',
+    subtitle: 'ARCADE: Dashing fires a 4-way CRT phosphor bolt cross (+10% Move Speed)',
+    color: '#5ce1ff',
+    arcadeOnly: true,
+    apply: (p) => {
+      p.stats.pixelAfterglow = true;
+      p.stats.speed *= 1.1;
+    },
+  },
+  {
+    id: 'vault_lord_signet',
+    name: "Vault-Lord's Signet",
+    subtitle: 'TREASURY: +2% Ocular Power per 10 Gold Teeth held (up to +36%) & +12 Gold Teeth',
+    color: '#ffaa44',
+    apply: (p) => {
+      p.stats.vaultLordSignet = true;
+      p.teeth += 12;
+    },
+  },
+  // =========================================================================
+  // 2 NEW v4.0 PHASE 6 SECRET FLOOR BOSS RELICS (53 TOTAL!)
+  // =========================================================================
+  {
+    id: 'bounty_hunters_monocle',
+    name: "Bounty Hunter's Monocle",
+    subtitle: 'SECRET: +22% Damage vs Bosses & Heroes, +12% Crit Chance, +3 Gold Teeth per Hero/Boss kill',
+    color: '#ffe066',
+    secretOnly: true,
+    apply: (p) => {
+      p.stats.bountyHuntersMonocle = true;
+      p.stats.luck += 1;
+    },
+  },
+  {
+    id: 'illithid_crown',
+    name: 'Mind-Flayer Tentacle Crown',
+    subtitle: 'SECRET: +18% Ocular Power, +15% Blink Rate; every 5th Eye shot fires a homing Psionic Mind-Wave',
+    color: '#e052d4',
+    secretOnly: true,
+    apply: (p) => {
+      p.stats.illithidCrown = true;
+      p.stats.damageMult *= 1.18;
+      p.stats.fireRateMult *= 1.15;
+    },
+  },
 ];
+
+for (const relic of RELICS) {
+  relic.lore = BLACK_LOCH_RELIC_LORE[relic.id];
+}
 
 export const RELIC_BY_ID: Record<string, RelicDefinition> = Object.fromEntries(
   RELICS.map((r) => [r.id, r]),

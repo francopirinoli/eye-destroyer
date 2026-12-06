@@ -231,6 +231,30 @@ function applyDashEndRelicProcs(
       }
     }
   }
+
+  // ARCADE: Pixelated Afterglow fires a 4-way CRT cyan phosphor bolt cross at dash end!
+  if (p.stats.pixelAfterglow) {
+    ctx.particles.spawnShockwave(endX, endY - 4, 28, '#5ce1ff', 0.2);
+    for (let k = 0; k < 4; k++) {
+      const ang = (k * Math.PI) / 2;
+      spawnPlayerProjectile(
+        ctx,
+        endX,
+        endY - 4,
+        ang,
+        245,
+        13 * dmgMult,
+        '#5ce1ff',
+        '#ffffff',
+        0.78,
+        'amber',
+        1,
+        1,
+        false,
+        35,
+      );
+    }
+  }
 }
 
 /**

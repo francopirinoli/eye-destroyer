@@ -52,63 +52,63 @@ interface VariantCutsceneConfig {
 
 const VARIANT_CONFIG: Record<BeholderVariantId, VariantCutsceneConfig> = {
   oculus: {
-    openingCaption: 'ONCE, ALL EIGHT DEPTHS OBEYED YOUR GAZE...',
+    openingCaption: 'ONCE, THE HANGING SPIRE OF BLACK LOCH OBEYED YOUR GAZE...',
     crownEyes: ['cinder', 'rime', 'tempest', 'amber', 'void', 'sovereign', 'bile', 'mirror'],
     volleyColors: ['#f5b33d', '#ff5e33', '#70e8ff', '#c77dff', '#5ee86e'],
     propKind: 'hoard',
     impactColor: '#f5b33d',
   },
   cindermaw: {
-    openingCaption: 'ONCE, YOUR PYRE-THRONE BURNED ABOVE ALL DEPTHS...',
+    openingCaption: 'ONCE, YOUR PYRE-THRONE BURNED ABOVE BLACK LOCH...',
     crownEyes: ['mortar', 'nova', 'amber', 'cinder', 'bile', 'sovereign', 'nova', 'mortar'],
     volleyColors: ['#ff5e24', '#ff9933', '#ffe066', '#ff3d3d', '#ff7b29'],
     propKind: 'braziers',
     impactColor: '#ff7726',
   },
   oracle: {
-    openingCaption: 'ONCE, YOUR BROOD RULED EVERY SHADOWED DEPTH...',
+    openingCaption: 'ONCE, YOUR BROOD RULED EVERY TIER OF BLACK LOCH...',
     crownEyes: ['enthrall', 'ossuary', 'hive', 'chronos', 'sovereign', 'tempest', 'bile', 'enthrall'],
     volleyColors: ['#7dff78', '#ffe066', '#ff6ec7', '#66f0d4', '#a3ff57'],
     propKind: 'runes',
     impactColor: '#66f0a8',
   },
   prism_weaver: {
-    openingCaption: 'ONCE, YOUR CRYSTAL SANCTUM RULED ALL DEPTHS...',
+    openingCaption: 'ONCE, YOUR CRYSTAL SPIRE LIT ALL OF BLACK LOCH...',
     crownEyes: ['halo', 'tempest', 'mirror', 'chronos', 'rime', 'amber', 'halo', 'tempest'],
     volleyColors: ['#70e8ff', '#b8f7ff', '#ffffff', '#63c5ff', '#ffe382'],
     propKind: 'prisms',
     impactColor: '#7ce8ff',
   },
   specter: {
-    openingCaption: 'ONCE, THE CITADEL TREMBLED AT YOUR PHANTOM GAZE...',
+    openingCaption: 'ONCE, BLACK LOCH TREMBLED AT YOUR PHANTOM SPIRE...',
     crownEyes: ['wraith', 'hex', 'void', 'gravity', 'leech', 'ossuary', 'wraith', 'hex'],
     volleyColors: ['#c77dff', '#ff4757', '#63f0d2', '#e03474', '#9c8cff'],
     propKind: 'spectral',
     impactColor: '#d28aff',
   },
   chronarch: {
-    openingCaption: 'ONCE, TIME ITSELF BENT TO YOUR BRASS THRONE...',
+    openingCaption: 'ONCE, TIME ITSELF BENT TO YOUR HANGING SPIRE...',
     crownEyes: ['chronos', 'gravity', 'amber', 'halo', 'tempest', 'sovereign', 'chronos', 'gravity'],
     volleyColors: ['#5ee6d0', '#ffe382', '#7a6bff', '#ffffff', '#63f0d2'],
     propKind: 'clockwork',
     impactColor: '#5ee6d0',
   },
   mimic_maw: {
-    openingCaption: 'ONCE, EVERY VAULT AND HOARD BELONGED TO YOUR MAW...',
+    openingCaption: 'ONCE, EVERY HOARD IN BLACK LOCH BELONGED TO YOUR MAW...',
     crownEyes: ['midas', 'sovereign', 'cinder_mine', 'abyss_maw', 'midas', 'sovereign', 'amber', 'nova'],
     volleyColors: ['#ffd54f', '#ffe885', '#ff596c', '#fff4a8', '#ff9c38'],
     propKind: 'hoard',
     impactColor: '#ffd54f',
   },
   mycelia: {
-    openingCaption: 'ONCE, YOUR SPORE-COLONY RULED EVERY ROTTING DEPTH...',
+    openingCaption: 'ONCE, YOUR SPORE-COLONY CROWNED THE HANGING SPIRE...',
     crownEyes: ['spore', 'parasite', 'hive', 'bile', 'thorn', 'spore', 'parasite', 'enthrall'],
     volleyColors: ['#b8ff57', '#f580d8', '#62f576', '#e8ffc2', '#d44cb0'],
     propKind: 'runes',
     impactColor: '#b8ff57',
   },
   unblinking: {
-    openingCaption: 'ONCE, YOUR OPHANIM WHEELS WATCHED OVER ALL REALITY...',
+    openingCaption: 'ONCE, YOUR OPHANIM WHEELS CROWNED ALL OF BLACK LOCH...',
     crownEyes: ['prism_lance', 'echo_orb', 'seraph', 'quasar', 'vortex_chain', 'chronos', 'prism_lance', 'echo_orb'],
     volleyColors: ['#ffe382', '#9ce8ff', '#ffffff', '#c77dff', '#ff70e0'],
     propKind: 'prisms',
@@ -1339,12 +1339,12 @@ export class IntroCutscene {
       beatIdx = 1;
       captionColor = '#ff7888';
     } else if (t < BEAT4_START) {
-      caption = 'STRIPPED OF YOUR EYES. CAST INTO THE CATACOMBS.';
+      caption = 'STRIPPED OF YOUR EYES. CAST TO THE DROWNED TIP OF BLACK LOCH.';
       beatStart = BEAT3_START + 0.25;
       beatIdx = 2;
       captionColor = '#dfa6ff';
     } else {
-      caption = 'CRAWL BACK UP. TAKE BACK EVERYTHING.';
+      caption = 'ASCEND THE HANGING SPIRE. TAKE BACK EVERYTHING.';
       beatStart = BEAT4_START + 0.25;
       beatIdx = 3;
       captionColor = '#ffe89c';

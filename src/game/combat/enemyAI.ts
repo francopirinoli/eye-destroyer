@@ -39,7 +39,14 @@ export function updateEnemies(ctx: CombatContext, dt: number): void {
   for (let i = ctx.room.enemies.length - 1; i >= 0; i--) {
     const e = ctx.room.enemies[i];
     if (e.hp <= 0) {
-      ctx.room.enemies.splice(i, 1);
+      const canBeRevived =
+        Boolean(e.isHero) &&
+        e.floorLevel >= 5 &&
+        !e.heroState?.revivedOnce &&
+        ctx.room.enemies.some((o) => o.kind === 'hero_cleric' && o.hp > 0);
+      if (!canBeRevived) {
+        ctx.room.enemies.splice(i, 1);
+      }
       continue;
     }
 
@@ -56,7 +63,10 @@ export function updateEnemies(ctx: CombatContext, dt: number): void {
     }
 
     e.chillTimer = Math.max(0, e.chillTimer - dt);
+    e.brittleTimer = Math.max(0, (e.brittleTimer ?? 0) - dt);
+    e.ccImmunityTimer = Math.max(0, (e.ccImmunityTimer ?? 0) - dt);
     e.charmedTimer = Math.max(0, e.charmedTimer - dt);
+    e.charmImmunityTimer = Math.max(0, (e.charmImmunityTimer ?? 0) - dt);
     e.nullifiedTimer = Math.max(0, e.nullifiedTimer - dt);
     e.blindTimer = Math.max(0, e.blindTimer - dt);
     e.armorMeltTimer = Math.max(0, e.armorMeltTimer - dt);
@@ -80,8 +90,9 @@ export function updateEnemies(ctx: CombatContext, dt: number): void {
       if (e.wallSlamTimer <= 0) e.wallSlamTier = 1;
     }
 
-    if (e.isBoss && e.recentDamageTaken > 0) {
-      e.recentDamageTaken = Math.max(0, e.recentDamageTaken - dt * (58 + e.floorLevel * 26));
+    if ((e.isBoss || e.isHero) && e.recentDamageTaken > 0) {
+      const decayRate = e.isBoss ? 52 + e.floorLevel * 22 : 55 + e.floorLevel * 20;
+      e.recentDamageTaken = Math.max(0, e.recentDamageTaken - dt * decayRate);
     }
 
     // Arcane Elite Champion: periodically fires a 4-way violet cross volley!
@@ -168,8 +179,8 @@ export function updateEnemies(ctx: CombatContext, dt: number): void {
       }
     }
 
-    // Petrified freeze!
-    if (e.petrifiedTimer > 0) {
+    // Petrified freeze (Bosses & Heroes use Brittle Stone instead, never frozen out of AI!)
+    if (e.petrifiedTimer > 0 && !e.isBoss && !e.isHero) {
       e.petrifiedTimer -= dt;
       e.vx *= 0.85;
       e.vy *= 0.85;
@@ -179,7 +190,23 @@ export function updateEnemies(ctx: CombatContext, dt: number): void {
 
     const frozenEpoch = e.stasisTimer > 0 && e.chillTimer > 0 && hasSynergy(ctx.player, 'stasis_shatter');
     const hasteMult = e.hasteTimer > 0 ? 1.38 : 1.0;
-    const speedMult = (frozenEpoch ? 0.22 : e.stasisTimer > 0 ? 0.45 : e.chillTimer > 0 ? 0.52 : 1.0) * hasteMult;
+    const bossOrHero = e.isBoss || Boolean(e.isHero);
+    const baseSlow = frozenEpoch
+      ? bossOrHero
+        ? 0.56
+        : 0.22
+      : e.stasisTimer > 0
+        ? bossOrHero
+          ? 0.68
+          : 0.45
+        : e.chillTimer > 0
+          ? bossOrHero
+            ? 0.72
+            : 0.52
+          : (e.brittleTimer ?? 0) > 0
+            ? 0.7
+            : 1.0;
+    const speedMult = baseSlow * hasteMult;
 
     // CHARMED MONSTER AI: hunts and batters other enemies for you (now with grounded pathfinding!)
     if (e.charmedTimer > 0 && !e.isBoss) {
@@ -239,6 +266,22 @@ export function updateEnemies(ctx: CombatContext, dt: number): void {
       continue;
     }
 
+    // Rank 4 Guild Oath Banner Totem: immobile standard empowering live Heroes until shattered!
+    if (e.kind === 'guild_banner') {
+      e.vx = 0;
+      e.vy = 0;
+      const anyHeroAlive = ctx.room.enemies.some((o) => o.isHero && o.hp > 0);
+      if (!anyHeroAlive) {
+        e.hp = 0;
+        ctx.room.enemies.splice(i, 1);
+        continue;
+      }
+      if (Math.random() < dt * 2.8) {
+        ctx.particles.spawnBurst(e.x, e.y - 10, 1, '#ffe066', 6, 18, 0.2, 0.45, 1.5);
+      }
+      continue;
+    }
+
     // Scroll of the Veil: invisible Beholder breaks enemy target lock (foes wander aimlessly & cannot contact-hit!)
     if ((p.shadowVeilTimer ?? 0) > 0) {
       const wanderA = e.animTimer * 1.4 + e.id * 2.17;
@@ -265,7 +308,14 @@ export function updateEnemies(ctx: CombatContext, dt: number): void {
     }
 
     if (e.hp <= 0) {
-      ctx.room.enemies.splice(i, 1);
+      const canBeRevived =
+        Boolean(e.isHero) &&
+        e.floorLevel >= 5 &&
+        !e.heroState?.revivedOnce &&
+        ctx.room.enemies.some((o) => o.kind === 'hero_cleric' && o.hp > 0);
+      if (!canBeRevived) {
+        ctx.room.enemies.splice(i, 1);
+      }
       continue;
     }
 
@@ -1161,6 +1211,14 @@ function updateRegularEnemyAI(
         e.vy += (Math.sin(mergeAng) * mergeSpd - e.vy) * Math.min(1, dt * 5.2);
         if (dist(e.x, e.y, matriarch.x, matriarch.y) <= matriarch.radius + e.radius + 5) {
           matriarch.hp = Math.min(matriarch.maxHp, matriarch.hp + 45);
+          if (matriarch.bossState) {
+            matriarch.bossState.oozelingMerged = (matriarch.bossState.oozelingMerged ?? 0) + 1;
+            const otherLive = ctx.room.enemies.some((o) => o.id !== e.id && o.isOozeling && o.hp > 0);
+            if (!otherLive && matriarch.bossState.guardKind === 'all') {
+              matriarch.bossState.guardKind = 'none';
+              matriarch.bossState.guardLabel = undefined;
+            }
+          }
           ctx.sound.playPickup(false);
           ctx.particles.spawnShockwave(matriarch.x, matriarch.y, 44, '#85ff78', 0.3);
           ctx.particles.spawnBurst(matriarch.x, matriarch.y, 14, '#a8ff8c', 25, 90, 0.2, 0.45, 2);
@@ -1975,6 +2033,109 @@ function updateRegularEnemyAI(
           ctx.particles.spawnText(e.x, e.y - 24, 'TELEKINETIC SLAM!', '#edd06b', 0.65);
         }
       }
+    }
+  } else if (e.kind === 'intellect_devourer') {
+    // Secret Floor B: Rapid four-legged brain-hound that scuttles fast and telegraphs a snappy lunge pounce!
+    if (e.stateTimer > 0 && e.telegraphTimer <= 0) {
+      e.stateTimer = Math.max(0, e.stateTimer - dt);
+      const pounceSpd = 218 * speedMult;
+      e.vx = Math.cos(e.telegraphAngle) * pounceSpd;
+      e.vy = Math.sin(e.telegraphAngle) * pounceSpd;
+      if (e.stateTimer <= 0) {
+        e.vx *= 0.3;
+        e.vy *= 0.3;
+        e.attackCooldown = 1.45;
+      }
+    } else if (e.telegraphTimer > 0) {
+      e.vx *= 0.72;
+      e.vy *= 0.72;
+      e.telegraphTimer -= dt;
+      if (e.telegraphTimer > 0.14) {
+        e.telegraphAngle = toPlayerAng + blindWobble;
+      }
+      if (e.telegraphTimer <= 0) {
+        e.stateTimer = 0.32;
+        ctx.particles.spawnBurst(e.x, e.y, 5, '#e85ce0', 24, 72, 0.12, 0.24, 2);
+      }
+    } else {
+      const navAng = getGroundedChaseAngle(ctx.room, e, targetX, targetY) + blindWobble;
+      e.vx += (Math.cos(navAng) * spd - e.vx) * Math.min(1, dt * 6.2);
+      e.vy += (Math.sin(navAng) * spd - e.vy) * Math.min(1, dt * 6.2);
+      e.attackCooldown -= dt * speedMult * cadenceBoost;
+      if (e.attackCooldown <= 0 && dToPlayer < 135 && hasClearGroundedPath(ctx.room, e.x, e.y, targetX, targetY, e.radius)) {
+        e.telegraphTimer = 0.38;
+        e.telegraphAngle = toPlayerAng + blindWobble;
+      }
+    }
+  } else if (e.kind === 'mind_thrall') {
+    // Secret Floor B: Brine-soaked thrall firing psi-bolts (+35% cadence when linked to a live Illithid Arcanist!)
+    const arcanistBoost = ctx.room.enemies.some((o) => o.kind === 'illithid_arcanist' && o.hp > 0) ? 1.35 : 1.0;
+    const navAng = getGroundedChaseAngle(ctx.room, e, targetX, targetY) + blindWobble;
+    const desired = dToPlayer < 90 ? toPlayerAng + Math.PI : navAng;
+    e.vx += (Math.cos(desired) * spd - e.vx) * Math.min(1, dt * 4.2);
+    e.vy += (Math.sin(desired) * spd - e.vy) * Math.min(1, dt * 4.2);
+    e.attackCooldown -= dt * speedMult * cadenceBoost * arcanistBoost;
+    if (e.attackCooldown <= 0 && dToPlayer < 245) {
+      fireEnemyBolt(ctx, e.x, e.y, toPlayerAng + blindWobble, 148 * bulletSpdScale, '#5cf2de', '#ffffff', 3.6);
+      e.attackCooldown = 1.65;
+    }
+  } else if (e.kind === 'illithid_arcanist') {
+    // Secret Floor B: Floating Mind-Flayer caster firing 3-bolt curving psychic fans + defensive blink!
+    e.stateTimer = Math.max(0, e.stateTimer - dt);
+    if (dToPlayer < 82 && e.stateTimer <= 0) {
+      e.stateTimer = 4.2;
+      const oldX = e.x;
+      const oldY = e.y;
+      const spots: [number, number][] = [
+        [ROOM_OFFSET_X + 76, ROOM_OFFSET_Y + 52],
+        [ROOM_OFFSET_X + ROOM_INNER_W - 76, ROOM_OFFSET_Y + 52],
+        [ROOM_OFFSET_X + 76, ROOM_OFFSET_Y + ROOM_INNER_H - 52],
+        [ROOM_OFFSET_X + ROOM_INNER_W - 76, ROOM_OFFSET_Y + ROOM_INNER_H - 52],
+      ];
+      const far = spots.filter(([sx, sy]) => dist(sx, sy, p.x, p.y) > 95);
+      const [nx, ny] = ctx.rng.pick(far.length > 0 ? far : spots);
+      ctx.particles.spawnShockwave(oldX, oldY, 24, '#e85ce0', 0.22);
+      e.x = nx;
+      e.y = ny;
+      ctx.particles.spawnShockwave(nx, ny, 24, '#5cf2de', 0.22);
+      ctx.particles.spawnText(nx, ny - 16, 'PSI BLINK!', '#e85ce0', 0.65);
+    } else if (e.telegraphTimer > 0) {
+      e.vx *= 0.78;
+      e.vy *= 0.78;
+      e.telegraphTimer -= dt;
+      if (e.telegraphTimer <= 0) {
+        ctx.sound.playHeroCue('snipe');
+        for (let k = -1; k <= 1; k++) {
+          fireEnemyBolt(ctx, e.x, e.y, toPlayerAng + k * 0.24 + blindWobble, 146 * bulletSpdScale, '#e85ce0', '#5cf2de', 4.0);
+        }
+        e.attackCooldown = 1.9;
+      }
+    } else {
+      const orbit = dToPlayer > 175 ? toPlayerAng : toPlayerAng + (e.id % 2 === 0 ? 1.25 : -1.25);
+      e.vx += (Math.cos(orbit + blindWobble) * spd - e.vx) * Math.min(1, dt * 3.8);
+      e.vy += (Math.sin(orbit + blindWobble) * spd - e.vy) * Math.min(1, dt * 3.8);
+      e.attackCooldown -= dt * speedMult * cadenceBoost;
+      if (e.attackCooldown <= 0 && dToPlayer < 260) {
+        e.telegraphTimer = 0.48;
+        e.telegraphAngle = toPlayerAng + blindWobble;
+      }
+    }
+  } else if (e.kind === 'synapse_node') {
+    // Secret Boss B Anchor: Smoothly orbits Xyrath powering Psionic Membrane!
+    const xyrath = ctx.room.enemies.find((o) => o.kind === 'boss_xyrath' && o.hp > 0);
+    if (!xyrath) {
+      e.hp = 0;
+      return;
+    }
+    e.orbitAngle = (e.orbitAngle ?? 0) + dt * (xyrath.phase >= 2 ? 1.4 : 1.05);
+    const tx = clamp(xyrath.x + Math.cos(e.orbitAngle) * 74, ROOM_OFFSET_X + 26, ROOM_OFFSET_X + ROOM_INNER_W - 26);
+    const ty = clamp(xyrath.y + Math.sin(e.orbitAngle) * 56, ROOM_OFFSET_Y + 26, ROOM_OFFSET_Y + ROOM_INNER_H - 26);
+    e.vx = (tx - e.x) * 8;
+    e.vy = (ty - e.y) * 8;
+    e.attackCooldown -= dt * speedMult;
+    if (e.attackCooldown <= 0) {
+      fireEnemyBolt(ctx, e.x, e.y, toPlayerAng, 128 * bulletSpdScale, '#5cf2de', '#ffffff', 3.4);
+      e.attackCooldown = 2.6;
     }
   }
 }

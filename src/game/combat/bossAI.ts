@@ -1,6 +1,6 @@
 import { spawnEnemy } from '../../content/enemies';
 import { EYE_DEFINITIONS } from '../../content/eyes';
-import { angleBetween, clamp, dist, pointToSegmentDistSq } from '../../engine/math';
+import { angleBetween, angleDiff, clamp, dist, pointToSegmentDistSq, wrapAngle } from '../../engine/math';
 import {
   Enemy,
   ROOM_COLS,
@@ -11,16 +11,26 @@ import {
   ROOM_ROWS,
   TILE_SIZE,
 } from '../types';
-import { hitPlayer, openSarcophagus, raycastBeam } from './damage';
-import { getGroundedChaseAngle, hasClearGroundedPath, steerGroundedLocal } from './pathfinding';
+import { hitPlayer, openSarcophagus, raycastBeam, triggerBossVulnerability } from './damage';
+import { getGroundedChaseAngle, steerGroundedLocal } from './pathfinding';
 import { fireEnemyAcidLob, fireEnemyBolt, fireTimeFreezeBolt, fireVampiricBolt, spawnBomb } from './projectiles';
 import { CombatContext, showBanner } from './types';
 
-/** Splits 2 fragile Mitosis Oozelings to Bloat-Slime Matriarch's flanks — they race back to heal her +45 HP unless popped! */
+/** Splits 2 fragile Mitosis Oozelings to Bloat-Slime Matriarch's flanks — pop BOTH before re-merge to rupture her Gelatinous Carapace! */
 function spawnMatriarchOozelings(ctx: CombatContext, boss: Enemy): void {
   const existing = ctx.room.enemies.filter((e) => e.isOozeling && e.hp > 0).length;
   const toSpawn = Math.max(0, 2 - existing);
   if (toSpawn <= 0) return;
+
+  const bs = boss.bossState;
+  if (bs && (bs.vulnerableTimer ?? 0) <= 0) {
+    bs.oozelingPopped = 0;
+    bs.oozelingMerged = 0;
+    bs.guardKind = 'all';
+    bs.guardMitigation = 0.35;
+    bs.guardLabel = 'OOZE CARAPACE';
+    bs.guardColor = '#66ff7a';
+  }
 
   for (let i = 0; i < toSpawn; i++) {
     const side = i === 0 ? -1 : 1;
@@ -41,22 +51,29 @@ function spawnMatriarchOozelings(ctx: CombatContext, boss: Enemy): void {
     ctx.particles.spawnShockwave(ox, oy, 24, '#85ff78', 0.25);
     ctx.particles.spawnBurst(ox, oy, 8, '#a8ff8c', 22, 70, 0.16, 0.35, 2);
   }
-  ctx.particles.spawnText(boss.x, boss.y - 30, 'MITOSIS SPLIT!', '#a8ff8c', 0.9);
+  ctx.particles.spawnText(boss.x, boss.y - 30, 'CARAPACE & MITOSIS!', '#a8ff8c', 0.9);
 }
 
-/** Deploys Malakor's Phase II Clockwork Oculus Drone (mirrors his shots until destroyed!) */
+/** Deploys Malakor's Clockwork Oculus Drone (powers his Aether Ward until destroyed!) */
 function spawnMalakorOculusDrone(ctx: CombatContext, boss: Enemy): void {
   if (ctx.room.enemies.some((e) => e.kind === 'oculus_drone' && e.hp > 0)) return;
-  const ox = clamp(boss.x + 52, ROOM_OFFSET_X + 32, ROOM_OFFSET_X + ROOM_INNER_W - 32);
+  const ox = clamp(boss.x + 56, ROOM_OFFSET_X + 32, ROOM_OFFSET_X + ROOM_INNER_W - 32);
   const oy = clamp(boss.y - 26, ROOM_OFFSET_Y + 32, ROOM_OFFSET_Y + ROOM_INNER_H - 32);
   const drone = spawnEnemy('oculus_drone', ox, oy, 3, 'none', ctx.rng);
   drone.hp = 85;
   drone.maxHp = 85;
   drone.spawnTimer = 0.45;
   ctx.room.enemies.push(drone);
+  const bs = boss.bossState;
+  if (bs && (bs.vulnerableTimer ?? 0) <= 0) {
+    bs.guardKind = 'all';
+    bs.guardMitigation = 0.25;
+    bs.guardLabel = 'AETHER WARD';
+    bs.guardColor = '#5ce1ff';
+  }
   ctx.particles.spawnShockwave(ox, oy, 30, '#5ce1ff', 0.28);
   ctx.particles.spawnBurst(ox, oy, 10, '#dba06b', 25, 80, 0.18, 0.38, 2);
-  ctx.particles.spawnText(ox, oy - 16, 'OCULUS DRONE!', '#8cf2ff', 0.9);
+  ctx.particles.spawnText(ox, oy - 16, 'WARD DRONE!', '#8cf2ff', 0.9);
 }
 
 /** Triggers any active Clockwork Oculus Drone to fire a mirrored cyan snap-shot alongside Malakor! */
@@ -282,17 +299,48 @@ export function updateBossAI(
       showBanner(ctx, 'PHASE II: CELESTIAL SINGULARITY', 'GRAVITY PULSES & TWIN ASTROLABE ARCS!', '#ffe382', 2.5);
     } else if (b.kind === 'boss_xanathos' && b.phase === 2) {
       ctx.particles.spawnShockwave(b.x, b.y, 88, '#c77dff', 0.42);
-      showBanner(ctx, 'PHASE II: MIRROR OF PARANOIA', 'XANATHOS MIMICS YOUR OWN EYE RAYS!', '#dfa6ff', 2.6);
+      bs.guardKind = 'none';
+      bs.flankBonusMult = undefined;
+      ensureXanathosImperialNodes(ctx, b, 2);
+      showBanner(ctx, 'PHASE II: IMPERIAL STALK ARRAY', 'SHATTER ORBITING STALKS TO CRACK WARD!', '#dfa6ff', 2.6);
+    } else if (b.kind === 'boss_aldric') {
+      ctx.particles.spawnShockwave(b.x, b.y, 92, '#ffe066', 0.44);
+      ctx.particles.spawnBurst(b.x, b.y, 28, '#4c98e8', 40, 150, 0.25, 0.6, 3);
+      showBanner(ctx, 'PHASE II: RADIANT EXECUTION', 'BAIT HIS LANCE CHARGE INTO A WALL TO SHATTER AEGIS!', '#ffe066', 2.8);
+    } else if (b.kind === 'boss_xyrath') {
+      ctx.particles.spawnShockwave(b.x, b.y, 102, '#e85ce0', 0.48);
+      ctx.particles.spawnBurst(b.x, b.y, 32, '#5cf2de', 40, 160, 0.28, 0.65, 3);
+      // Spawn 2 leaping Intellect Devourers at brine vat corners!
+      const devAlive = ctx.room.enemies.filter((e) => e.kind === 'intellect_devourer' && e.hp > 0).length;
+      for (let d = 0; d < Math.max(0, 2 - devAlive); d++) {
+        const sx = clamp(b.x + (d === 0 ? -90 : 90), ROOM_OFFSET_X + 36, ROOM_OFFSET_X + ROOM_INNER_W - 36);
+        const sy = clamp(b.y + 48, ROOM_OFFSET_Y + 36, ROOM_OFFSET_Y + ROOM_INNER_H - 36);
+        const dev = spawnEnemy('intellect_devourer', sx, sy, b.floorLevel, 'none', ctx.rng, Boolean(ctx.floor.hardMode));
+        dev.spawnTimer = 0.5;
+        ctx.room.enemies.push(dev);
+      }
+      showBanner(ctx, 'PHASE II: TELEPATHIC SINGULARITY', 'TWIN PSI-BEAMS & INTELLECT DEVOURERS UNLEASHED!', '#f578eb', 2.8);
     } else if (b.kind === 'boss_xanathos' && b.phase === 3) {
       bs.action = 'phase_transform';
       bs.actionTimer = 0.8;
       bs.maxActionTimer = 0.8;
+      bs.guardKind = 'none';
+      bs.guardLabel = undefined;
+      bs.flankBonusMult = undefined;
+      bs.vulnerableTimer = 0;
+      bs.staggered = false;
+      for (const node of ctx.room.enemies) {
+        if (node.kind === 'imperial_node' && node.hp > 0) {
+          node.hp = 0;
+          ctx.particles.spawnShockwave(node.x, node.y, 32, '#c85cff', 0.24);
+        }
+      }
       b.vx = 0;
       b.vy = 0;
       ctx.particles.spawnShockwave(b.x, b.y, 110, '#c85cff', 0.5);
       ctx.particles.spawnBurst(b.x, b.y, 38, '#ff4d5a', 45, 165, 0.3, 0.7, 3);
       ctx.particles.spawnBurst(b.x, b.y, 24, '#7cf0ff', 35, 140, 0.3, 0.65, 2);
-      showBanner(ctx, 'PHASE III: DEATH TYRANT AWAKENED', 'FLESH INCINERATED - PREPARE YOUR CONE!', '#c88aff', 2.8);
+      showBanner(ctx, 'PHASE III: DEATH TYRANT UNSHACKLED', 'SHIELD SHED — PURE BERSERK FURY!', '#c88aff', 2.8);
       return;
     }
   }
@@ -315,18 +363,43 @@ export function updateBossAI(
     return;
   }
 
+  // v4.0 Phase 2: Tick universal Boss Guard Cooldown & Vulnerability / Stagger Windows!
+  if ((bs.guardCooldown ?? 0) > 0) {
+    bs.guardCooldown = Math.max(0, (bs.guardCooldown ?? 0) - dt);
+  }
+  if ((bs.vulnerableTimer ?? 0) > 0) {
+    bs.vulnerableTimer = Math.max(0, (bs.vulnerableTimer ?? 0) - dt);
+    bs.guardKind = 'none';
+    if (bs.vulnerableTimer <= 0) {
+      bs.staggered = false;
+      bs.vulnerableLabel = undefined;
+      bs.vulnerableMult = undefined;
+      bs.maxVulnerableTimer = undefined;
+      bs.thermalShockUsed = false;
+    }
+  }
+
   const hard = Boolean(ctx.floor.hardMode);
-  const spd = b.speed * speedMult * (b.phase >= 2 ? 1.18 : 1) * (hard ? 1.08 : 1);
-  b.attackCooldown -= dt * speedMult * (hard ? 1.15 : 1);
+  const staggerSlow = (bs.vulnerableTimer ?? 0) > 0 && bs.staggered ? 0.34 : 1.0;
+  const staggerCdMult = (bs.vulnerableTimer ?? 0) > 0 && bs.staggered ? 0.45 : 1.0;
+  const spd = b.speed * speedMult * staggerSlow * (b.phase >= 2 ? 1.18 : 1) * (hard ? 1.08 : 1);
+  b.attackCooldown -= dt * speedMult * staggerCdMult * (hard ? 1.15 : 1);
 
   // =========================================================================
-  // BOSS 1: THE OSSUARY WARDEN (Bone-Charge + Crypt Slam + Phase II Rib-Guard!)
+  // BOSS 1: THE OSSUARY WARDEN (Frontal Bone Bulwark — bait Charge into Wall or Sarcophagus to Stagger!)
   // =========================================================================
   if (b.kind === 'boss_ossuary') {
     if (bs.shieldTimer && bs.shieldTimer > 0) {
       bs.shieldTimer = Math.max(0, bs.shieldTimer - dt);
+      if (bs.guardKind === 'frontal' && bs.action === 'idle') {
+        bs.guardAngle = toPlayerAng;
+      }
       if (bs.shieldTimer <= 0) {
         b.shieldActive = false;
+        if (bs.action === 'idle') {
+          bs.guardKind = 'none';
+          bs.guardLabel = undefined;
+        }
       }
     }
 
@@ -364,11 +437,12 @@ export function updateBossAI(
       bs.actionTimer -= dt;
       if (bs.actionTimer <= 0) {
         bs.action = 'dashing';
-        bs.actionTimer = 0.46;
-        bs.maxActionTimer = 0.46;
+        bs.actionTimer = 0.56;
+        bs.maxActionTimer = 0.56;
         const dashAng = angleBetween(b.x, b.y, bs.targetX, bs.targetY);
-        b.vx = Math.cos(dashAng) * (b.phase === 2 ? 320 : 280);
-        b.vy = Math.sin(dashAng) * (b.phase === 2 ? 320 : 280);
+        bs.guardAngle = dashAng;
+        b.vx = Math.cos(dashAng) * (b.phase === 2 ? 325 : 285);
+        b.vy = Math.sin(dashAng) * (b.phase === 2 ? 325 : 285);
         ctx.sound.playHit(true);
         ctx.particles.spawnBurst(b.x, b.y, 10, '#f0e6d0', 30, 95, 0.16, 0.35, 2);
       }
@@ -376,7 +450,8 @@ export function updateBossAI(
     }
     if (bs.action === 'dashing') {
       bs.actionTimer -= dt;
-      // Smash straight through Crypt Sarcophagi during charges!
+      // Smash straight through Crypt Sarcophagi during charges — crushes his Bone Bulwark into a Stagger!
+      let hitSarcophagus = false;
       for (let r = 0; r < ROOM_ROWS; r++) {
         for (let c = 0; c < ROOM_COLS; c++) {
           if (ctx.room.tiles[r][c] !== 'sarcophagus') continue;
@@ -384,6 +459,7 @@ export function updateBossAI(
           const sy = ROOM_OFFSET_Y + r * TILE_SIZE + TILE_SIZE / 2;
           if (dist(b.x, b.y, sx, sy) <= 34) {
             openSarcophagus(ctx, c, r, ctx.room.enemies.length < 3);
+            hitSarcophagus = true;
           }
         }
       }
@@ -392,12 +468,26 @@ export function updateBossAI(
         ctx.particles.addDecal(ctx.room.decals, b.x, b.y, 'scorch', '#2b1214', 8);
       }
       const hitEdge =
-        b.x <= ROOM_OFFSET_X + b.radius + 3 ||
-        b.x >= ROOM_OFFSET_X + ROOM_INNER_W - b.radius - 3 ||
-        b.y <= ROOM_OFFSET_Y + b.radius + 3 ||
-        b.y >= ROOM_OFFSET_Y + ROOM_INNER_H - b.radius - 3;
-      if (bs.actionTimer <= 0 || hitEdge) {
+        b.x <= ROOM_OFFSET_X + b.radius + 4 ||
+        b.x >= ROOM_OFFSET_X + ROOM_INNER_W - b.radius - 4 ||
+        b.y <= ROOM_OFFSET_Y + b.radius + 4 ||
+        b.y >= ROOM_OFFSET_Y + ROOM_INNER_H - b.radius - 4;
+      if (hitEdge || hitSarcophagus) {
         bs.action = 'idle';
+        b.vx *= -0.18;
+        b.vy *= -0.18;
+        // Tactical Counterplay Payoff: Baiting Ossuary's charge into a Wall or Sarcophagus SHATTERS Bone Bulwark!
+        triggerBossVulnerability(ctx, b, 3.4, 1.6, hitSarcophagus ? 'CRYPTSMASH STAGGER!' : 'WALL STAGGER!', true);
+        const scatter = b.phase === 2 ? 8 : 6;
+        for (let k = 0; k < scatter; k++) {
+          fireEnemyBolt(ctx, b.x, b.y, (k / scatter) * Math.PI * 2 + b.animTimer * 0.3, 108, '#f0e6d0', '#ffffff', 4.2);
+        }
+        b.attackCooldown = 1.85;
+      } else if (bs.actionTimer <= 0) {
+        bs.action = 'idle';
+        bs.guardKind = 'none';
+        bs.guardLabel = undefined;
+        b.shieldActive = false;
         b.vx *= 0.25;
         b.vy *= 0.25;
         ctx.shake = Math.max(ctx.shake, 5);
@@ -405,7 +495,7 @@ export function updateBossAI(
         for (let k = 0; k < n; k++) {
           fireEnemyBolt(ctx, b.x, b.y, (k / n) * Math.PI * 2 + b.animTimer * 0.3, 120, '#f0e6d0', '#ffffff', 4.5);
         }
-        b.attackCooldown = b.phase === 2 ? 1.15 : 1.5;
+        b.attackCooldown = b.phase === 2 ? 1.15 : 1.45;
       }
       return;
     }
@@ -416,33 +506,51 @@ export function updateBossAI(
     if (b.attackCooldown <= 0) {
       const choice = bs.patternIndex % 4;
       bs.patternIndex++;
-      if (choice === 0 && hasClearGroundedPath(ctx.room, b.x, b.y, ctx.player.x, ctx.player.y, b.radius)) {
+      if (choice === 0) {
         bs.action = 'dash_telegraph';
-        bs.actionTimer = b.phase === 2 ? 0.46 : 0.56;
+        bs.actionTimer = b.phase === 2 ? 0.52 : 0.62;
         bs.maxActionTimer = bs.actionTimer;
         bs.targetX = ctx.player.x;
         bs.targetY = ctx.player.y;
+        // Raise Frontal Bone Bulwark (-70% frontal dmg) along the charge axis — bait into wall/sarcophagus to break!
+        if ((bs.vulnerableTimer ?? 0) <= 0) {
+          bs.guardKind = 'frontal';
+          bs.guardMitigation = 0.3;
+          bs.guardAngle = angleBetween(b.x, b.y, bs.targetX, bs.targetY);
+          bs.guardHalfAngle = 1.05;
+          bs.flankBonusMult = 1.25;
+          bs.guardLabel = 'BONE BULWARK';
+          bs.guardColor = '#ffe580';
+          b.shieldActive = true;
+        }
         ctx.sound.playBossTelegraph('charge');
-        ctx.particles.spawnText(b.x, b.y - 26, 'BONE CHARGE!', '#ff9666', 0.65);
+        ctx.particles.spawnText(b.x, b.y - 26, 'BULWARK CHARGE!', '#ffe580', 0.72);
       } else if (choice === 1) {
         bs.action = 'crypt_slam';
         bs.actionTimer = 0.58;
         bs.maxActionTimer = 0.58;
         ctx.sound.playBossTelegraph('slam');
         ctx.particles.spawnText(b.x, b.y - 26, 'CRYPT SLAM!', '#f5e8cc', 0.7);
-      } else if (choice === 2 || choice === 0) {
+      } else if (choice === 2) {
         const half = b.phase === 2 ? 3 : 2;
         for (let k = -half; k <= half; k++) {
           fireEnemyBolt(ctx, b.x, b.y, toPlayerAng + k * 0.18, 146, '#ff684d', '#ffe6cc', 4);
         }
         b.attackCooldown = b.phase === 2 ? 1.05 : 1.35;
       } else {
-        // Phase II raises Orbital Rib-Guard briefly!
-        if (b.phase === 2 && !b.shieldActive) {
+        // Raises Frontal Bone Bulwark briefly while unleashing a bone ring!
+        if ((bs.vulnerableTimer ?? 0) <= 0 && (bs.guardCooldown ?? 0) <= 0) {
           b.shieldActive = true;
           bs.shieldTimer = 2.4;
+          bs.guardKind = 'frontal';
+          bs.guardMitigation = 0.3;
+          bs.guardAngle = toPlayerAng;
+          bs.guardHalfAngle = 1.05;
+          bs.flankBonusMult = 1.25;
+          bs.guardLabel = 'BONE BULWARK';
+          bs.guardColor = '#ffe580';
           ctx.particles.spawnShockwave(b.x, b.y, 44, '#ffe580', 0.28);
-          ctx.particles.spawnText(b.x, b.y - 28, 'RIB GUARD!', '#ffe580', 0.85);
+          ctx.particles.spawnText(b.x, b.y - 28, 'BONE BULWARK!', '#ffe580', 0.85);
         }
         for (let k = 0; k < 8; k++) {
           fireEnemyBolt(ctx, b.x, b.y, (k / 8) * Math.PI * 2, 112, '#ebe1cc', '#ffffff', 4);
@@ -459,9 +567,14 @@ export function updateBossAI(
   }
 
   // =========================================================================
-  // BOSS 2: BLOAT-SLIME MATRIARCH (Acid Slam + Cistern Surge + Phase II Mitosis!)
+  // BOSS 2: BLOAT-SLIME MATRIARCH (Gelatinous Carapace — pop BOTH Mitosis Oozelings to Rupture Core!)
   // =========================================================================
   if (b.kind === 'boss_matriarch') {
+    const liveOozelings = ctx.room.enemies.filter((e) => e.isOozeling && e.hp > 0).length;
+    if (liveOozelings === 0 && bs.guardKind === 'all') {
+      bs.guardKind = 'none';
+      bs.guardLabel = undefined;
+    }
     if (bs.action === 'cistern_surge') {
       b.vx *= 0.82;
       b.vy *= 0.82;
@@ -585,7 +698,7 @@ export function updateBossAI(
         for (let k = 0; k < count; k++) {
           fireEnemyBolt(ctx, b.x, b.y, (k / count) * Math.PI * 2 + b.animTimer, 108, '#ffe066', '#ffffff', 4);
         }
-        if (b.phase === 2) {
+        if ((bs.vulnerableTimer ?? 0) <= 0 && (bs.guardCooldown ?? 0) <= 0) {
           spawnMatriarchOozelings(ctx, b);
         }
         b.attackCooldown = 1.35;
@@ -595,9 +708,19 @@ export function updateBossAI(
   }
 
   // =========================================================================
-  // BOSS 3: GRAND VIVISECTOR MALAKOR (Lantern Beam + Conduit Surge + Oculus Drone + Blink!)
+  // BOSS 3: GRAND VIVISECTOR MALAKOR (Aether Ward Drone Tether — destroy Drone or Flask to Short-Circuit!)
   // =========================================================================
   if (b.kind === 'boss_malakor') {
+    const hasDrone = ctx.room.enemies.some((e) => e.kind === 'oculus_drone' && e.hp > 0);
+    if (hasDrone && (bs.vulnerableTimer ?? 0) <= 0) {
+      bs.guardKind = 'all';
+      bs.guardMitigation = 0.25;
+      bs.guardLabel = 'AETHER WARD';
+      bs.guardColor = '#5ce1ff';
+    } else if (!hasDrone && bs.guardKind === 'all') {
+      bs.guardKind = 'none';
+      bs.guardLabel = undefined;
+    }
     if (bs.action === 'conduit_telegraph') {
       b.vx *= 0.85;
       b.vy *= 0.85;
@@ -724,7 +847,7 @@ export function updateBossAI(
           fireEnemyBolt(ctx, b.x, b.y, (k / 12) * Math.PI * 2 + b.animTimer, 132, '#4ce0ff', '#ffffff', 4);
         }
         mirrorOculusDroneShot(ctx);
-        if (b.phase === 2) {
+        if ((bs.vulnerableTimer ?? 0) <= 0 && (bs.guardCooldown ?? 0) <= 0) {
           spawnMalakorOculusDrone(ctx, b);
         }
         bs.action = 'idle';
@@ -797,6 +920,9 @@ export function updateBossAI(
         } else {
           for (let k = 0; k < 12; k++) {
             fireEnemyBolt(ctx, b.x, b.y, (k / 12) * Math.PI * 2 + b.animTimer, 128, '#4ce0ff', '#ffffff', 4);
+          }
+          if ((bs.vulnerableTimer ?? 0) <= 0 && (bs.guardCooldown ?? 0) <= 0) {
+            spawnMalakorOculusDrone(ctx, b);
           }
           b.attackCooldown = 1.35;
         }
@@ -912,7 +1038,10 @@ export function updateBossAI(
 
       if (bs.actionTimer <= 0) {
         bs.action = 'idle';
-        b.attackCooldown = b.phase === 2 ? 0.95 : 1.25;
+        // Tactical Counterplay Payoff: After Sealed Furnace Twin-Censer spin, Ignis-Kar OVERHEATS & opens Exhaust Vents!
+        triggerBossVulnerability(ctx, b, 3.5, 1.75, 'VENTS EXPOSED!', true);
+        ctx.particles.spawnBurst(b.x, b.y - 8, 18, '#fff5cc', 25, 110, 0.22, 0.55, 2.5);
+        b.attackCooldown = b.phase === 2 ? 2.15 : 2.45;
       }
       return;
     }
@@ -936,6 +1065,8 @@ export function updateBossAI(
       }
       if (bs.actionTimer <= 0) {
         bs.action = 'idle';
+        bs.guardKind = 'none';
+        bs.guardLabel = undefined;
         b.attackCooldown = b.phase === 2 ? 0.95 : 1.25;
       }
       return;
@@ -948,6 +1079,8 @@ export function updateBossAI(
       const choice = bs.patternIndex % 3;
       bs.patternIndex++;
       if (choice === 0) {
+        bs.guardKind = 'none';
+        bs.guardLabel = undefined;
         bs.action = 'anvil_leap_rise';
         bs.actionTimer = 0.52;
         bs.maxActionTimer = 0.52;
@@ -962,13 +1095,25 @@ export function updateBossAI(
         bs.subTick = 0;
         bs.laserSweepDir = ctx.rng.chance(0.5) ? 1 : -1;
         bs.laserAngle = toPlayerAng + Math.PI * 0.5;
+        if ((bs.vulnerableTimer ?? 0) <= 0) {
+          bs.guardKind = 'all';
+          bs.guardMitigation = 0.3;
+          bs.guardLabel = 'SEALED FURNACE';
+          bs.guardColor = '#ff7b29';
+        }
         ctx.sound.playBossTelegraph('charge');
-        ctx.particles.spawnText(b.x, b.y - 28, 'TWIN CENSERS!', '#ffaa33', 0.75);
+        ctx.particles.spawnText(b.x, b.y - 28, 'SEALED FURNACE!', '#ffaa33', 0.8);
       } else {
         bs.action = 'forge_breath';
         bs.actionTimer = 1.25;
         bs.maxActionTimer = 1.25;
         bs.laserAngle = toPlayerAng;
+        if ((bs.vulnerableTimer ?? 0) <= 0) {
+          bs.guardKind = 'all';
+          bs.guardMitigation = 0.3;
+          bs.guardLabel = 'SEALED FURNACE';
+          bs.guardColor = '#ff7b29';
+        }
         ctx.sound.playBossTelegraph('laser');
         ctx.particles.spawnText(b.x, b.y - 28, 'FORGE BREATH!', '#ff7b29', 0.75);
       }
@@ -977,9 +1122,19 @@ export function updateBossAI(
   }
 
   // =========================================================================
-  // BOSS 5: VELORA, THE FROSTED MIRROR (Refracted Mirror Beams + Blizzard Spiral!)
+  // BOSS 5: VELORA, THE FROSTED MIRROR (Refraction Veil — shatter ALL Floating Frost Mirrors to break!)
   // =========================================================================
   if (b.kind === 'boss_velora') {
+    const liveMirrors = ctx.room.enemies.filter((m) => m.kind === 'ice_mirror' && m.hp > 0);
+    if (liveMirrors.length > 0 && (bs.vulnerableTimer ?? 0) <= 0) {
+      bs.guardKind = 'all';
+      bs.guardMitigation = 0.25;
+      bs.guardLabel = 'REFRACTION VEIL';
+      bs.guardColor = '#80f5ff';
+    } else if (liveMirrors.length === 0 && bs.guardKind === 'all') {
+      bs.guardKind = 'none';
+      bs.guardLabel = undefined;
+    }
     if (bs.action === 'mirror_beam_telegraph') {
       b.vx *= 0.85;
       b.vy *= 0.85;
@@ -1073,7 +1228,10 @@ export function updateBossAI(
       const choice = bs.patternIndex % 3;
       bs.patternIndex++;
       if (choice === 0) {
-        const mirrors = ensureVeloraMirrors(ctx, b, b.phase === 2 ? 3 : 2);
+        const mirrors =
+          (bs.vulnerableTimer ?? 0) <= 0 && (bs.guardCooldown ?? 0) <= 0
+            ? ensureVeloraMirrors(ctx, b, b.phase === 2 ? 3 : 2)
+            : ctx.room.enemies.filter((m) => m.kind === 'ice_mirror' && m.hp > 0);
         bs.action = 'mirror_beam_telegraph';
         bs.actionTimer = 0.72;
         bs.maxActionTimer = 0.72;
@@ -1103,9 +1261,19 @@ export function updateBossAI(
   }
 
   // =========================================================================
-  // BOSS 6: XYLOS, THE MYCELIAL OVERMIND (Root Burrow + Spore Stalks + Hive Bloom!)
+  // BOSS 6: XYLOS, THE MYCELIAL OVERMIND (Ironbark Shell — sever Spore Stalks or Scorch Roots to Expose Heart!)
   // =========================================================================
   if (b.kind === 'boss_xylos') {
+    const liveStalks = ctx.room.enemies.filter((s) => s.kind === 'spore_stalk' && s.hp > 0);
+    if (liveStalks.length > 0 && (bs.vulnerableTimer ?? 0) <= 0) {
+      bs.guardKind = 'all';
+      bs.guardMitigation = 0.3;
+      bs.guardLabel = 'IRONBARK SHELL';
+      bs.guardColor = '#a3ff57';
+    } else if (liveStalks.length === 0 && bs.guardKind === 'all') {
+      bs.guardKind = 'none';
+      bs.guardLabel = undefined;
+    }
     if (bs.action === 'burrow_dive') {
       b.vx = 0;
       b.vy = 0;
@@ -1140,7 +1308,9 @@ export function updateBossAI(
         if (dist(b.x, b.y, ctx.player.x, ctx.player.y) <= 42) {
           hitPlayer(ctx, 2);
         }
-        ensureXylosStalks(ctx, b, 2);
+        if ((bs.vulnerableTimer ?? 0) <= 0 && (bs.guardCooldown ?? 0) <= 0) {
+          ensureXylosStalks(ctx, b, 2);
+        }
         b.attackCooldown = b.phase === 2 ? 0.95 : 1.25;
       }
       return;
@@ -1236,9 +1406,36 @@ export function updateBossAI(
   }
 
   // =========================================================================
-  // BOSS 7: ASTRAEOS, THE GRAND ASTROLABE (4-Way Orbital Beams + Constellation Walls + Gravity Pulse!)
+  // BOSS 7: ASTRAEOS, THE GRAND ASTROLABE (Orbital Alignment Ward — shatter the glowing ACTIVE Star Node!)
   // =========================================================================
   if (b.kind === 'boss_astraeos') {
+    const liveNodes = ctx.room.enemies.filter((n) => n.kind === 'star_node' && n.hp > 0);
+    if (liveNodes.length > 0 && (bs.vulnerableTimer ?? 0) <= 0) {
+      bs.guardKind = 'all';
+      bs.guardMitigation = 0.25;
+      bs.guardLabel = 'ORBITAL WARD';
+      bs.guardColor = '#ffe382';
+      if (!bs.activeStarNodeId || !liveNodes.some((n) => n.id === bs.activeStarNodeId)) {
+        bs.activeStarNodeId = liveNodes[0].id;
+        bs.starCycleTimer = 5.0;
+      } else {
+        bs.starCycleTimer = (bs.starCycleTimer ?? 5.0) - dt;
+        if (bs.starCycleTimer <= 0) {
+          bs.starCycleTimer = 5.0;
+          if (liveNodes.length > 1) {
+            const curIdx = liveNodes.findIndex((n) => n.id === bs.activeStarNodeId);
+            const nextNode = liveNodes[(curIdx + 1) % liveNodes.length];
+            bs.activeStarNodeId = nextNode.id;
+            ctx.particles.spawnShockwave(nextNode.x, nextNode.y, 32, '#fff5b8', 0.26);
+            ctx.particles.spawnText(nextNode.x, nextNode.y - 16, 'ACTIVE STAR!', '#ffe382', 0.62);
+          }
+        }
+      }
+    } else if (liveNodes.length === 0 && bs.guardKind === 'all') {
+      bs.guardKind = 'none';
+      bs.guardLabel = undefined;
+      bs.activeStarNodeId = undefined;
+    }
     if (bs.action === 'astral_ring_telegraph') {
       b.vx *= 0.85;
       b.vy *= 0.85;
@@ -1393,7 +1590,9 @@ export function updateBossAI(
         ctx.sound.playBossTelegraph('laser');
         ctx.particles.spawnText(b.x, b.y - 28, 'ORBITAL BARRAGE!', '#ffe382', 0.8);
       } else if (choice === 1) {
-        ensureAstraeosStarNodes(ctx, b, 4);
+        if ((bs.vulnerableTimer ?? 0) <= 0 && (bs.guardCooldown ?? 0) <= 0) {
+          ensureAstraeosStarNodes(ctx, b, 4);
+        }
         bs.action = 'constellation_telegraph';
         bs.actionTimer = 0.78;
         bs.maxActionTimer = 0.78;
@@ -1433,8 +1632,48 @@ export function updateBossAI(
   }
 
   // =========================================================================
-  // FINAL BOSS: XANATHOS, THE UNDYING TYRANT (Upgraded 3-Phase Grand Finale!)
+  // FINAL BOSS: XANATHOS, THE UNDYING TYRANT
+  // Phase I: Antimagic Focus Cone (Dash behind flank for 1.5x Back-Strike!)
+  // Phase II: Imperial Stalk Array Ward (Shatter both Imperial Stalk Nodes!)
+  // Phase III: Death Tyrant Berserk (Drops shield — pure high-stakes bullet-hell!)
   // =========================================================================
+  if (b.kind === 'boss_xanathos') {
+  if (b.phase === 1 && (bs.vulnerableTimer ?? 0) <= 0) {
+    if (bs.action === 'laser_sweep') {
+      bs.guardKind = 'none';
+      bs.guardLabel = undefined;
+    } else {
+      bs.guardKind = 'frontal';
+      bs.guardMitigation = 0.2;
+      bs.guardHalfAngle = 0.92;
+      bs.flankBonusMult = 1.5;
+      bs.guardLabel = 'ANTIMAGIC CONE';
+      bs.guardColor = '#ff4757';
+      if (bs.guardAngle === undefined) {
+        bs.guardAngle = toPlayerAng;
+      } else {
+        const diff = Math.atan2(Math.sin(toPlayerAng - bs.guardAngle), Math.cos(toPlayerAng - bs.guardAngle));
+        bs.guardAngle += clamp(diff, -1.25 * dt, 1.25 * dt);
+      }
+    }
+  } else if (b.phase === 2 && (bs.vulnerableTimer ?? 0) <= 0) {
+    const liveImperial = ctx.room.enemies.some((n) => n.kind === 'imperial_node' && n.hp > 0);
+    if (liveImperial) {
+      bs.guardKind = 'all';
+      bs.guardMitigation = 0.25;
+      bs.flankBonusMult = undefined;
+      bs.guardLabel = 'IMPERIAL WARD';
+      bs.guardColor = '#edd06b';
+    } else if (bs.guardKind === 'all') {
+      bs.guardKind = 'none';
+      bs.guardLabel = undefined;
+    }
+  } else if (b.phase === 3) {
+    bs.guardKind = 'none';
+    bs.guardLabel = undefined;
+    bs.flankBonusMult = undefined;
+  }
+
   if (bs.action === 'laser_telegraph') {
     b.vx *= 0.85;
     b.vy *= 0.85;
@@ -1644,6 +1883,9 @@ export function updateBossAI(
       for (let k = 0; k < rings; k++) {
         fireEnemyBolt(ctx, b.x, b.y, (k / rings) * Math.PI * 2 + b.animTimer, 134, '#ff4d4d', '#ffffff', 4.5);
       }
+      if (b.phase === 2 && (bs.vulnerableTimer ?? 0) <= 0 && (bs.guardCooldown ?? 0) <= 0) {
+        ensureXanathosImperialNodes(ctx, b, 2);
+      }
       b.attackCooldown = 1.15;
     } else if (choice === 3 && b.phase >= 2) {
       // Rapid Imperial Quadrant Teleport + radial flash!
@@ -1671,5 +1913,352 @@ export function updateBossAI(
       }
       b.attackCooldown = b.phase === 3 ? 0.92 : 1.15;
     }
+  }
+  return;
+  }
+
+  // =========================================================================
+  // SECRET BOSS A: HIGH COMMANDER ALDRIC, THE EYE-SLAYER (Tower Aegis + Balcony Volleys + Lance Charge!)
+  // =========================================================================
+  if (b.kind === 'boss_aldric') {
+    // 1. Tick active Balcony Volley Arrow target zones!
+    if (bs.volleyZones && bs.volleyZones.length > 0) {
+      for (let i = bs.volleyZones.length - 1; i >= 0; i--) {
+        const z = bs.volleyZones[i];
+        z.timer -= dt;
+        if (z.timer <= 0) {
+          ctx.sound.playHit(true);
+          ctx.particles.spawnShockwave(z.x, z.y, z.radius, '#ffe066', 0.25);
+          ctx.particles.spawnBurst(z.x, z.y, 12, '#ff6b52', 30, 110, 0.16, 0.36, 2);
+          if (dist(z.x, z.y, ctx.player.x, ctx.player.y) <= z.radius + ctx.player.radius - 3) {
+            hitPlayer(ctx, 1);
+          }
+          bs.volleyZones.splice(i, 1);
+        }
+      }
+    }
+
+    // 2. Maintain Mirrored Tower Aegis frontal shield whenever NOT vulnerable/staggered!
+    if ((bs.vulnerableTimer ?? 0) <= 0 && bs.action !== 'aldric_lance_charge') {
+      bs.guardKind = 'frontal';
+      bs.guardMitigation = 0.22;
+      bs.guardHalfAngle = 1.05;
+      bs.flankBonusMult = 1.65;
+      bs.guardLabel = 'TOWER AEGIS';
+      bs.guardColor = '#4c98e8';
+      const curAng = bs.guardAngle ?? toPlayerAng;
+      const delta = wrapAngle(toPlayerAng - curAng);
+      const maxTurn = (b.phase >= 2 ? 2.15 : 1.75) * dt;
+      bs.guardAngle = wrapAngle(curAng + clamp(delta, -maxTurn, maxTurn));
+    }
+
+    // 3. Active Special Actions
+    if (bs.action === 'aldric_lance_windup') {
+      bs.actionTimer -= dt;
+      b.vx *= 0.72;
+      b.vy *= 0.72;
+      if (bs.actionTimer > 0.25) {
+        bs.laserAngle = toPlayerAng;
+        bs.guardAngle = toPlayerAng;
+      }
+      if (bs.actionTimer <= 0) {
+        bs.action = 'aldric_lance_charge';
+        bs.actionTimer = 0.72;
+        bs.maxActionTimer = 0.72;
+        bs.guardKind = 'frontal';
+        ctx.sound.playBossTelegraph('charge');
+        ctx.particles.spawnShockwave(b.x, b.y, 44, '#ffe066', 0.24);
+      }
+      return;
+    }
+
+    if (bs.action === 'aldric_lance_charge') {
+      bs.actionTimer -= dt;
+      const chargeSpd = (b.phase >= 2 ? 268 : 242) * speedMult;
+      b.vx = Math.cos(bs.laserAngle) * chargeSpd;
+      b.vy = Math.sin(bs.laserAngle) * chargeSpd;
+      if (Math.random() < dt * 24) {
+        ctx.particles.spawnBurst(b.x, b.y, 2, '#ffe066', 18, 60, 0.1, 0.24, 2);
+      }
+      // Slamming into any outer Grand Hall wall jars loose his Tower Aegis for a massive punish window!
+      const margin = b.radius + 7;
+      const hitWall =
+        b.x <= ROOM_OFFSET_X + margin ||
+        b.x >= ROOM_OFFSET_X + ROOM_INNER_W - margin ||
+        b.y <= ROOM_OFFSET_Y + margin ||
+        b.y >= ROOM_OFFSET_Y + ROOM_INNER_H - margin;
+      if (hitWall) {
+        b.vx = -Math.cos(bs.laserAngle) * 55;
+        b.vy = -Math.sin(bs.laserAngle) * 55;
+        bs.action = 'idle';
+        b.attackCooldown = 1.65;
+        ctx.shake = Math.max(ctx.shake, 7.5);
+        ctx.sound.playShieldBlock(true);
+        triggerBossVulnerability(ctx, b, 4.2, 1.75, 'AEGIS SHATTERED!', true);
+        for (let k = 0; k < 8; k++) {
+          fireEnemyBolt(ctx, b.x, b.y, (k / 8) * Math.PI * 2, 138, '#4c98e8', '#ffffff', 3.8);
+        }
+        return;
+      }
+      if (bs.actionTimer <= 0) {
+        bs.action = 'idle';
+        b.attackCooldown = 1.15;
+      }
+      return;
+    }
+
+    if (bs.action === 'aldric_shield_bash') {
+      bs.actionTimer -= dt;
+      b.vx *= 0.82;
+      b.vy *= 0.82;
+      if (bs.actionTimer <= 0) {
+        ctx.sound.playHit(true);
+        ctx.shake = Math.max(ctx.shake, 5.5);
+        ctx.particles.spawnShockwave(b.x, b.y, 64, '#4c98e8', 0.3);
+        const count = b.phase >= 2 ? 9 : 7;
+        for (let k = 0; k < count; k++) {
+          const off = (k - (count - 1) / 2) * 0.19;
+          fireEnemyBolt(ctx, b.x, b.y, toPlayerAng + off, 165, k % 2 === 0 ? '#4c98e8' : '#ffe066', '#ffffff', 4.1);
+        }
+        bs.action = 'idle';
+        b.attackCooldown = 1.25;
+      }
+      return;
+    }
+
+    // 4. Disciplined Advance with Tower Aegis raised
+    const navAng = getGroundedChaseAngle(ctx.room, b, ctx.player.x, ctx.player.y);
+    const desired = _dToPlayer < 68 ? toPlayerAng + Math.PI * 0.45 : navAng;
+    b.vx += (Math.cos(desired) * spd - b.vx) * Math.min(1, dt * 3.8);
+    b.vy += (Math.sin(desired) * spd - b.vy) * Math.min(1, dt * 3.8);
+
+    if (b.attackCooldown <= 0) {
+      const step = bs.patternIndex % 4;
+      bs.patternIndex++;
+      if (step === 0) {
+        // Balcony Volley Arrows!
+        if (!bs.volleyZones) bs.volleyZones = [];
+        const zoneCount = b.phase >= 2 ? 6 : 4;
+        for (let z = 0; z < zoneCount; z++) {
+          const zx = clamp(
+            z === 0 ? ctx.player.x : ctx.player.x + ctx.rng.range(-105, 105),
+            ROOM_OFFSET_X + 36,
+            ROOM_OFFSET_X + ROOM_INNER_W - 36,
+          );
+          const zy = clamp(
+            z === 0 ? ctx.player.y : ctx.player.y + ctx.rng.range(-68, 68),
+            ROOM_OFFSET_Y + 34,
+            ROOM_OFFSET_Y + ROOM_INNER_H - 34,
+          );
+          bs.volleyZones.push({ x: zx, y: zy, timer: 0.88 + z * 0.14, maxTimer: 0.88 + z * 0.14, radius: 26 });
+        }
+        ctx.sound.playHeroCue('snipe');
+        ctx.particles.spawnText(b.x, b.y - 30, 'BALCONY VOLLEY!', '#ffe066', 0.9);
+        b.attackCooldown = 1.45;
+      } else if (step === 1) {
+        // Shield-Wall Wave Bash
+        bs.action = 'aldric_shield_bash';
+        bs.actionTimer = 0.52;
+        bs.maxActionTimer = 0.52;
+        ctx.sound.playBossTelegraph('slam');
+        ctx.particles.spawnText(b.x, b.y - 30, 'AEGIS WAVE!', '#7ac4ff', 0.85);
+      } else if (step === 2) {
+        // Radiant Execution Lance Charge!
+        bs.action = 'aldric_lance_windup';
+        bs.actionTimer = 0.68;
+        bs.maxActionTimer = 0.68;
+        bs.laserAngle = toPlayerAng;
+        ctx.sound.playBossTelegraph('charge');
+        ctx.particles.spawnText(b.x, b.y - 30, 'EXECUTION CHARGE!', '#ffe066', 0.9);
+      } else {
+        // Call 1 Guild Reinforcement Hero if none live + 5-bolt spread
+        const liveHelpers = ctx.room.enemies.filter((e) => e.isHero && e.hp > 0).length;
+        if (liveHelpers < 1) {
+          const helpKind = bs.patternIndex % 2 === 0 ? 'hero_ranger' : 'hero_cleric';
+          const hx = clamp(ROOM_OFFSET_X + ROOM_INNER_W / 2 + (b.x > ROOM_OFFSET_X + ROOM_INNER_W / 2 ? -120 : 120), ROOM_OFFSET_X + 42, ROOM_OFFSET_X + ROOM_INNER_W - 42);
+          const hy = ROOM_OFFSET_Y + ROOM_INNER_H / 2;
+          const helper = spawnEnemy(helpKind, hx, hy, Math.max(3, b.floorLevel - 1), 'none', ctx.rng, hard);
+          helper.maxHp = Math.round(helper.maxHp * 0.55);
+          helper.hp = helper.maxHp;
+          helper.spawnTimer = 0.65;
+          ctx.room.enemies.push(helper);
+          ctx.particles.spawnShockwave(hx, hy, 34, '#4c98e8', 0.28);
+          ctx.particles.spawnText(b.x, b.y - 30, 'GUILD REINFORCEMENTS!', '#7ac4ff', 0.95);
+        }
+        for (let k = -2; k <= 2; k++) {
+          fireEnemyBolt(ctx, b.x, b.y, toPlayerAng + k * 0.22, 162, '#ffe066', '#ffffff', 3.9);
+        }
+        b.attackCooldown = 1.45;
+      }
+    }
+    return;
+  }
+
+  // =========================================================================
+  // SECRET BOSS B: XYRATH, ELDER BRAIN OF BLACK LOCH (Psionic Membrane + 3 Orbiting Synapse Nodes!)
+  // =========================================================================
+  if (b.kind === 'boss_xyrath') {
+    const cx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
+    const cy = ROOM_OFFSET_Y + ROOM_INNER_H / 2;
+    // Gently hover anchored inside the glowing central Brine Vat
+    const homeX = cx + Math.cos(b.animTimer * 0.9) * 14;
+    const homeY = cy + Math.sin(b.animTimer * 1.1) * 10;
+    b.vx += ((homeX - b.x) * 2.4 - b.vx) * Math.min(1, dt * 4.5);
+    b.vy += ((homeY - b.y) * 2.4 - b.vy) * Math.min(1, dt * 4.5);
+
+    const liveNodes = ctx.room.enemies.filter((e) => e.kind === 'synapse_node' && e.hp > 0);
+    if ((bs.vulnerableTimer ?? 0) <= 0) {
+      if (liveNodes.length > 0) {
+        bs.guardKind = 'all';
+        bs.guardMitigation = 0.2;
+        bs.guardLabel = 'PSIONIC MEMBRANE';
+        bs.guardColor = '#e85ce0';
+      } else if ((bs.guardCooldown ?? 0) <= 0) {
+        // Regenerate all 3 Orbiting Synapse Nodes once vulnerability recovery cools down!
+        for (let n = 0; n < 3; n++) {
+          const a = (n / 3) * Math.PI * 2 + b.animTimer * 0.4;
+          const node = spawnEnemy(
+            'synapse_node',
+            b.x + Math.cos(a) * 68,
+            b.y + Math.sin(a) * 52,
+            b.floorLevel,
+            'none',
+            ctx.rng,
+            hard,
+          );
+          node.orbitAngle = a;
+          node.spawnTimer = 0.45;
+          ctx.room.enemies.push(node);
+          ctx.particles.spawnShockwave(node.x, node.y, 26, '#5cf2de', 0.26);
+        }
+        bs.guardKind = 'all';
+        bs.guardMitigation = 0.2;
+        bs.guardLabel = 'PSIONIC MEMBRANE';
+        bs.guardColor = '#e85ce0';
+        ctx.sound.playShieldBlock(true);
+        ctx.particles.spawnText(b.x, b.y - 34, 'SYNAPSE NODES REFORMED!', '#5cf2de', 1.0);
+      } else {
+        bs.guardKind = 'none';
+      }
+    }
+
+    // Active Attacks
+    if (bs.action === 'xyrath_spiral') {
+      bs.actionTimer -= dt;
+      bs.subTick += dt;
+      const tickRate = b.phase >= 2 ? 0.14 : 0.18;
+      if (bs.subTick >= tickRate) {
+        bs.subTick = 0;
+        bs.laserAngle += 0.34;
+        const arms = b.phase >= 2 ? 4 : 3;
+        for (let k = 0; k < arms; k++) {
+          const a1 = bs.laserAngle + (k / arms) * Math.PI * 2;
+          const a2 = -bs.laserAngle * 0.85 + (k / arms) * Math.PI * 2;
+          fireEnemyBolt(ctx, b.x, b.y, a1, 132, '#e85ce0', '#ffffff', 3.9);
+          if (k % 2 === 0) {
+            fireEnemyBolt(ctx, b.x, b.y, a2, 118, '#5cf2de', '#ffffff', 3.7);
+          }
+        }
+      }
+      if (bs.actionTimer <= 0) {
+        bs.action = 'idle';
+        b.attackCooldown = 1.25;
+      }
+      return;
+    }
+
+    if (bs.action === 'xyrath_shockwave') {
+      bs.actionTimer -= dt;
+      if (bs.actionTimer <= 0) {
+        ctx.sound.playCentralEye();
+        ctx.shake = Math.max(ctx.shake, 5.5);
+        ctx.particles.spawnShockwave(b.x, b.y, 130, '#e85ce0', 0.42);
+        const ringCount = b.phase >= 2 ? 16 : 12;
+        for (let k = 0; k < ringCount; k++) {
+          const a = (k / ringCount) * Math.PI * 2 + b.animTimer * 0.3;
+          // Leave clean 2-slot Dash openings opposite player & angled!
+          if (angleDiff(a, toPlayerAng + 0.55) < 0.24) continue;
+          fireEnemyBolt(ctx, b.x, b.y, a, 128, k % 2 === 0 ? '#e85ce0' : '#5cf2de', '#ffffff', 4.3);
+        }
+        bs.action = 'idle';
+        b.attackCooldown = 1.3;
+      }
+      return;
+    }
+
+    if (bs.action === 'xyrath_psi_sweep') {
+      bs.actionTimer -= dt;
+      const sweepSpeed = (b.phase >= 2 ? 1.02 : 0.82) * bs.laserSweepDir;
+      bs.laserAngle += sweepSpeed * dt;
+      for (let arm = 0; arm < 2; arm++) {
+        const a = bs.laserAngle + arm * Math.PI;
+        const end = raycastBeam(ctx, b.x, b.y, a, 320, false);
+        ctx.beams.push({
+          x1: b.x,
+          y1: b.y,
+          x2: end.x,
+          y2: end.y,
+          color: arm === 0 ? '#e85ce0' : '#5cf2de',
+          coreColor: '#ffffff',
+          width: 6,
+          life: 0.06,
+          maxLife: 0.06,
+          hostile: true,
+        });
+        const seg = pointToSegmentDistSq(ctx.player.x, ctx.player.y, b.x, b.y, end.x, end.y);
+        if (seg.distSq <= (ctx.player.radius + 4) * (ctx.player.radius + 4)) {
+          hitPlayer(ctx, 1);
+        }
+      }
+      if (bs.actionTimer <= 0) {
+        bs.action = 'idle';
+        b.attackCooldown = 1.35;
+      }
+      return;
+    }
+
+    if (b.attackCooldown <= 0) {
+      const step = bs.patternIndex % 4;
+      bs.patternIndex++;
+      if (step === 0) {
+        bs.action = 'xyrath_spiral';
+        bs.actionTimer = b.phase >= 2 ? 1.85 : 1.55;
+        bs.maxActionTimer = bs.actionTimer;
+        bs.subTick = 0;
+        bs.laserAngle = toPlayerAng;
+        ctx.sound.playBossTelegraph('mimic');
+        ctx.particles.spawnText(b.x, b.y - 34, 'MIND-BLAST SPIRAL!', '#f578eb', 0.9);
+      } else if (step === 1) {
+        bs.action = 'xyrath_shockwave';
+        bs.actionTimer = 0.72;
+        bs.maxActionTimer = 0.72;
+        ctx.sound.playBossTelegraph('slam');
+        ctx.particles.spawnText(b.x, b.y - 34, 'PSYCHIC SHOCKWAVE!', '#5cf2de', 0.9);
+      } else if (step === 2) {
+        bs.action = 'xyrath_psi_sweep';
+        bs.actionTimer = 1.65;
+        bs.maxActionTimer = 1.65;
+        bs.laserSweepDir = bs.patternIndex % 2 === 0 ? 1 : -1;
+        bs.laserAngle = toPlayerAng + 0.7;
+        ctx.sound.playBossTelegraph('laser');
+        ctx.particles.spawnText(b.x, b.y - 34, 'TWIN PSI-BEAMS!', '#e85ce0', 0.9);
+      } else {
+        // Targeted psychic fan + spawn 1 Intellect Devourer in Phase II if < 2 live!
+        const devAlive = ctx.room.enemies.filter((e) => e.kind === 'intellect_devourer' && e.hp > 0).length;
+        if (b.phase >= 2 && devAlive < 2) {
+          const sx = clamp(b.x + (ctx.rng.chance(0.5) ? -88 : 88), ROOM_OFFSET_X + 36, ROOM_OFFSET_X + ROOM_INNER_W - 36);
+          const sy = clamp(b.y + ctx.rng.range(-48, 48), ROOM_OFFSET_Y + 36, ROOM_OFFSET_Y + ROOM_INNER_H - 36);
+          const dev = spawnEnemy('intellect_devourer', sx, sy, b.floorLevel, 'none', ctx.rng, hard);
+          dev.spawnTimer = 0.5;
+          ctx.room.enemies.push(dev);
+          ctx.particles.spawnShockwave(sx, sy, 28, '#e85ce0', 0.25);
+        }
+        for (let k = -3; k <= 3; k++) {
+          fireEnemyBolt(ctx, b.x, b.y, toPlayerAng + k * 0.19, 152, k % 2 === 0 ? '#5cf2de' : '#e85ce0', '#ffffff', 4.0);
+        }
+        b.attackCooldown = 1.2;
+      }
+    }
+    return;
   }
 }

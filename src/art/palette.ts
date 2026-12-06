@@ -1,5 +1,5 @@
 import type { MusicTrackId } from '../engine/music';
-import type { BeholderVariantId } from '../game/types';
+import type { BeholderVariantId, SecretFloorId } from '../game/types';
 
 // Unified Old-School Dark-Fantasy / Dungeon-Synth Limited Color Palettes
 // Hue-shifted 6-tone architectural ramps (cool indigo/plum shadows -> warm parchment/ochre rims)
@@ -12,7 +12,9 @@ export type BiomeId =
   | 'sanctum'
   | 'abyss'
   | 'observatory'
-  | 'throne';
+  | 'throne'
+  | 'guildhall'
+  | 'mindflayer_deep';
 
 export interface BiomePalette {
   id: BiomeId;
@@ -56,12 +58,12 @@ export interface BiomePalette {
 }
 
 export const BIOMES: BiomePalette[] = [
-  // DEPTH I: THE INKED CATACOMBS — twilight plum-slate, parchment stone, bone ochre, tallow amber
+  // TIER I: DROWNED OSSUARY — stalactite tip plunging into Black Loch; twilight plum-slate, bone ochre, tallow amber
   {
     id: 'catacombs',
     level: 1,
-    name: 'THE INKED CATACOMBS',
-    subtitle: 'DEPTH I',
+    name: 'DROWNED OSSUARY',
+    subtitle: 'TIER I · BLACK LOCH',
     musicTrack: 'floor1',
     ink: '#0b0812',
     shadow: '#171221',
@@ -92,7 +94,7 @@ export const BIOMES: BiomePalette[] = [
     id: 'cisterns',
     level: 2,
     name: 'THE SUNKEN CISTERNS',
-    subtitle: 'DEPTH II',
+    subtitle: 'TIER II · BLACK LOCH',
     musicTrack: 'floor2',
     ink: '#070a12',
     shadow: '#101a26',
@@ -123,7 +125,7 @@ export const BIOMES: BiomePalette[] = [
     id: 'crucible',
     level: 3,
     name: "ALCHEMIST'S CRUCIBLE",
-    subtitle: 'DEPTH III',
+    subtitle: 'TIER III · HANGING SPIRE',
     musicTrack: 'floor3',
     ink: '#0c0714',
     shadow: '#1b1126',
@@ -154,7 +156,7 @@ export const BIOMES: BiomePalette[] = [
     id: 'forge',
     level: 4,
     name: 'THE ASHEN FORGE',
-    subtitle: 'DEPTH IV',
+    subtitle: 'TIER IV · HANGING SPIRE',
     musicTrack: 'floor4',
     ink: '#0d0607',
     shadow: '#1a0e0e',
@@ -185,7 +187,7 @@ export const BIOMES: BiomePalette[] = [
     id: 'sanctum',
     level: 5,
     name: 'THE HOARFROST SANCTUM',
-    subtitle: 'DEPTH V',
+    subtitle: 'TIER V · HANGING SPIRE',
     musicTrack: 'floor5',
     ink: '#070b17',
     shadow: '#0d1629',
@@ -216,7 +218,7 @@ export const BIOMES: BiomePalette[] = [
     id: 'abyss',
     level: 6,
     name: 'THE MYCELIAL ABYSS',
-    subtitle: 'DEPTH VI',
+    subtitle: 'TIER VI · HANGING SPIRE',
     musicTrack: 'floor6',
     ink: '#0d0612',
     shadow: '#170c1f',
@@ -247,7 +249,7 @@ export const BIOMES: BiomePalette[] = [
     id: 'observatory',
     level: 7,
     name: 'THE ASTRAL OBSERVATORY',
-    subtitle: 'DEPTH VII',
+    subtitle: 'TIER VII · HANGING SPIRE',
     musicTrack: 'floor7',
     ink: '#060714',
     shadow: '#0d1026',
@@ -273,12 +275,12 @@ export const BIOMES: BiomePalette[] = [
     ambientTint: '#070817',
     moteColor: '#ffe382',
   },
-  // FINALE: THRONE OF THE FIRST EYE — obsidian basalt, dried-blood crimson, gilded brass, ember red
+  // FINALE: CROWN OF THE HANGING SPIRE — obsidian basalt, dried-blood crimson, gilded brass, ember red
   {
     id: 'throne',
     level: 8,
-    name: 'THRONE OF THE FIRST EYE',
-    subtitle: 'SANCTUM FINALE',
+    name: 'CROWN OF THE HANGING SPIRE',
+    subtitle: 'TIER VIII · SUMMIT FINALE',
     musicTrack: 'throne',
     ink: '#0d0509',
     shadow: '#1f0d14',
@@ -556,7 +558,85 @@ export const THRONE_BIOMES_BY_VARIANT: Record<BeholderVariantId, BiomePalette> =
   },
 };
 
-export function getBiome(level: number, variantId?: BeholderVariantId): BiomePalette {
+export const SECRET_BIOMES: Record<SecretFloorId, BiomePalette> = {
+  // SECRET FLOOR A: THE ADVENTURERS' GUILDHALL — Torchlit timber-oak, heraldic granite & gilded azure banners
+  guildhall: {
+    id: 'guildhall',
+    level: 5,
+    name: "THE ADVENTURERS' GUILDHALL",
+    subtitle: 'SECRET BRANCH · GUILD OF THE SEVERED EYE',
+    musicTrack: 'hero_party',
+    ink: '#0d0806',
+    shadow: '#1c120d',
+    wallDark: '#362218',
+    wallMid: '#543726',
+    wallLight: '#7a5238',
+    wallTrim: '#b38252',
+    floorDark: '#261a14',
+    floorA: '#38271f',
+    floorB: '#30211a',
+    floorCrack: '#19100c',
+    floorHighlight: '#543c2e',
+    pitBg: '#090605',
+    pitWallDark: '#241710',
+    pitLip: '#78573d',
+    accentDark: '#244b7a',
+    accentMid: '#4c8cd9',
+    accentBright: '#ffe066',
+    torchCore: '#fff7cc',
+    torchMid: '#ffaa38',
+    torchOuter: '#d45a1e',
+    torchDither: '#ffaa38',
+    ambientTint: '#120b08',
+    moteColor: '#ffda85',
+    clothDark: '#1b3a66',
+    clothMid: '#3a75c4',
+    eyeGlow: '#ffe066',
+  },
+  // SECRET FLOOR B: THE MIND-FLAYER DEEP — Submerged violet-obsidian cavern, turquoise brine pools & magenta psi-glow
+  mindflayer_deep: {
+    id: 'mindflayer_deep',
+    level: 6,
+    name: 'THE MIND-FLAYER DEEP',
+    subtitle: 'SECRET BRANCH · ELDER BRAIN SANCTUM',
+    musicTrack: 'floor7',
+    ink: '#070614',
+    shadow: '#110f29',
+    wallDark: '#1e1b45',
+    wallMid: '#2e2b66',
+    wallLight: '#49478f',
+    wallTrim: '#6fa8bd',
+    floorDark: '#131630',
+    floorA: '#1d2445',
+    floorB: '#181e3b',
+    floorCrack: '#0b0e21',
+    floorHighlight: '#314469',
+    pitBg: '#0d6b66',
+    pitWallDark: '#142a42',
+    pitLip: '#34ccb8',
+    accentDark: '#7a2273',
+    accentMid: '#d948cc',
+    accentBright: '#5cf2de',
+    torchCore: '#e8fffa',
+    torchMid: '#42ebd4',
+    torchOuter: '#b838b5',
+    torchDither: '#42ebd4',
+    ambientTint: '#08071a',
+    moteColor: '#f578eb',
+    clothDark: '#4d145c',
+    clothMid: '#a82eb8',
+    eyeGlow: '#5cf2de',
+  },
+};
+
+export function getBiome(
+  level: number,
+  variantId?: BeholderVariantId,
+  secretFloorId?: SecretFloorId,
+): BiomePalette {
+  if (secretFloorId && SECRET_BIOMES[secretFloorId]) {
+    return SECRET_BIOMES[secretFloorId];
+  }
   const idx = Math.min(BIOMES.length - 1, Math.max(0, level - 1));
   if (idx === BIOMES.length - 1 && variantId && THRONE_BIOMES_BY_VARIANT[variantId]) {
     return THRONE_BIOMES_BY_VARIANT[variantId];

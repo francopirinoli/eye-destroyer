@@ -7,7 +7,14 @@ import {
   getSynergyPower,
   hasSynergy,
 } from '../beholder';
-import { makePedestal, makePickup, pickEyeFromPool, pickRelicFromPool, pickScrollFromPool } from '../dungeon';
+import {
+  makePedestal,
+  makePickup,
+  pickEyeFromPool,
+  pickRelicFromPool,
+  pickScrollFromPool,
+  unlockGuildhallBossDoor,
+} from '../dungeon';
 import { progression } from '../progression';
 import {
   Enemy,
@@ -208,6 +215,11 @@ export function scorchMyceliumInRadius(
   }
   if (scorched) {
     ctx.particles.spawnText(wx, wy - 16, 'MYCELIUM SCORCHED!', '#ffba52', 0.75);
+    // Xylos Ironbark Shell counterplay: scorching mycelium beside Xylos cracks his armored roots open!
+    const xylos = ctx.room.enemies.find((o) => o.kind === 'boss_xylos' && o.hp > 0 && o.submergeTimer <= 0);
+    if (xylos && xylos.bossState?.guardKind === 'all' && dist(wx, wy, xylos.x, xylos.y) <= radius + 68) {
+      triggerBossVulnerability(ctx, xylos, 4.0, 1.65, 'ROOTS SCORCHED!', true);
+    }
   }
   return scorched;
 }
@@ -275,6 +287,9 @@ export function breakTile(
       for (const e of ctx.room.enemies) {
         if (e.hp <= 0 || e.submergeTimer > 0) continue;
         if (dist(cx, cy, e.x, e.y) <= splashR + e.radius) {
+          if (e.kind === 'boss_malakor' && e.bossState?.guardKind === 'all') {
+            triggerBossVulnerability(ctx, e, 4.0, 1.7, 'FLASK SHORTED!', true);
+          }
           damageEnemy(ctx, e, 18 * dmgMult, '#5ce1ff', angleBetween(cx, cy, e.x, e.y), 75, 'bile');
           e.armorMeltTimer = Math.max(e.armorMeltTimer, 2.5);
           e.shieldActive = false;
@@ -391,6 +406,10 @@ export function explodeBomb(ctx: CombatContext, bomb: LiveBomb): void {
       if (ctx.player.blastSiphon || hasSac) {
         e.igniteTimer = Math.max(e.igniteTimer, 3.0);
         e.igniteDps = Math.max(e.igniteDps, 8 * getEffectiveDamageMult(ctx.player));
+      }
+      // Bomb blast directly shatters High Commander Aldric's Mirrored Tower Aegis!
+      if (e.kind === 'boss_aldric' && e.bossState?.guardKind === 'frontal') {
+        triggerBossVulnerability(ctx, e, 4.2, 1.75, 'AEGIS SHATTERED!', true);
       }
       damageEnemy(ctx, e, 58, '#ff9c3b', ang, 160);
       if (e.hp <= 0) bombKills++;
@@ -589,6 +608,115 @@ export function hitPlayer(ctx: CombatContext, halfHearts = 1): void {
   }
 }
 
+/**
+ * v4.0 Universal Calcify / Petrify handler with Diminishing Returns & Immunity Cooldown:
+ * - Regular foes build Calcify toward an escalating threshold (100 -> 140 -> 180), petrify for
+ *   diminishing durations (2.4s -> 1.75s -> 1.1s), then gain 3.5s immunity so rooms cannot be perma-frozen.
+ * - Bosses & Adventuring Party Heroes are NEVER hard-frozen out of their AI; reaching Calcify
+ *   triggers BRITTLE STONE (-30% move speed, +25% dmg taken for 2.3–2.8s) + 7.0s immunity!
+ */
+export function applyCalcifyOrPetrify(
+  ctx: CombatContext,
+  enemy: Enemy,
+  calcifyAdd: number,
+  instantTrigger = false,
+): boolean {
+  if (enemy.hp <= 0) return false;
+  if (enemy.petrifiedTimer > 0) return false;
+  if ((enemy.ccImmunityTimer ?? 0) > 0) {
+    if (instantTrigger && enemy.hitFlash <= 0) {
+      ctx.particles.spawnText(enemy.x, enemy.y - 18, 'STONE IMMUNE', '#bfb4cc', 0.55);
+    }
+    return false;
+  }
+
+  const stacks = enemy.petrifyStacks ?? 0;
+  const isEliteTarget = enemy.isBoss || Boolean(enemy.isHero);
+  const threshold = isEliteTarget ? 100 + stacks * 45 : 100 + stacks * 40;
+  const gain = instantTrigger
+    ? threshold
+    : enemy.isBoss
+      ? calcifyAdd * 0.45
+      : enemy.isHero
+        ? calcifyAdd * 0.65
+        : calcifyAdd;
+  enemy.calcify = Math.min(threshold, enemy.calcify + gain);
+  if (enemy.calcify < threshold) return false;
+
+  enemy.calcify = 0;
+  enemy.petrifyStacks = stacks + 1;
+
+  if (isEliteTarget) {
+    enemy.brittleTimer = Math.max(enemy.brittleTimer ?? 0, instantTrigger ? 2.8 : 2.3);
+    enemy.ccImmunityTimer = 7.0;
+    if (
+      enemy.heroState &&
+      (enemy.heroState.action === 'revive_channel' ||
+        enemy.heroState.action === 'heal_channel' ||
+        enemy.heroState.action === 'haste_tether')
+    ) {
+      enemy.heroState.action = 'idle';
+      enemy.heroState.actionTimer = 0;
+      enemy.heroState.reviveTargetId = undefined;
+      enemy.heroState.healTargetId = undefined;
+      enemy.heroState.hasteTargetId = undefined;
+      enemy.attackCooldown = 2.0;
+    }
+    ctx.particles.spawnText(enemy.x, enemy.y - 20, 'BRITTLE STONE! +25%', '#f0e6d2', 0.9);
+    ctx.particles.spawnShockwave(enemy.x, enemy.y, 28, '#e6dfd0', 0.24);
+    ctx.sound.playShieldBlock(true);
+    return true;
+  }
+
+  const dur = Math.max(0.95, (instantTrigger ? 3.2 : 2.4) - stacks * 0.65);
+  enemy.petrifiedTimer = dur;
+  enemy.ccImmunityTimer = dur + 3.5;
+  ctx.particles.spawnText(enemy.x, enemy.y - 16, 'PETRIFIED!', '#f0e6d2', 0.8);
+  ctx.particles.spawnShockwave(enemy.x, enemy.y, 24, '#e6dfd0', 0.22);
+  return true;
+}
+
+/**
+ * v4.0 Phase 2: Breaks a Floor Boss's active defensive stance and opens a high-reward
+ * EXPOSED / STAGGERED vulnerability window (1.6x–1.75x damage + complete Soft Burst-Armor bypass!).
+ */
+export function triggerBossVulnerability(
+  ctx: CombatContext,
+  boss: Enemy,
+  duration: number,
+  mult: number,
+  label: string,
+  staggered = false,
+): void {
+  const bs = boss.bossState;
+  if (!bs || boss.hp <= 0) return;
+  bs.guardKind = 'none';
+  bs.guardLabel = undefined;
+  bs.guardMitigation = undefined;
+  bs.flankBonusMult = undefined;
+  bs.shieldTimer = 0;
+  boss.shieldActive = false;
+
+  bs.vulnerableTimer = duration;
+  bs.maxVulnerableTimer = duration;
+  bs.vulnerableMult = mult;
+  bs.vulnerableLabel = label;
+  bs.staggered = staggered;
+  bs.thermalShockUsed = false;
+  bs.guardCooldown = Math.max(bs.guardCooldown ?? 0, duration + 3.2);
+  // Reset burst-armor tracker so the player's punish window delivers full explosive damage!
+  boss.recentDamageTaken = 0;
+
+  ctx.sound.playShieldBlock(true);
+  ctx.sound.playSynergyProc();
+  ctx.shake = Math.max(ctx.shake, 6.0);
+  ctx.hitStop = Math.max(ctx.hitStop, 0.03);
+  ctx.particles.spawnShockwave(boss.x, boss.y, 70, '#ffe066', 0.36);
+  ctx.particles.spawnBurst(boss.x, boss.y, 22, '#fff099', 40, 145, 0.2, 0.5, 2.5);
+  const multStr = mult.toFixed(2).replace(/0$/, '');
+  ctx.particles.spawnText(boss.x, boss.y - 32, `${label} ${multStr}X!`, '#ffe880', 1.05);
+}
+
 export function triggerPetrifyShatter(ctx: CombatContext, enemy: Enemy): void {
   const power = getSynergyPower(ctx.player);
   const shardCount = 6;
@@ -718,6 +846,7 @@ export function damageEnemy(
   }
   if (enemy.nullifiedTimer > 0) dmg *= 1.3;
   if (enemy.petrifiedTimer > 0) dmg *= 1.5;
+  if ((enemy.brittleTimer ?? 0) > 0) dmg *= 1.25;
   if (enemy.armorMeltTimer > 0) dmg *= 1.25;
   if (enemy.hexTimer > 0) dmg *= enemy.hexTier >= 2 ? 1.4 : 1.3;
   if (enemy.stasisTimer > 0 && enemy.stasisAmp) dmg *= 1.25;
@@ -727,8 +856,33 @@ export function damageEnemy(
     dmg *= 0.55;
     ctx.particles.spawnBurst(enemy.x, enemy.y, 2, '#ffe880', 18, 45, 0.1, 0.22, 1);
   }
+  if (enemy.heroState && enemy.heroState.oathBuffActive) {
+    // Guild Oath Banner Aura reduces Hero damage taken by 25% until the Banner Totem is smashed!
+    dmg *= 0.75;
+  }
+  const fighterBulwarkActive = enemy.kind === 'hero_fighter' && enemy.heroState?.action === 'bulwark_taunt';
+  if (fighterBulwarkActive) {
+    const shieldA = enemy.heroState!.bulwarkAngle ?? angleBetween(enemy.x, enemy.y, ctx.player.x, ctx.player.y);
+    const hitFromDir = knockForce > 0 ? knockAngle + Math.PI : angleBetween(enemy.x, enemy.y, ctx.player.x, ctx.player.y);
+    if (angleDiff(shieldA, hitFromDir) < 1.35) {
+      dmg *= 0.25;
+      if (enemy.hitFlash <= 0) {
+        ctx.particles.spawnText(enemy.x, enemy.y - 18, 'BULWARK!', '#9cd0ff', 0.5);
+        ctx.sound.playShieldBlock(true);
+        if (ctx.rng.chance(0.45)) {
+          fireEnemyBolt(ctx, enemy.x, enemy.y, shieldA, 160, '#9cd0ff', '#ffffff', 3.6);
+        }
+      }
+    } else {
+      dmg *= 1.55;
+      if (enemy.hitFlash <= 0) {
+        ctx.particles.spawnText(enemy.x, enemy.y - 18, 'FLANK CRIT!', '#ffe880', 0.65);
+      }
+    }
+  }
   if (
     enemy.shieldActive &&
+    !fighterBulwarkActive &&
     sourceEye !== 'void' &&
     sourceEye !== 'bile' &&
     sourceEye !== 'tempest' &&
@@ -773,19 +927,119 @@ export function damageEnemy(
     }
   }
 
-  // Gentle Boss Armor smoothing (Isaac: Repentance style) so 6-8 eye builds still shred fast
-  // without deleting multi-phase bosses in under 2 seconds!
-  if (enemy.isBoss) {
-    const softCap = 95 + enemy.floorLevel * 38;
+  // v4.0 Phase 2: Floor Boss Tactical Stances (Guard Mitigation, Flank Crits & Vulnerability Windows!)
+  let bossVulnerableCrit = false;
+  if (enemy.isBoss && enemy.bossState) {
+    const bs = enemy.bossState;
+    if ((bs.vulnerableTimer ?? 0) > 0) {
+      bossVulnerableCrit = true;
+      dmg *= bs.vulnerableMult ?? 1.65;
+      // Ignis-Kar Thermal Shock: hitting his Overheated Exhaust Vents with Frost/Stasis extends the punish window +1.4s!
+      if (
+        enemy.kind === 'boss_ignis' &&
+        !bs.thermalShockUsed &&
+        (sourceEye === 'rime' || sourceEye === 'chronos' || enemy.chillTimer > 0)
+      ) {
+        bs.thermalShockUsed = true;
+        bs.vulnerableTimer = (bs.vulnerableTimer ?? 0) + 1.4;
+        bs.maxVulnerableTimer = Math.max(bs.maxVulnerableTimer ?? 3.5, bs.vulnerableTimer);
+        ctx.sound.playSynergyProc();
+        ctx.particles.spawnShockwave(enemy.x, enemy.y, 52, '#80f5ff', 0.28);
+        ctx.particles.spawnText(enemy.x, enemy.y - 36, 'THERMAL SHOCK +1.4S!', '#a8f7ff', 0.9);
+      }
+    } else if (bs.guardKind === 'all') {
+      // Xylos Ironbark Shell alternate counterplay: sustained Fire/Scorch burns away his armored bark!
+      if (
+        enemy.kind === 'boss_xylos' &&
+        (sourceEye === 'cinder' || sourceEye === 'mortar' || sourceEye === 'cinder_mine' || enemy.igniteTimer > 0)
+      ) {
+        bs.barkScorchAccum = (bs.barkScorchAccum ?? 0) + rawDamage;
+        if (bs.barkScorchAccum >= 75) {
+          bs.barkScorchAccum = 0;
+          triggerBossVulnerability(ctx, enemy, 4.0, 1.65, 'BARK SCORCHED!', true);
+          bossVulnerableCrit = true;
+          dmg *= 1.65;
+        }
+      }
+      if (!bossVulnerableCrit) {
+        dmg *= bs.guardMitigation ?? 0.3;
+        if (enemy.hitFlash <= 0) {
+          ctx.particles.spawnBurst(enemy.x, enemy.y, 4, bs.guardColor ?? '#ffe066', 22, 65, 0.1, 0.24, 1.5);
+          ctx.particles.spawnText(enemy.x, enemy.y - 24, 'GUARDED!', bs.guardColor ?? '#ffe066', 0.48);
+          ctx.sound.playShieldBlock(false);
+          // Velora Refraction Veil: reflects incoming bolts back as crisp frost shards while Mirrors live!
+          if (enemy.kind === 'boss_velora' && ctx.rng.chance(0.32)) {
+            const refAng = angleBetween(enemy.x, enemy.y, ctx.player.x, ctx.player.y);
+            fireEnemyBolt(ctx, enemy.x, enemy.y, refAng, 162, '#80f5ff', '#ffffff', 3.6);
+            ctx.particles.spawnText(enemy.x, enemy.y - 34, 'REFRACTED!', '#a8f2ff', 0.52);
+          }
+        }
+      }
+    } else if (bs.guardKind === 'frontal') {
+      const toPlayer = angleBetween(enemy.x, enemy.y, ctx.player.x, ctx.player.y);
+      const guardAng = bs.guardAngle ?? toPlayer;
+      const halfAng = bs.guardHalfAngle ?? 1.05;
+      const diff = angleDiff(guardAng, toPlayer);
+      if (diff <= halfAng) {
+        dmg *= bs.guardMitigation ?? 0.25;
+        if (enemy.hitFlash <= 0) {
+          ctx.particles.spawnBurst(
+            enemy.x + Math.cos(guardAng) * enemy.radius,
+            enemy.y + Math.sin(guardAng) * enemy.radius,
+            5,
+            bs.guardColor ?? '#ff596c',
+            22,
+            68,
+            0.1,
+            0.24,
+            1.5,
+          );
+          ctx.particles.spawnText(enemy.x, enemy.y - 24, 'GUARDED!', bs.guardColor ?? '#ffe580', 0.5);
+          ctx.sound.playShieldBlock(false);
+          // High Commander Aldric's Mirrored Tower Aegis reflects occasional azure radiant counter-bolts!
+          if (enemy.kind === 'boss_aldric' && ctx.rng.chance(0.32)) {
+            fireEnemyBolt(ctx, enemy.x, enemy.y, toPlayer, 168, '#7ac4ff', '#ffffff', 3.7);
+            ctx.particles.spawnText(enemy.x, enemy.y - 34, 'MIRRORED!', '#7ac4ff', 0.52);
+          }
+        }
+      } else if ((bs.flankBonusMult ?? 1) > 1 && diff >= Math.PI - 1.15) {
+        dmg *= bs.flankBonusMult!;
+        bossVulnerableCrit = true;
+        if (enemy.hitFlash <= 0) {
+          ctx.particles.spawnBurst(enemy.x, enemy.y, 6, '#ffe880', 25, 80, 0.12, 0.28, 2);
+          ctx.particles.spawnText(enemy.x, enemy.y - 26, 'FLANK CRIT!', '#ffe880', 0.65);
+          if (enemy.kind === 'boss_aldric') {
+            bs.flankCritsTaken = (bs.flankCritsTaken ?? 0) + 1;
+            if (bs.flankCritsTaken >= 3) {
+              bs.flankCritsTaken = 0;
+              triggerBossVulnerability(ctx, enemy, 4.2, 1.75, 'AEGIS SHATTERED!', true);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Adaptive Boss & Hero Party Burst-Armor smoothing (Isaac: Repentance style) so 6-8 eye builds
+  // feel potent without deleting Bosses or 4-Hero Adventuring Parties before they can act!
+  // v4.0 Phase 2: Breaking a Boss's stance (or flanking Xanathos's cone) COMPLETELY BYPASSES Burst Armor!
+  if ((enemy.isBoss || enemy.isHero) && !bossVulnerableCrit) {
+    const softCap = enemy.isBoss ? 80 + enemy.floorLevel * 30 : 78 + enemy.floorLevel * 28;
+    const denom = enemy.isBoss ? 115 : 135;
     if (enemy.recentDamageTaken > softCap) {
       const excess = enemy.recentDamageTaken - softCap;
-      dmg *= 1 / (1 + excess / 150);
+      dmg *= 1 / (1 + excess / denom);
     }
     enemy.recentDamageTaken += dmg;
   }
 
-  // Critical Death Glare scaled by Paranoia (Luck)
-  const critChance = 0.05 + ctx.player.stats.luck * 0.05;
+  // v4.0 Phase 6 Secret Boss Relic: Bounty Hunter's Monocle (+22% Boss/Hero damage & +12% Crit Chance!)
+  if (ctx.player.stats.bountyHuntersMonocle && (enemy.isBoss || enemy.isHero)) {
+    dmg *= 1.22;
+  }
+
+  // Critical Death Glare scaled by Paranoia (Luck) + Bounty Hunter's Monocle
+  const critChance = 0.05 + ctx.player.stats.luck * 0.05 + (ctx.player.stats.bountyHuntersMonocle ? 0.12 : 0);
   const isCrit = hitCoolingVent || ctx.rng.chance(critChance);
   if (isCrit && !hitCoolingVent) dmg *= 1.65;
 
@@ -978,7 +1232,71 @@ export function onEnemyKilled(ctx: CombatContext, enemy: Enemy, sourceEye?: EyeI
     enemy.isBoss ? 18 : 9,
   );
 
-  if (enemy.petrifiedTimer > 0 && (hasSynergy(ctx.player, 'sculptors_shatter') || sourceEye === 'ossuary')) {
+  // v4.0 Phase 5 & Phase 6: Guild Oath Banner shattered -> drops aura, Nullifies Heroes & unlocks Guildhall Grand Hall!
+  if (enemy.kind === 'guild_banner') {
+    ctx.sound.playShieldBlock(true);
+    ctx.sound.playSynergyProc();
+    ctx.shake = Math.max(ctx.shake, 5.5);
+    ctx.particles.spawnShockwave(enemy.x, enemy.y, 82, '#ffe066', 0.36);
+    ctx.particles.spawnText(enemy.x, enemy.y - 24, 'OATH BANNER SHATTERED!', '#ffe066', 1.15);
+    for (const h of ctx.room.enemies) {
+      if (h.isHero && h.hp > 0) {
+        h.nullifiedTimer = Math.max(h.nullifiedTimer, 3.2);
+        if (h.heroState) h.heroState.oathBuffActive = false;
+        ctx.particles.spawnShockwave(h.x, h.y, 26, '#ffe066', 0.24);
+      }
+    }
+    if (ctx.floor.secretFloorId === 'guildhall' && ctx.room.isBannerRoom) {
+      ctx.room.isBannerRoom = false;
+      ctx.floor.guildBannersRemaining = Math.max(0, (ctx.floor.guildBannersRemaining ?? 1) - 1);
+      if (ctx.floor.guildBannersRemaining === 0) {
+        unlockGuildhallBossDoor(ctx.floor);
+        showBanner(
+          ctx,
+          'GRAND HALL UNSEALED!',
+          'BOTH WAR-BANNERS FALLEN · HIGH COMMANDER ALDRIC AWAITS NORTH!',
+          '#ffe066',
+          3.4,
+        );
+      } else {
+        showBanner(
+          ctx,
+          'WAR-BANNER DESTROYED!',
+          `${ctx.floor.guildBannersRemaining} WAR-BANNER REMAINING TO UNSEAL GRAND HALL`,
+          '#7ac4ff',
+          2.6,
+        );
+      }
+    }
+  }
+
+  // v4.0 Phase 6 Secret Boss Relic: Bounty Hunter's Monocle awards +3 Gold Teeth on every Hero or Boss kill!
+  if (ctx.player.stats.bountyHuntersMonocle && (enemy.isHero || enemy.isBoss)) {
+    for (let t = 0; t < 3; t++) {
+      ctx.room.pickups.push(
+        makePickup('tooth', enemy.x, enemy.y, ctx.rng.range(-36, 36), ctx.rng.range(-28, 28), undefined, undefined, ctx.rng),
+      );
+    }
+    ctx.particles.spawnText(enemy.x, enemy.y - 26, 'BOUNTY +3T!', '#ffe066', 0.95);
+  }
+
+  // If the last living Hero in a Hero Party chamber falls, immediately collapse any remaining Oath Banner!
+  if (enemy.isHero) {
+    const anyHeroAlive = ctx.room.enemies.some((o) => o.isHero && o.hp > 0);
+    if (!anyHeroAlive) {
+      for (const o of ctx.room.enemies) {
+        if (o.kind === 'guild_banner' && o.hp > 0) {
+          o.hp = 0;
+          ctx.particles.spawnShockwave(o.x, o.y, 44, '#ffe066', 0.28);
+        }
+      }
+    }
+  }
+
+  if (
+    (enemy.petrifiedTimer > 0 || (enemy.brittleTimer ?? 0) > 0) &&
+    (hasSynergy(ctx.player, 'sculptors_shatter') || sourceEye === 'ossuary')
+  ) {
     triggerPetrifyShatter(ctx, enemy);
   }
 
@@ -1212,7 +1530,7 @@ export function onEnemyKilled(ctx: CombatContext, enemy: Enemy, sourceEye?: EyeI
       coin.isMidasCoin = true;
       coin.hitEnemyIds.add(enemy.id);
     }
-    const toothChance = (hasT2Midas ? 0.42 : 0.24) + (hasGildedSwarm ? 0.18 : 0);
+    const toothChance = (hasT2Midas ? 0.24 : 0.14) + (hasGildedSwarm ? 0.1 : 0);
     if (!enemy.isBoss && ctx.rng.chance(toothChance)) {
       ctx.room.pickups.push(
         makePickup('tooth', enemy.x, enemy.y, ctx.rng.range(-26, 26), -18, undefined, undefined, ctx.rng),
@@ -1388,8 +1706,8 @@ export function onEnemyKilled(ctx: CombatContext, enemy: Enemy, sourceEye?: EyeI
     }
   }
 
-  // Miser's Crown Relic (golden_tooth_crown): +18% bonus Gold Tooth drop chance on kills!
-  if (ctx.player.stats.goldenToothCrown && !enemy.isBoss && !enemy.isOozeling && ctx.rng.chance(0.18)) {
+  // Miser's Crown Relic (golden_tooth_crown): +11% bonus Gold Tooth drop chance on kills!
+  if (ctx.player.stats.goldenToothCrown && !enemy.isBoss && !enemy.isOozeling && ctx.rng.chance(0.11)) {
     ctx.room.pickups.push(
       makePickup('tooth', enemy.x, enemy.y, ctx.rng.range(-26, 26), -18, undefined, undefined, ctx.rng),
     );
@@ -1477,7 +1795,47 @@ export function onEnemyKilled(ctx: CombatContext, enemy: Enemy, sourceEye?: EyeI
     }
   }
 
-  // Depth V Velora's Frost Mirror Shatter: sends crystalline backlash damage straight into Velora!
+  // Depth II Bloat-Slime Matriarch Oozeling Pop: popping ALL Oozelings before re-merge ruptures her Gelatinous Carapace!
+  if (enemy.isOozeling) {
+    const matriarch = ctx.room.enemies.find((o) => o.kind === 'boss_matriarch' && o.hp > 0);
+    if (matriarch && matriarch.bossState) {
+      matriarch.bossState.oozelingPopped = (matriarch.bossState.oozelingPopped ?? 0) + 1;
+      const remOozelings = ctx.room.enemies.some((o) => o.id !== enemy.id && o.isOozeling && o.hp > 0);
+      if (!remOozelings) {
+        if ((matriarch.bossState.oozelingMerged ?? 0) === 0) {
+          triggerBossVulnerability(ctx, matriarch, 3.8, 1.65, 'CORE RUPTURED!', true);
+        } else {
+          matriarch.bossState.guardKind = 'none';
+          matriarch.bossState.guardLabel = undefined;
+        }
+      }
+    }
+  }
+
+  // Depth III Vivisector Malakor Clockwork Oculus Drone Destroyed: shorts out his Aether Ward!
+  if (enemy.kind === 'oculus_drone') {
+    ctx.particles.spawnShockwave(enemy.x, enemy.y, 44, '#5ce1ff', 0.28);
+    ctx.particles.spawnBurst(enemy.x, enemy.y, 16, '#8cf2ff', 35, 120, 0.18, 0.44, 2);
+    const malakor = ctx.room.enemies.find((o) => o.kind === 'boss_malakor' && o.hp > 0);
+    if (malakor) {
+      ctx.beams.push({
+        x1: enemy.x,
+        y1: enemy.y,
+        x2: malakor.x,
+        y2: malakor.y,
+        color: '#5ce1ff',
+        coreColor: '#ffffff',
+        width: 5,
+        life: 0.22,
+        maxLife: 0.22,
+        jagged: true,
+      });
+      triggerBossVulnerability(ctx, malakor, 4.0, 1.7, 'WARD SHORTED!', true);
+      damageEnemy(ctx, malakor, 65, '#5ce1ff', angleBetween(enemy.x, enemy.y, malakor.x, malakor.y), 35, 'tempest');
+    }
+  }
+
+  // Depth V Velora's Frost Mirror Shatter: sends crystalline backlash & shatters Refraction Veil when LAST Mirror falls!
   if (enemy.kind === 'ice_mirror') {
     ctx.particles.spawnShockwave(enemy.x, enemy.y, 44, '#a8f2ff', 0.28);
     ctx.particles.spawnBurst(enemy.x, enemy.y, 16, '#d9fcff', 35, 120, 0.18, 0.44, 2);
@@ -1495,8 +1853,13 @@ export function onEnemyKilled(ctx: CombatContext, enemy: Enemy, sourceEye?: EyeI
         maxLife: 0.22,
         jagged: true,
       });
+      const remMirrors = ctx.room.enemies.some((o) => o.id !== enemy.id && o.kind === 'ice_mirror' && o.hp > 0);
+      if (!remMirrors) {
+        triggerBossVulnerability(ctx, velora, 4.2, 1.7, 'VEIL SHATTERED!', true);
+      } else {
+        ctx.particles.spawnText(velora.x, velora.y - 30, 'MIRROR BACKLASH!', '#d9fcff', 0.9);
+      }
       damageEnemy(ctx, velora, 75, '#a8f2ff', angleBetween(enemy.x, enemy.y, velora.x, velora.y), 40, 'void');
-      ctx.particles.spawnText(velora.x, velora.y - 30, 'MIRROR BACKLASH!', '#d9fcff', 0.9);
       if (
         velora.bossState &&
         (velora.bossState.action === 'mirror_beam_telegraph' || velora.bossState.action === 'mirror_beam_fire')
@@ -1533,7 +1896,7 @@ export function onEnemyKilled(ctx: CombatContext, enemy: Enemy, sourceEye?: EyeI
     });
   }
 
-  // Depth VI Xylos's Spore Stalk Severed: sends mycelial backlash shockwave straight into Xylos!
+  // Depth VI Xylos's Spore Stalk Severed: sends mycelial backlash & exposes Fungal Heart when LAST Stalk falls!
   if (enemy.kind === 'spore_stalk') {
     ctx.particles.spawnShockwave(enemy.x, enemy.y, 42, '#f576d1', 0.28);
     ctx.particles.spawnBurst(enemy.x, enemy.y, 16, '#a3ff57', 30, 110, 0.18, 0.42, 2);
@@ -1551,12 +1914,17 @@ export function onEnemyKilled(ctx: CombatContext, enemy: Enemy, sourceEye?: EyeI
         maxLife: 0.22,
         jagged: true,
       });
+      const remStalks = ctx.room.enemies.some((o) => o.id !== enemy.id && o.kind === 'spore_stalk' && o.hp > 0);
+      if (!remStalks) {
+        triggerBossVulnerability(ctx, xylos, 4.0, 1.65, 'HEART EXPOSED!', true);
+      } else {
+        ctx.particles.spawnText(xylos.x, xylos.y - 30, 'STALK SEVERED!', '#f576d1', 0.85);
+      }
       damageEnemy(ctx, xylos, 60, '#a3ff57', angleBetween(enemy.x, enemy.y, xylos.x, xylos.y), 30, 'bile');
-      ctx.particles.spawnText(xylos.x, xylos.y - 30, 'STALK SEVERED!', '#f576d1', 0.85);
     }
   }
 
-  // Depth VII Astraeos's Constellation Node Shatter: snaps star-link backlash into Astraeos!
+  // Depth VII Astraeos's Constellation Node Shatter: shattering ACTIVE Star Node collapses his Orbital Alignment Ward!
   if (enemy.kind === 'star_node') {
     ctx.particles.spawnShockwave(enemy.x, enemy.y, 44, '#ffe382', 0.28);
     ctx.particles.spawnBurst(enemy.x, enemy.y, 16, '#9ce8ff', 30, 115, 0.18, 0.42, 2);
@@ -1574,12 +1942,25 @@ export function onEnemyKilled(ctx: CombatContext, enemy: Enemy, sourceEye?: EyeI
         maxLife: 0.22,
         jagged: true,
       });
+      const wasActiveNode = astraeos.bossState?.activeStarNodeId === enemy.id;
+      const otherNodes = ctx.room.enemies.filter((o) => o.id !== enemy.id && o.kind === 'star_node' && o.hp > 0);
+      if (wasActiveNode || otherNodes.length === 0) {
+        // Shattering the glowing Active Star Node chain-collapses all remaining nodes & unaligns Astraeos's brass rings!
+        if (astraeos.bossState) astraeos.bossState.activeStarNodeId = undefined;
+        for (const n of otherNodes) {
+          n.hp = 0;
+          ctx.particles.spawnShockwave(n.x, n.y, 32, '#ffe382', 0.22);
+          ctx.particles.spawnBurst(n.x, n.y, 10, '#9ce8ff', 24, 90, 0.16, 0.36, 2);
+        }
+        triggerBossVulnerability(ctx, astraeos, 4.2, 1.75, 'RINGS UNALIGNED!', true);
+      } else {
+        ctx.particles.spawnText(astraeos.x, astraeos.y - 30, 'NODE SHATTERED!', '#ffe382', 0.85);
+      }
       damageEnemy(ctx, astraeos, 55, '#ffe382', angleBetween(enemy.x, enemy.y, astraeos.x, astraeos.y), 25, 'void');
-      ctx.particles.spawnText(astraeos.x, astraeos.y - 30, 'CONSTELLATION BROKEN!', '#ffe382', 0.85);
     }
   }
 
-  // Depth VIII Xanathos's Imperial Stalk Node Shatter: sends crimson-gold backlash into Xanathos!
+  // Depth VIII Xanathos's Imperial Stalk Node Shatter: shattering ALL Imperial Stalks cracks his Phase II Imperial Ward!
   if (enemy.kind === 'imperial_node') {
     ctx.particles.spawnShockwave(enemy.x, enemy.y, 44, '#ff4757', 0.28);
     ctx.particles.spawnBurst(enemy.x, enemy.y, 16, '#edd06b', 32, 118, 0.18, 0.42, 2);
@@ -1597,8 +1978,42 @@ export function onEnemyKilled(ctx: CombatContext, enemy: Enemy, sourceEye?: EyeI
         maxLife: 0.22,
         jagged: true,
       });
+      const remImperial = ctx.room.enemies.some((o) => o.id !== enemy.id && o.kind === 'imperial_node' && o.hp > 0);
+      if (!remImperial && xanathos.phase === 2) {
+        triggerBossVulnerability(ctx, xanathos, 4.0, 1.7, 'CROWN CRACKED!', true);
+      } else {
+        ctx.particles.spawnText(xanathos.x, xanathos.y - 32, 'STALK SHATTERED!', '#edd06b', 0.85);
+      }
       damageEnemy(ctx, xanathos, 65, '#edd06b', angleBetween(enemy.x, enemy.y, xanathos.x, xanathos.y), 25, 'void');
-      ctx.particles.spawnText(xanathos.x, xanathos.y - 32, 'STALK SHATTERED!', '#edd06b', 0.85);
+    }
+  }
+
+  // Secret Boss B Xyrath's Psionic Synapse Node Shatter: shattering ALL 3 Nodes ruptures Psionic Membrane!
+  if (enemy.kind === 'synapse_node') {
+    ctx.particles.spawnShockwave(enemy.x, enemy.y, 46, '#5cf2de', 0.3);
+    ctx.particles.spawnBurst(enemy.x, enemy.y, 16, '#e85ce0', 30, 118, 0.18, 0.42, 2);
+    const xyrath = ctx.room.enemies.find((o) => o.kind === 'boss_xyrath' && o.hp > 0);
+    if (xyrath) {
+      ctx.beams.push({
+        x1: enemy.x,
+        y1: enemy.y,
+        x2: xyrath.x,
+        y2: xyrath.y,
+        color: '#5cf2de',
+        coreColor: '#ffffff',
+        width: 5,
+        life: 0.24,
+        maxLife: 0.24,
+        jagged: true,
+      });
+      const remSynapses = ctx.room.enemies.some((o) => o.id !== enemy.id && o.kind === 'synapse_node' && o.hp > 0);
+      if (!remSynapses) {
+        if (xyrath.bossState) xyrath.bossState.guardCooldown = 5.6;
+        triggerBossVulnerability(ctx, xyrath, 4.8, 1.8, 'MEMBRANE RUPTURED!', true);
+      } else {
+        ctx.particles.spawnText(xyrath.x, xyrath.y - 36, 'SYNAPSE SHATTERED!', '#5cf2de', 0.9);
+      }
+      damageEnemy(ctx, xyrath, 48, '#5cf2de', angleBetween(enemy.x, enemy.y, xyrath.x, xyrath.y), 10, 'void');
     }
   }
 
@@ -1697,7 +2112,7 @@ export function onEnemyKilled(ctx: CombatContext, enemy: Enemy, sourceEye?: EyeI
         makePickup('tooth', enemy.x, enemy.y, ctx.rng.range(-36, 36), ctx.rng.range(-32, 32), undefined, undefined, ctx.rng),
       );
     }
-    if (ctx.rng.chance(isGilded ? 0.4 : 0.22)) {
+    if (ctx.rng.chance(isGilded ? 0.24 : 0.14)) {
       const awayAng = angleBetween(ctx.player.x, ctx.player.y, enemy.x, enemy.y);
       const px = clamp(enemy.x + Math.cos(awayAng) * 20, ROOM_OFFSET_X + 26, ROOM_OFFSET_X + ROOM_INNER_W - 26);
       const py = clamp(enemy.y + Math.sin(awayAng) * 20, ROOM_OFFSET_Y + 28, ROOM_OFFSET_Y + ROOM_INNER_H - 24);
@@ -1731,6 +2146,7 @@ export function onEnemyKilled(ctx: CombatContext, enemy: Enemy, sourceEye?: EyeI
     enemy.kind !== 'spore_stalk' &&
     enemy.kind !== 'star_node' &&
     enemy.kind !== 'imperial_node' &&
+    enemy.kind !== 'synapse_node' &&
     ctx.rng.chance(0.055 + ctx.player.stats.luck * 0.01)
   ) {
     const r = ctx.rng.next();
@@ -1749,8 +2165,41 @@ export function onEnemyKilled(ctx: CombatContext, enemy: Enemy, sourceEye?: EyeI
       variantId: ctx.player.variantId,
       flawless: !ctx.player.tookDamageInRoom,
     });
+    if (!ctx.player.tookRedDamageOnFloor) {
+      progression.recordEvent({
+        type: 'floor_cleared_flawless',
+        floor: ctx.floor.level,
+        variantId: ctx.player.variantId,
+      });
+    }
     ctx.particles.spawnShockwave(enemy.x, enemy.y, 110, '#ffe073', 0.55);
-    if (ctx.floor.level >= MAX_FLOOR_LEVEL) {
+    const cx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
+    const cy = ROOM_OFFSET_Y + ROOM_INNER_H / 2;
+
+    if (ctx.floor.secretFloorId) {
+      // v4.0 Phase 6 Secret Floor Boss Victory: collapse helper minions, drop Exclusive Secret Relic + Eye, open Return Ascension Lift!
+      for (const helper of ctx.room.enemies) {
+        if (helper.id !== enemy.id && helper.hp > 0) {
+          helper.hp = 0;
+          ctx.particles.spawnShockwave(helper.x, helper.y, 32, '#5cf2de', 0.25);
+        }
+      }
+      const secretRelicId =
+        ctx.floor.secretFloorId === 'guildhall' ? 'bounty_hunters_monocle' : 'illithid_crown';
+      const bonusEyeId = pickEyeFromPool(ctx.rng, ctx.lootPool, true);
+      ctx.room.pedestals.push(makePedestal(cx - 50, cy + 16, 'relic', secretRelicId, undefined, undefined, ctx.rng));
+      ctx.room.pedestals.push(makePedestal(cx + 50, cy + 16, 'eye', bonusEyeId, undefined, undefined, ctx.rng));
+      ctx.room.pickups.push(makePickup('astral_heart', cx, cy + 44, 0, 0, undefined, undefined, ctx.rng));
+      ctx.room.trapdoorOpen = true;
+      const retTier = ctx.floor.returnToTier ?? Math.min(MAX_FLOOR_LEVEL, ctx.floor.level + 1);
+      showBanner(
+        ctx,
+        ctx.floor.secretFloorId === 'guildhall' ? 'HIGH COMMANDER ALDRIC SLAIN!' : 'ELDER BRAIN XYRATH VANQUISHED!',
+        `SECRET SPOILS CLAIMED · ASCEND RIFT BACK TO TIER ${retTier}`,
+        ctx.floor.secretFloorId === 'guildhall' ? '#ffe066' : '#5cf2de',
+        3.6,
+      );
+    } else if (ctx.floor.level >= MAX_FLOOR_LEVEL) {
       progression.recordEvent({
         type: 'victory',
         variantId: ctx.player.variantId,
@@ -1759,8 +2208,6 @@ export function onEnemyKilled(ctx: CombatContext, enemy: Enemy, sourceEye?: EyeI
       ctx.room.cleared = true;
       ctx.onVictory();
     } else {
-      const cx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
-      const cy = ROOM_OFFSET_Y + ROOM_INNER_H / 2;
       const dropEye = ctx.rng.chance(0.35);
       if (dropEye) {
         const eyeId = pickEyeFromPool(ctx.rng, ctx.lootPool, true);
@@ -1772,11 +2219,33 @@ export function onEnemyKilled(ctx: CombatContext, enemy: Enemy, sourceEye?: EyeI
       ctx.room.pickups.push(makePickup('half_heart', cx + 46, cy + 14, 0, 0, undefined, undefined, ctx.rng));
       ctx.room.trapdoorOpen = true;
 
+      // v4.0 Phase 6: Holding 2+ Guild Bounty Seals on Tiers III–VI opens the Sealed Guildhall Portal left of the Rift!
+      let openedGuildhall = false;
+      if (
+        ctx.floor.level >= 3 &&
+        ctx.floor.level <= 6 &&
+        (ctx.player.guildSeals ?? 0) >= 2 &&
+        !ctx.player.visitedGuildhall
+      ) {
+        ctx.room.secretPortal = 'guildhall';
+        openedGuildhall = true;
+      }
+
       if (!ctx.player.tookRedDamageOnFloor) {
         ctx.room.pactPortalOpen = true;
-        showBanner(ctx, 'BOSS VANQUISHED!', 'TRAPDOOR & ELDRITCH PACT OPENED', '#d68fff', 3.0);
+        showBanner(
+          ctx,
+          'BOSS VANQUISHED!',
+          openedGuildhall
+            ? 'ASCEND RIFT, PACT & GUILDHALL PORTAL OPENED!'
+            : 'ASCEND RIFT & ELDRITCH PACT OPENED',
+          '#d68fff',
+          3.2,
+        );
+      } else if (openedGuildhall) {
+        showBanner(ctx, 'BOSS VANQUISHED!', 'ASCEND RIFT & SEALED GUILDHALL PORTAL (2 SEALS) OPENED!', '#ffe066', 3.2);
       } else {
-        showBanner(ctx, 'BOSS VANQUISHED!', 'DESCEND THE TRAPDOOR', '#ffe180', 2.8);
+        showBanner(ctx, 'BOSS VANQUISHED!', 'ASCEND THE SPIRE RIFT', '#ffe180', 2.8);
       }
     }
   }

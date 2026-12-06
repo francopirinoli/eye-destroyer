@@ -79,6 +79,13 @@ export function createBaseStats(): PlayerStats {
     afterimageLens: false,
     kineticIris: false,
     vanguardAegis: false,
+    quarterCornea: false,
+    highscoreMonocle: false,
+    pinballIris: false,
+    pixelAfterglow: false,
+    vaultLordSignet: false,
+    bountyHuntersMonocle: false,
+    illithidCrown: false,
   };
 }
 
@@ -153,9 +160,18 @@ export function createInitialPlayer(variantId: BeholderVariantId = 'oculus'): Pl
     maxRedHp: variant.redHp,
     astralHp: variant.astralHp,
     boneArmor: variant.boneArmor,
-    teeth: variant.teeth,
-    keys: variant.keys,
-    bombs: variant.bombs,
+    teeth: variant.teeth + (progression.hasTreasuryMilestone(750) ? 5 : 0),
+    keys: variant.keys + (progression.hasTreasuryMilestone(750) ? 1 : 0),
+    bombs: variant.bombs + (progression.hasTreasuryMilestone(750) ? 1 : 0),
+    arcadeTickets: 0,
+    guildSeals: 0,
+    runPartiesSlain: 0,
+    visitedGuildhall: false,
+    visitedMindflayer: false,
+    illithidShotCounter: 0,
+    quarterFrenzyTimer: 0,
+    highscoreStacks: 0,
+    stickyTeethRooms: 0,
     heldScroll: null,
     slots,
     synergies: [],
@@ -223,6 +239,10 @@ export function createInitialPlayer(variantId: BeholderVariantId = 'oculus'): Pl
   for (const relicId of variant.startingRelics) {
     acquireRelic(player, relicId);
   }
+  // Spire Treasury 999T Prestige: Gilded Spire Crown permanent +2 Starting Luck!
+  if (progression.hasTreasuryMilestone(999)) {
+    player.stats.luck += 2;
+  }
   // Ensure Third-Eye Crown / Lens max charge sync cleanly
   player.centralMaxCharge = player.stats.thirdEyeCrown ? Math.max(2, lens.maxCharge - 1) : lens.maxCharge;
   player.centralCharge = player.centralMaxCharge;
@@ -239,8 +259,9 @@ export function getEffectiveFireRateMult(player: PlayerState): number {
   let mult = player.stats.fireRateMult;
   const activeCount = player.slots.filter(Boolean).length;
   if (activeCount > 2) {
-    // Oculus Crown of Eight suffers 40% less cadence slowdown as all 8 eye-stalks fill!
-    const perStalkPenalty = player.synergyMastery ? 0.06 : 0.1;
+    // v4.0 Ocular Bandwidth pacing: keeps 1-2 eyes snappy while preventing 6-8 eye builds from melting Tiers III-VIII in 1 second!
+    // Oculus Crown of Eight suffers less cadence slowdown as all 8 eye-stalks fill.
+    const perStalkPenalty = player.synergyMastery ? 0.11 : 0.15;
     mult /= 1 + (activeCount - 2) * perStalkPenalty;
   }
   if (player.stats.bloodshotFury) {
@@ -261,6 +282,9 @@ export function getEffectiveFireRateMult(player: PlayerState): number {
   }
   if ((player.dashHasteBuffTimer ?? 0) > 0) {
     mult *= 1.25;
+  }
+  if ((player.quarterFrenzyTimer ?? 0) > 0) {
+    mult *= 1.22;
   }
   return mult;
 }
@@ -289,12 +313,20 @@ export function getEffectiveDamageMult(player: PlayerState): number {
   if ((player.kineticReloadWindow ?? 0) > 0) {
     mult *= 1.35;
   }
+  if (player.stats.highscoreMonocle && (player.highscoreStacks ?? 0) > 0) {
+    mult *= 1 + Math.min(8, player.highscoreStacks ?? 0) * 0.04;
+  }
+  if (player.stats.vaultLordSignet && player.teeth > 0) {
+    mult *= 1 + Math.min(0.36, Math.floor(player.teeth / 10) * 0.02);
+  }
   return mult;
 }
 
 export function getEffectiveShopPrice(player: PlayerState, basePrice: number): number {
-  if (!player.stats.goldenToothCrown) return basePrice;
-  return Math.max(1, Math.round(basePrice * 0.75));
+  let mult = 1;
+  if (player.stats.goldenToothCrown) mult *= 0.75;
+  if (progression.hasTreasuryMilestone(300)) mult *= 0.85;
+  return Math.max(1, Math.round(basePrice * mult));
 }
 
 export function getEffectiveDashMaxCharges(player: PlayerState): number {

@@ -1,4 +1,5 @@
 import { ActiveSynergy, CentralLensId, EquippedEye, EyeId } from '../game/types';
+import { BLACK_LOCH_EYE_LORE, BLACK_LOCH_LENS_LORE } from './blackLochLore';
 
 export interface EyeDefinition {
   id: EyeId;
@@ -13,6 +14,7 @@ export interface EyeDefinition {
   projSpeed: number;
   autoTrackRear: boolean;
   description: string;
+  lore?: string;
   tierBonuses: [string, string];
 }
 
@@ -883,6 +885,7 @@ export interface CentralLensDef {
   duration: number;
   color: string;
   description: string;
+  lore?: string;
 }
 
 export const ALL_CENTRAL_LENS_IDS: CentralLensId[] = [
@@ -999,3 +1002,11 @@ export const CENTRAL_LENSES: Record<CentralLensId, CentralLensDef> = {
     description: 'Tears open a molten seismic fissure line crushing rocks & shields, briefly stunning foes & bosses, and erupting 5 volcanic geysers!',
   },
 };
+
+// Attach Black Loch & Hanging Spire flavor lore to all 30 Eye Stalks & 12 Central Lenses!
+for (const eyeId of ALL_EYE_IDS) {
+  EYE_DEFINITIONS[eyeId].lore = BLACK_LOCH_EYE_LORE[eyeId];
+}
+for (const lensId of ALL_CENTRAL_LENS_IDS) {
+  CENTRAL_LENSES[lensId].lore = BLACK_LOCH_LENS_LORE[lensId];
+}

@@ -1,6 +1,6 @@
 import { BiomePalette } from './palette';
 import { bayerThreshold } from './tileset';
-import { Direction, DoorState, ROOM_INNER_H, ROOM_INNER_W, ROOM_OFFSET_X, ROOM_OFFSET_Y } from '../game/types';
+import { Direction, DoorState, ROOM_INNER_H, ROOM_INNER_W, ROOM_OFFSET_X, ROOM_OFFSET_Y, RoomData, SecretFloorId } from '../game/types';
 
 // Bespoke 1:1 Pixel-Art Ornate Gothic Archway Doors, Portcullis Bars, Boss Skull Gates,
 // Reliquary Eye Arches, Shop Lantern Doors, Secret Cracks, Trapdoor & Eldritch Pact Rift
@@ -19,6 +19,9 @@ function drawNorthArchway(
   const isAltar = door.targetType === 'altar';
   const isArena = door.targetType === 'arena';
   const isHeroParty = door.targetType === 'hero_party';
+  const isCasino = door.targetType === 'casino';
+  const isArcade = door.targetType === 'arcade';
+  const isTreasury = door.targetType === 'treasury';
 
   // Hidden Secret Wall Seam: subtle fair hairline fissure in stone brickwork
   if (door.secretHidden) {
@@ -64,54 +67,70 @@ function drawNorthArchway(
     ? '#2e1017'
     : isHeroParty
       ? '#1a2542'
-      : isReliq
+      : isReliq || isTreasury
         ? '#5e4019'
-        : isShop
-          ? '#2e211b'
-          : isAltar
-            ? '#1a3838'
-            : isArena
-              ? '#3d2118'
-              : b.wallDark;
+        : isCasino
+          ? '#4a1222'
+          : isArcade
+            ? '#132a3d'
+            : isShop
+              ? '#2e211b'
+              : isAltar
+                ? '#1a3838'
+                : isArena
+                  ? '#3d2118'
+                  : b.wallDark;
   const stoneMid = isBoss
     ? '#591e27'
     : isHeroParty
       ? '#32497a'
-      : isReliq
+      : isReliq || isTreasury
         ? '#a87828'
-        : isShop
-          ? '#5c4132'
-          : isAltar
-            ? '#2e6963'
-            : isArena
-              ? '#7a4028'
-              : b.wallMid;
+        : isCasino
+          ? '#8a1e38'
+          : isArcade
+            ? '#1f546e'
+            : isShop
+              ? '#5c4132'
+              : isAltar
+                ? '#2e6963'
+                : isArena
+                  ? '#7a4028'
+                  : b.wallMid;
   const stoneLight = isBoss
     ? '#8f343c'
     : isHeroParty
       ? '#5b82c7'
-      : isReliq
+      : isReliq || isTreasury
         ? '#e3b84b'
-        : isShop
-          ? '#8c664a'
-          : isAltar
-            ? '#4cb5a3'
-            : isArena
-              ? '#bd6d3e'
-              : b.wallLight;
+        : isCasino
+          ? '#d9415d'
+          : isArcade
+            ? '#40c2c9'
+            : isShop
+              ? '#8c664a'
+              : isAltar
+                ? '#4cb5a3'
+                : isArena
+                  ? '#bd6d3e'
+                  : b.wallLight;
   const stoneHi = isBoss
     ? '#c75854'
     : isHeroParty
       ? '#f5d26b'
-      : isReliq
+      : isReliq || isTreasury
         ? '#fff0a8'
-        : isShop
-          ? '#bd9268'
-          : isAltar
-            ? '#a8ffeb'
-            : isArena
-              ? '#ffd085'
-              : b.wallTrim;
+        : isCasino
+          ? '#ffe066'
+          : isArcade
+            ? '#ff70d6'
+            : isShop
+              ? '#bd9268'
+              : isAltar
+                ? '#a8ffeb'
+                : isArena
+                  ? '#ffd085'
+                  : b.wallTrim;
 
   // Outer carved gothic arch silhouette
   ctx.fillStyle = b.ink;
@@ -159,11 +178,15 @@ function drawNorthArchway(
       ? '#8f1f2b'
       : isHeroParty
         ? '#3f6fc4'
-        : isReliq
+        : isReliq || isTreasury
           ? '#a87d28'
-          : isShop
-            ? '#2e7d8f'
-            : b.wallLight;
+          : isCasino
+            ? '#c93850'
+            : isArcade
+              ? '#38d9cf'
+              : isShop
+                ? '#2e7d8f'
+                : b.wallLight;
     ctx.fillStyle = glowCol;
     for (let y = -10; y < 0; y++) {
       for (let x = -11; x < 11; x++) {
@@ -329,6 +352,49 @@ function drawNorthArchway(
     ctx.fillStyle = '#fff5b8';
     ctx.fillRect(-1, -31, 2, 6);
     ctx.fillRect(-3, -29, 6, 1);
+  } else if (isCasino) {
+    // The Gilded Gullet Casino: Golden Die Keystone + Blinking Marquee Bulbs!
+    ctx.fillStyle = b.ink;
+    ctx.fillRect(-6, -33, 12, 10);
+    ctx.fillStyle = '#ffd54f';
+    ctx.fillRect(-5, -32, 10, 8);
+    ctx.fillStyle = '#fff5cc';
+    ctx.fillRect(-5, -32, 9, 1);
+    ctx.fillStyle = '#7d152a';
+    ctx.fillRect(-3, -30, 2, 2);
+    ctx.fillRect(1, -30, 2, 2);
+    ctx.fillRect(-1, -28, 2, 2);
+    ctx.fillRect(-3, -26, 2, 1);
+    ctx.fillRect(1, -26, 2, 1);
+    const blink = Math.floor(time * 6) % 2 === 0;
+    ctx.fillStyle = blink ? '#fff08a' : '#ff4d6d';
+    ctx.fillRect(-16, -28, 2, 2);
+    ctx.fillRect(14, -28, 2, 2);
+  } else if (isArcade) {
+    // The Sunken Arcade: Glowing Neon Cyan/Magenta Mini-CRT Keystone!
+    ctx.fillStyle = b.ink;
+    ctx.fillRect(-7, -33, 14, 10);
+    ctx.fillStyle = '#40c2c9';
+    ctx.fillRect(-6, -32, 12, 8);
+    ctx.fillStyle = '#0f1c2e';
+    ctx.fillRect(-4, -30, 8, 5);
+    const glow = Math.floor(time * 7) % 2 === 0;
+    ctx.fillStyle = glow ? '#ff70d6' : '#6ef0d4';
+    ctx.fillRect(-3, -29, 2, 2);
+    ctx.fillRect(1, -28, 2, 2);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, -29, 1, 1);
+  } else if (isTreasury) {
+    // The Spire Treasury: Royal Gold Vault Crown Keystone!
+    ctx.fillStyle = b.ink;
+    ctx.fillRect(-7, -33, 14, 10);
+    ctx.fillStyle = '#ffd54f';
+    ctx.fillRect(-6, -30, 12, 6);
+    ctx.fillRect(-5, -32, 2, 3);
+    ctx.fillRect(-1, -33, 2, 4);
+    ctx.fillRect(3, -32, 2, 3);
+    ctx.fillStyle = '#ff5938';
+    ctx.fillRect(-1, -28, 2, 2);
   } else {
     // Standard carved keystone wedge
     ctx.fillStyle = stoneHi;
@@ -376,33 +442,54 @@ export function drawTrapdoorAndPact(
   const cy = Math.round(ROOM_OFFSET_Y + 48);
 
   if (trapdoorOpen) {
-    // Ornate iron-bound stone vault hatch plunging into Bayer-dithered darkness
+    // SPIRE ASCENSION RIFT — Carved basalt levitation dais with upward-rising golden-cyan astral wind ribbons!
     ctx.fillStyle = biome.ink;
-    ctx.fillRect(cx - 19, cy - 19, 38, 38);
+    ctx.fillRect(cx - 20, cy - 20, 40, 40);
     ctx.fillStyle = biome.wallLight;
-    ctx.fillRect(cx - 17, cy - 17, 34, 34);
+    ctx.fillRect(cx - 18, cy - 18, 36, 36);
     ctx.fillStyle = biome.wallTrim;
-    ctx.fillRect(cx - 17, cy - 17, 34, 2);
-    ctx.fillRect(cx - 17, cy - 17, 2, 34);
-    // Corner iron rivets
-    ctx.fillStyle = biome.accentBright;
-    ctx.fillRect(cx - 15, cy - 15, 2, 2);
-    ctx.fillRect(cx + 13, cy - 15, 2, 2);
-    ctx.fillRect(cx - 15, cy + 13, 2, 2);
-    ctx.fillRect(cx + 13, cy + 13, 2, 2);
+    ctx.fillRect(cx - 18, cy - 18, 36, 2);
+    ctx.fillRect(cx - 18, cy - 18, 2, 36);
+    // 4 Corner brass ascension anchors
+    ctx.fillStyle = '#ffe066';
+    ctx.fillRect(cx - 16, cy - 16, 3, 3);
+    ctx.fillRect(cx + 13, cy - 16, 3, 3);
+    ctx.fillRect(cx - 16, cy + 13, 3, 3);
+    ctx.fillRect(cx + 13, cy + 13, 3, 3);
 
-    // Deep abyss opening
-    ctx.fillStyle = '#050308';
+    // Deep luminous cyan-gold levitation aperture
+    ctx.fillStyle = '#091426';
     ctx.fillRect(cx - 13, cy - 13, 26, 26);
+    for (let dy = -12; dy <= 12; dy++) {
+      for (let dx = -12; dx <= 12; dx++) {
+        const d = Math.hypot(dx, dy) / 13;
+        if (d < 1 && bayerThreshold(cx + dx, cy + dy) < (1 - d) * 0.95) {
+          ctx.fillStyle = d < 0.35 ? '#fff6bd' : d < 0.68 ? '#6ef0ff' : '#266594';
+          ctx.fillRect(cx + dx, cy + dy, 1, 1);
+        }
+      }
+    }
 
-    // Notched iron-and-oak ladder descending into darkness
-    ctx.fillStyle = '#5c3c24';
-    ctx.fillRect(cx - 7, cy - 12, 2, 24);
-    ctx.fillRect(cx + 5, cy - 12, 2, 24);
-    for (let r = 0; r < 4; r++) {
-      const ry = cy - 9 + r * 6;
-      ctx.fillStyle = r < 2 ? '#9c6e46' : r === 2 ? '#61422a' : '#2e1d13';
-      ctx.fillRect(cx - 6, ry, 12, 2);
+    // Animated upward-rising chevron wind motes lifting your Beholder up to the next Spire Tier!
+    for (let k = 0; k < 3; k++) {
+      const prog = (time * 1.45 + k * 0.33) % 1;
+      const ry = Math.round(cy + 10 - prog * 22);
+      const col = prog > 0.6 ? '#ffffff' : k % 2 === 0 ? '#ffe066' : '#8cf5ff';
+      ctx.fillStyle = col;
+      // Crisp 1-pixel upward chevron `^`
+      ctx.fillRect(cx - 1, ry - 2, 2, 1);
+      ctx.fillRect(cx - 3, ry - 1, 2, 1);
+      ctx.fillRect(cx + 1, ry - 1, 2, 1);
+      ctx.fillRect(cx - 5, ry, 2, 1);
+      ctx.fillRect(cx + 3, ry, 2, 1);
+    }
+    // Orbiting upward golden lift sparks along dais rim
+    for (let s = 0; s < 4; s++) {
+      const sp = (time * 1.2 + s * 0.25) % 1;
+      const sx = cx + (s % 2 === 0 ? -10 : 10) + (s < 2 ? 0 : s === 2 ? -3 : 3);
+      const sy = Math.round(cy + 11 - sp * 24);
+      ctx.fillStyle = sp < 0.5 ? '#ffe880' : '#a8f7ff';
+      ctx.fillRect(sx, sy, 1, 2);
     }
   }
 
@@ -430,5 +517,77 @@ export function drawTrapdoorAndPact(
       ctx.fillStyle = '#d896ff';
       ctx.fillRect(rx - 1, ry - 1, 3, 3);
     }
+  }
+}
+
+export function getSecretPortalPos(room: RoomData): { x: number; y: number } {
+  const cx = Math.round(ROOM_OFFSET_X + ROOM_INNER_W / 2);
+  if (room.type === 'secret') {
+    return { x: cx + 96, y: Math.round(ROOM_OFFSET_Y + ROOM_INNER_H / 2 + 24) };
+  }
+  return { x: cx - 78, y: Math.round(ROOM_OFFSET_Y + 48) };
+}
+
+export function drawSecretPortal(
+  ctx: CanvasRenderingContext2D,
+  room: RoomData,
+  secretPortal: SecretFloorId,
+  biome: BiomePalette,
+  time: number,
+): void {
+  const { x: px, y: py } = getSecretPortalPos(room);
+
+  if (secretPortal === 'guildhall') {
+    // ROYAL AZURE & GOLD SEALED GUILDHALL GATEWAY
+    ctx.fillStyle = biome.ink;
+    ctx.fillRect(px - 18, py - 18, 36, 36);
+    ctx.fillStyle = '#b88328';
+    ctx.fillRect(px - 16, py - 16, 32, 32);
+    ctx.fillStyle = '#ffe066';
+    ctx.fillRect(px - 16, py - 16, 32, 2);
+    ctx.fillRect(px - 16, py - 16, 2, 32);
+    ctx.fillStyle = '#0d1b38';
+    ctx.fillRect(px - 12, py - 12, 24, 24);
+    for (let dy = -11; dy <= 11; dy++) {
+      for (let dx = -11; dx <= 11; dx++) {
+        const d = Math.hypot(dx, dy) / 12;
+        if (d < 1 && bayerThreshold(px + dx, py + dy) < (1 - d) * 1.05) {
+          ctx.fillStyle = d < 0.35 ? '#fff7bd' : d < 0.7 ? '#4c98e8' : '#1b3e7a';
+          ctx.fillRect(px + dx, py + dy, 1, 1);
+        }
+      }
+    }
+    // Orbiting gold Guild Seal crests
+    for (let i = 0; i < 4; i++) {
+      const a = -time * 2.1 + (i * Math.PI) / 2;
+      const rx = Math.round(px + Math.cos(a) * 15);
+      const ry = Math.round(py + Math.sin(a) * 14);
+      ctx.fillStyle = biome.ink;
+      ctx.fillRect(rx - 2, ry - 2, 5, 5);
+      ctx.fillStyle = '#ffe066';
+      ctx.fillRect(rx - 1, ry - 1, 3, 3);
+    }
+    return;
+  }
+
+  // SWIRLING PSIONIC MIND-FLAYER DEEP BRINE RIFT (violet-magenta + turquoise)
+  ctx.fillStyle = '#0b0824';
+  for (let dy = -17; dy <= 17; dy++) {
+    for (let dx = -17; dx <= 17; dx++) {
+      const d = Math.hypot(dx, dy) / 17;
+      if (d < 1 && bayerThreshold(px + dx, py + dy) < (1 - d) * 1.15) {
+        ctx.fillStyle = d < 0.32 ? '#a8fff3' : d < 0.62 ? '#e85ce0' : '#19696b';
+        ctx.fillRect(px + dx, py + dy, 1, 1);
+      }
+    }
+  }
+  for (let i = 0; i < 5; i++) {
+    const a = time * 2.6 + (i * Math.PI * 2) / 5;
+    const rx = Math.round(px + Math.cos(a) * 16);
+    const ry = Math.round(py + Math.sin(a) * 14);
+    ctx.fillStyle = biome.ink;
+    ctx.fillRect(rx - 2, ry - 2, 5, 5);
+    ctx.fillStyle = i % 2 === 0 ? '#5cf2de' : '#f578eb';
+    ctx.fillRect(rx - 1, ry - 1, 3, 3);
   }
 }

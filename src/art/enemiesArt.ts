@@ -100,6 +100,8 @@ export interface EnemySpriteAtlas {
     boss_astraeos: HTMLCanvasElement[];
     boss_xanathos_flesh: HTMLCanvasElement[];
     boss_xanathos_skull: HTMLCanvasElement[];
+    boss_aldric: HTMLCanvasElement[];
+    boss_xyrath: HTMLCanvasElement[];
   };
 }
 
@@ -1798,6 +1800,55 @@ function buildRegularEnemies(): {
   };
   regular.imperial_node = [makeImperialNode(0), makeImperialNode(1), makeImperialNode(2)];
 
+  // 20b. GUILD OATH BANNER TOTEM (24x28 — Royal azure & gold Guild of the Severed Eye war-standard!)
+  const makeGuildBanner = (frame: number): HTMLCanvasElement => {
+    const c = makeCanvas(24, 28);
+    const ctx = c.getContext('2d')!;
+    const wave = frame === 1 ? 1 : frame === 2 ? -1 : 0;
+
+    // Iron-shod oak base pedestal
+    ctx.fillStyle = '#4a3d59';
+    ctx.fillRect(6, 23, 12, 3);
+    ctx.fillStyle = '#d4a64a';
+    ctx.fillRect(7, 22, 10, 2);
+
+    // Tall golden-tipped spear pole & crossbar
+    ctx.fillStyle = '#d4a64a';
+    ctx.fillRect(11, 2, 2, 21);
+    ctx.fillStyle = '#fff3b8';
+    ctx.fillRect(11, 1, 2, 3);
+    ctx.fillStyle = '#e8b948';
+    ctx.fillRect(4, 5, 16, 2);
+
+    // Fluttering royal azure & crimson Guild war-cloth
+    ctx.fillStyle = '#2452a6';
+    ctx.fillRect(6, 7, 12, 12);
+    ctx.fillStyle = '#3f7be0';
+    ctx.fillRect(7, 7, 10, 10);
+    // Forked pennants swaying gently!
+    ctx.fillStyle = '#2452a6';
+    ctx.fillRect(6 + wave, 19, 4, 3);
+    ctx.fillRect(14 + wave, 19, 4, 3);
+    // Golden border trim
+    ctx.fillStyle = '#ffe066';
+    ctx.fillRect(6, 7, 12, 1);
+    ctx.fillRect(6, 18, 12, 1);
+    // Severed-Eye Guild Emblem (white eye crossed by crimson sword slash!)
+    ctx.fillStyle = '#fff5cc';
+    ctx.fillRect(9, 10, 6, 4);
+    ctx.fillStyle = '#141022';
+    ctx.fillRect(11, 11, 2, 2);
+    ctx.fillStyle = '#ff4757';
+    ctx.fillRect(8, 14, 2, 1);
+    ctx.fillRect(10, 12, 2, 2);
+    ctx.fillRect(12, 10, 2, 2);
+    ctx.fillRect(14, 9, 2, 1);
+
+    drawOutlineAroundOpaque(c);
+    return c;
+  };
+  regular.guild_banner = [makeGuildBanner(0), makeGuildBanner(1), makeGuildBanner(2)];
+
   // 21. CHEST MIMIC (28x26 — Ferocious snapping treasure chest predator with razor fangs & lashing tongue!)
   const makeChestMimic = (frame: number): HTMLCanvasElement => {
     const c = makeCanvas(28, 26);
@@ -1861,6 +1912,118 @@ function buildRegularEnemies(): {
     return c;
   };
   regular.chest_mimic = [makeChestMimic(0), makeChestMimic(1), makeChestMimic(2)];
+
+  // 22. v4.0 PHASE 6 ILLITHID DEEP BESTIARY (Intellect Devourer, Mind-Thrall, Illithid Arcanist & Synapse Node!)
+  const makeIntellectDevourer = (frame: number): HTMLCanvasElement => {
+    const c = makeCanvas(22, 20);
+    const ctx = c.getContext('2d')!;
+    const stride = frame === 1 ? -1 : frame === 2 ? 1 : 0;
+    // 4 nimble clawed predator dog-legs
+    ctx.fillStyle = '#5c2648';
+    ctx.fillRect(4 + stride, 13, 3, 5);
+    ctx.fillRect(8 - stride, 14, 2, 4);
+    ctx.fillRect(12 + stride, 14, 2, 4);
+    ctx.fillRect(15 - stride, 13, 3, 5);
+    ctx.fillStyle = '#e8c4b8';
+    ctx.fillRect(4 + stride, 17, 2, 2);
+    ctx.fillRect(16 - stride, 17, 2, 2);
+    // Ridged pink-violet brain carapace
+    fillShadedEllipse(ctx, 11, 9, 7.5, 5.5, ['#5c1e5c', '#9e388c', '#de6cc4', '#ffb8f0'], 0.14);
+    // Glowing cyan psychic fissures between brain lobes
+    ctx.fillStyle = '#4ff2dc';
+    ctx.fillRect(7, 7, 3, 1);
+    ctx.fillRect(12, 8, 3, 1);
+    ctx.fillRect(9, 10, 4, 1);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(10, 8, 2, 1);
+    drawOutlineAroundOpaque(c);
+    return c;
+  };
+  regular.intellect_devourer = [makeIntellectDevourer(0), makeIntellectDevourer(1), makeIntellectDevourer(2)];
+
+  const makeMindThrall = (frame: number): HTMLCanvasElement => {
+    const c = makeCanvas(22, 24);
+    const ctx = c.getContext('2d')!;
+    const sway = frame === 1 ? -1 : frame === 2 ? 1 : 0;
+    // Brine-soaked tattered deep-indigo zealot cloak
+    fillShadedEllipse(ctx, 11, 17, 6.2, 5.8, ['#101a30', '#1d3257', '#2f5380', '#4f7ea6'], 0.16);
+    // Stooped hooded head + glowing psionic collar rune
+    fillShadedEllipse(ctx, 11 + sway, 8, 5.0, 5.2, ['#141633', '#272a5c', '#45488f', '#6e72b8'], 0.14);
+    ctx.fillStyle = '#090a17';
+    ctx.fillRect(8 + sway, 6, 6, 4);
+    // Entranced twin turquoise-magenta eyes
+    ctx.fillStyle = '#5cf2de';
+    ctx.fillRect(9 + sway, 7, 1, 2);
+    ctx.fillRect(12 + sway, 7, 1, 2);
+    ctx.fillStyle = '#e85ce0';
+    ctx.fillRect(10 + sway, 13, 2, 4);
+    ctx.fillStyle = '#a8fff3';
+    ctx.fillRect(10 + sway, 14, 2, 1);
+    drawOutlineAroundOpaque(c);
+    return c;
+  };
+  regular.mind_thrall = [makeMindThrall(0), makeMindThrall(1), makeMindThrall(2)];
+
+  const makeIllithidArcanist = (frame: number): HTMLCanvasElement => {
+    const c = makeCanvas(26, 28);
+    const ctx = c.getContext('2d')!;
+    const hover = frame === 1 ? -1 : 0;
+    const tentShift = frame === 1 ? -1 : frame === 2 ? 1 : 0;
+    // Tall flared high-collar Mind-Flayer robes (deep indigo & royal magenta trim)
+    fillShadedEllipse(ctx, 13, 19 + hover, 7.0, 7.2, ['#140b29', '#2b1854', '#4d2b8c', '#7c4dc4'], 0.16);
+    ctx.fillStyle = '#5cf2de';
+    ctx.fillRect(12, 14 + hover, 2, 10);
+    // Flared imperial psionic collar behind cranium
+    ctx.fillStyle = '#36195e';
+    ctx.fillRect(5, 4 + hover, 4, 8);
+    ctx.fillRect(17, 4 + hover, 4, 8);
+    ctx.fillStyle = '#e85ce0';
+    ctx.fillRect(5, 4 + hover, 1, 7);
+    ctx.fillRect(20, 4 + hover, 1, 7);
+    // Bulbous lavender-violet Illithid cranium
+    fillShadedEllipse(ctx, 13, 8 + hover, 5.2, 5.0, ['#4a2263', '#8041a3', '#b86be0', '#e8b3ff'], 0.14);
+    // Piercing pale-white glowing Illithid eyes
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(10, 7 + hover, 2, 2);
+    ctx.fillRect(14, 7 + hover, 2, 2);
+    ctx.fillStyle = '#5cf2de';
+    ctx.fillRect(11, 8 + hover, 1, 1);
+    ctx.fillRect(15, 8 + hover, 1, 1);
+    // 4 writhing face tentacles curling beneath brow!
+    ctx.fillStyle = '#8f47b8';
+    ctx.fillRect(9 + tentShift, 11 + hover, 2, 5);
+    ctx.fillRect(11, 11 + hover, 2, 6);
+    ctx.fillRect(13, 11 + hover, 2, 6);
+    ctx.fillRect(15 - tentShift, 11 + hover, 2, 5);
+    // Floating magenta-cyan psi orb by right hand
+    ctx.fillStyle = '#e85ce0';
+    ctx.fillRect(20, 14 + hover, 4, 4);
+    ctx.fillStyle = '#a8fff3';
+    ctx.fillRect(21, 15 + hover, 2, 2);
+    drawOutlineAroundOpaque(c);
+    return c;
+  };
+  regular.illithid_arcanist = [makeIllithidArcanist(0), makeIllithidArcanist(1), makeIllithidArcanist(2)];
+
+  const makeSynapseNode = (frame: number): HTMLCanvasElement => {
+    const c = makeCanvas(22, 22);
+    const ctx = c.getContext('2d')!;
+    const pulse = frame === 1 ? 1 : 0;
+    // Floating crystalline turquoise-magenta brain-node orb powering Xyrath's membrane!
+    fillShadedEllipse(ctx, 11, 11, 7.2 + pulse * 0.4, 7.2 + pulse * 0.4, ['#114d52', '#249996', '#5cf2de', '#d9fffa'], 0.14);
+    fillShadedEllipse(ctx, 11, 11, 4.4, 4.4, ['#631466', '#b832b8', '#f578eb', '#ffffff'], 0.1);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(10, 10, 2, 2);
+    // 4 neural antennae prongs
+    ctx.fillStyle = '#5cf2de';
+    ctx.fillRect(10, 1, 2, 3);
+    ctx.fillRect(10, 18, 2, 3);
+    ctx.fillRect(1, 10, 3, 2);
+    ctx.fillRect(18, 10, 3, 2);
+    drawOutlineAroundOpaque(c);
+    return c;
+  };
+  regular.synapse_node = [makeSynapseNode(0), makeSynapseNode(1), makeSynapseNode(2)];
 
   // Register v3.0 Bestiary Wave 1 & Wave 2 monsters from dedicated module
   registerBestiaryV3Sprites(regular);
@@ -2473,6 +2636,144 @@ function buildToweringBosses(): EnemySpriteAtlas['bosses'] {
     return c;
   };
 
+  // SECRET BOSS A: HIGH COMMANDER ALDRIC, THE EYE-SLAYER (54x54 plumed azure-gold commander w/ Mirrored Tower Aegis!)
+  const makeAldricBoss = (frame: number): HTMLCanvasElement => {
+    const c = makeCanvas(54, 54);
+    const ctx = c.getContext('2d')!;
+    const bob = frame === 1 ? -1 : frame === 2 ? 1 : 0;
+
+    // Flowing crimson-and-gold Guild Commander Cape behind armor
+    ctx.fillStyle = '#6e1120';
+    ctx.fillRect(11, 16 + bob, 32, 31);
+    ctx.fillStyle = '#a81e32';
+    ctx.fillRect(13, 18 + bob, 28, 28);
+    ctx.fillStyle = '#e8b948';
+    ctx.fillRect(13, 44 + bob, 28, 2);
+
+    // Armored greaves & royal azure surcoat
+    ctx.fillStyle = '#2d4773';
+    ctx.fillRect(17, 36, 7, 14);
+    ctx.fillRect(30, 36, 7, 14);
+    ctx.fillStyle = '#8fa9cc';
+    ctx.fillRect(18, 37, 5, 11);
+    ctx.fillRect(31, 37, 5, 11);
+
+    // Towering Mythril & Gold Plate Cuirass + Massive Pauldrons
+    fillShadedEllipse(ctx, 27, 27 + bob, 13, 12, ['#1e3559', '#38629e', '#6da1de', '#cfe8ff'], 0.14);
+    // Royal gold shoulder pauldrons
+    fillShadedEllipse(ctx, 13, 22 + bob, 6, 5.5, ['#734d12', '#c48d24', '#ffd54f', '#fff8cc'], 0.12);
+    fillShadedEllipse(ctx, 41, 22 + bob, 6, 5.5, ['#734d12', '#c48d24', '#ffd54f', '#fff8cc'], 0.12);
+
+    // Severed-Eye Guild Heraldry across breastplate
+    ctx.fillStyle = '#ffe066';
+    ctx.fillRect(23, 24 + bob, 8, 6);
+    ctx.fillStyle = '#1b3a66';
+    ctx.fillRect(25, 25 + bob, 4, 4);
+    ctx.fillStyle = '#ff4757';
+    ctx.fillRect(24, 28 + bob, 6, 1);
+
+    // Crowned Azure Greathelm + Tall Crimson Plume Crest!
+    ctx.fillStyle = '#c41e3a';
+    ctx.fillRect(23, 2 + bob, 8, 9);
+    ctx.fillStyle = '#ff596c';
+    ctx.fillRect(24, 3 + bob, 5, 6);
+    fillShadedEllipse(ctx, 27, 14 + bob, 7.5, 7.0, ['#243d66', '#4a77b8', '#8bb9f0', '#e6f4ff'], 0.12);
+    // T-Visor blazing with disciplined gold resolve
+    ctx.fillStyle = '#0d1424';
+    ctx.fillRect(22, 13 + bob, 10, 3);
+    ctx.fillRect(26, 13 + bob, 2, 6);
+    ctx.fillStyle = '#ffe066';
+    ctx.fillRect(23, 14 + bob, 2, 1);
+    ctx.fillRect(29, 14 + bob, 2, 1);
+
+    // Right Hand: Blazing Runic Greatsword raised high!
+    ctx.fillStyle = '#ffe066';
+    ctx.fillRect(42, 24 + bob, 6, 3);
+    ctx.fillStyle = '#dceeff';
+    ctx.fillRect(44, 6 + bob, 4, 19);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(45, 7 + bob, 2, 17);
+
+    // Left Arm: Massive Mirrored Azure-Gold TOWER AEGIS Greatshield!
+    ctx.fillStyle = '#c48d24';
+    ctx.fillRect(5, 19 + bob, 13, 25);
+    ctx.fillStyle = '#2d63b8';
+    ctx.fillRect(7, 21 + bob, 9, 21);
+    ctx.fillStyle = '#7ac4ff';
+    ctx.fillRect(8, 22 + bob, 4, 18); // Mirrored crystal sheen!
+    ctx.fillStyle = '#ffe066';
+    ctx.fillRect(10, 26 + bob, 3, 10);
+    ctx.fillRect(8, 30 + bob, 7, 2);
+
+    drawOutlineAroundOpaque(c);
+    return c;
+  };
+
+  // SECRET BOSS B: XYRATH, ELDER BRAIN OF BLACK LOCH (62x62 towering pulsing Elder Brain w/ brine tendrils!)
+  const makeXyrathBoss = (frame: number): HTMLCanvasElement => {
+    const c = makeCanvas(62, 62);
+    const ctx = c.getContext('2d')!;
+    const pulse = frame === 1 ? 1.5 : frame === 2 ? -1 : 0;
+    const sway = frame === 1 ? -2 : frame === 2 ? 2 : 0;
+
+    // 6 Writhing Beneath-Vat Turquoise & Magenta Neural Tendrils!
+    const roots = [14, 21, 28, 34, 41, 47];
+    for (let i = 0; i < roots.length; i++) {
+      const rx = roots[i];
+      const shift = i % 2 === 0 ? sway : -sway;
+      ctx.fillStyle = '#5e1a6e';
+      ctx.fillRect(rx - 2, 39, 4, 11);
+      ctx.fillStyle = '#c942ba';
+      ctx.fillRect(rx - 1 + shift, 45, 3, 10);
+      ctx.fillStyle = '#5cf2de';
+      ctx.fillRect(rx + shift, 52, 2, 5);
+    }
+
+    // Colossal Pulsing Elder-Brain Left & Right Hemispheres!
+    fillShadedEllipse(ctx, 23, 26, 15 + pulse * 0.5, 16 + pulse * 0.4, ['#3b0d47', '#7d2087', '#c948c4', '#ff9ef7'], 0.16);
+    fillShadedEllipse(ctx, 39, 26, 15 + pulse * 0.5, 16 + pulse * 0.4, ['#3b0d47', '#7d2087', '#c948c4', '#ff9ef7'], 0.16);
+    fillShadedEllipse(ctx, 31, 24, 17, 14, ['#4d115c', '#992ba3', '#e05cd8', '#ffc4fc'], 0.14);
+
+    // Deep Glowing Turquoise Synaptic Cortical Folds across the Elder Brain!
+    ctx.fillStyle = '#196e73';
+    ctx.fillRect(30, 11, 2, 28); // Central sulcus groove
+    ctx.fillStyle = '#5cf2de';
+    ctx.fillRect(15, 20, 9, 2);
+    ctx.fillRect(38, 20, 9, 2);
+    ctx.fillRect(18, 28, 8, 2);
+    ctx.fillRect(36, 28, 8, 2);
+    ctx.fillRect(21, 14, 6, 2);
+    ctx.fillRect(35, 14, 6, 2);
+    ctx.fillStyle = '#d9fffa';
+    ctx.fillRect(17, 20, 3, 1);
+    ctx.fillRect(40, 20, 3, 1);
+
+    // 5 Luminous Psionic Third-Eye Ganglia crowning Xyrath's frontal cortex!
+    const eyes: [number, number, number][] = [
+      [31, 25, 4], // Grand central mind-eye!
+      [21, 24, 2],
+      [41, 24, 2],
+      [25, 17, 2],
+      [37, 17, 2],
+    ];
+    for (const [ex, ey, er] of eyes) {
+      fillShadedEllipse(ctx, ex, ey, er + 1.5, er + 0.5, ['#0c1c29', '#19878c', '#5cf2de', '#ffffff'], 0.08);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(ex - 1, ey - 1, 2, 2);
+    }
+
+    // Ornate floating Illithid Brine-Vat Collar Rim at base of brain-stem
+    ctx.fillStyle = '#1e3559';
+    ctx.fillRect(14, 38, 34, 6);
+    ctx.fillStyle = '#5cf2de';
+    ctx.fillRect(16, 39, 30, 2);
+    ctx.fillStyle = '#ffe066';
+    ctx.fillRect(28, 38, 6, 6);
+
+    drawOutlineAroundOpaque(c);
+    return c;
+  };
+
   return {
     boss_ossuary: [makeOssuaryBoss(0), makeOssuaryBoss(1)],
     boss_matriarch: [makeMatriarchBoss(0), makeMatriarchBoss(1), makeMatriarchBoss(2)],
@@ -2483,6 +2784,8 @@ function buildToweringBosses(): EnemySpriteAtlas['bosses'] {
     boss_astraeos: [makeAstraeosBoss(0), makeAstraeosBoss(1), makeAstraeosBoss(2)],
     boss_xanathos_flesh: [makeXanathosFlesh(0), makeXanathosFlesh(1)],
     boss_xanathos_skull: [makeXanathosSkull(0), makeXanathosSkull(1)],
+    boss_aldric: [makeAldricBoss(0), makeAldricBoss(1), makeAldricBoss(2)],
+    boss_xyrath: [makeXyrathBoss(0), makeXyrathBoss(1), makeXyrathBoss(2)],
   };
 }
 

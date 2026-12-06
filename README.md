@@ -1,24 +1,28 @@
-# EYE DESTROYER v3.0
+# EYE DESTROYER v4.0 — *The Black Loch & The Hanging Spire*
 
-A dark-fantasy twin-stick roguelike where **you** are the usurped Beholder sovereign fighting back up through **8 procedural Depths** to reclaim your throne from **Xanathos, the First Eye**.
+A dark-fantasy twin-stick roguelike where **you** are the usurped Beholder sovereign of **Black Loch**, fighting upward from the drowned stalactite tip through **8 procedural Tiers of the Hanging Spire** (plus **2 Secret Branch Floors**) to reclaim your summit crown from **Xanathos, the First Eye**.
 
-## What's New in v3.0
-- **Tactical Dash System (`Shift` / `C`)**: Charge-based directional Dash with HUD charge pips, normal hurtbox discipline (rewarding clean bullet-hell timing), unique built-in Dash traits for every single Beholder lineage, **10 Dash Relics**, and **2 new Scrolls** (`Rune of Quicksilver` & `Scroll of the Ossuary`).
-- **Pale Specter Necromancer Rework**: Spectral Phase is now Pale Specter's passive invulnerable Blink-Dash (`Phase Slice`), paired with a new active Central Eye — **Gravecaller's Gaze** — summoning friendly **Skeleton Warriors**, **Bone Archers**, and **Revenant Knights** that intercept enemy fire and fight alongside you.
-- **Threat-Budget Encounter Director & 16 New Enemies**: Curated room archetypes (`mixed_garrison`, `heavy_escorts`, `twin_anchors`, `swarm_rush`, `tactical_crossfire`, `champion_guard`) and **16 brand-new pixel-art monsters** across Depths I–VIII (a mix of agile small foes and towering Heavy/Weird Anchors like the Bone Reliquary Hulk, Tesla Pylon, Glacier Mammoth, Gravity Obelisk, and Dread Eye-Colossus).
-- **Interactive Full-Wheel Eye Socket Swap (`[E]`)**: When all 8 sockets are filled and a pedestal Eye won't auto-fuse, press `[E]` to pick exactly which socket to replace with live synergy impact previews while preserving the dropped Eye's Tier on the pedestal.
-- **Run Autosave & Seamless Continue**: Active runs automatically save across room transitions, clears, pickups, wheel swaps, and tab close — resume cleanly from the Main Menu's **CONTINUE RUN** button.
-- **Per-Beholder Hard Mode (NG+)**: Defeating Xanathos unlocks **Hard Mode (NG+)** for that specific Beholder (plus the 8th **Ascended Crown** Completion Mark), ramping enemy/boss vitality, encounter threat budgets, pack caps, and attack cadence.
-- **9 Unique Game-Clear Ending Cinematics**: Every Beholder lineage earns its own handcrafted animated pixel-art victory cinematic upon defeating Xanathos — replayable anytime from the Victory Screen or Beholder Select.
-- **Full-Viewport Menu Overhaul & Grimoire Bestiary**: Expanded, high-legibility full-screen layouts across Main Menu, Beholder Select, Pause, Ocular Wheel, Options, Victory/Defeat, and the Arcane Grimoire — now featuring an illustrated **BESTIARY** tab showcasing all regular foes, Hero Parties, and 8 Floor Bosses.
+## What's New in v4.0
+- **Re-Engineered Core Balance, Economy & CC Discipline**: Strictly 1 Ocular Reliquary per tier, sharpened enemy/boss HP scaling across Tiers I–VIII, **CC Diminishing Returns & Boss/Hero Brittle Stone** (preventing infinite perma-petrification while rewarding freeze/stone burst), mass-weighted **Singularity / Gravity Well** caps (max 1 active well), and curated multi-run **60-Secret** unlock pacing.
+- **Tactical Overhaul for All 8 Spire Bosses**: Every Floor Boss now features distinct defensive stances, counterplay, and exposed vulnerability windows (`1.5×–1.8×` damage bypassing Burst Armor): Ossuary Warden's Bone Bulwark & wall-slam stagger, Matriarch's Mitosis Oozeling rupture, Malakor's Aether Ward Drone & alchemy-flask short, Ignis-Kar's Overheated Vents & Thermal Shock, Velora's Frost Mirror Refraction Veil, Xylos's Ironbark Spore Stalks, Astraeos's Active Star Node chain-collapse, and Xanathos's 3-phase Antimagic Cone / Imperial Stalk Array / Death Tyrant finale.
+- **Black Loch Lore & 5 Quirky Interactive Underdark NPCs**: Full ascending-spire lore across all 30 Eye Stalks, 12 Central Lenses, and 53 Relics, brought to life by **5 pixel-art Underdark NPCs** (**Morgath Iron-Beard**, **Vaelora of House Xorlarrin**, **Old Tink-Spindle**, **Sly-Tooth Grisk**, and **Barnaby the Lost Scribe**) talking via live in-world RPG pixel speech bubbles with Beholder-specific reactions and tier-specific tactical hints.
+- **Weird Special Rooms, Pixel-Art Interiors & Teeth Sinks**:
+  - **The Gilded Gullet Casino**: Animated 3-reel *Ocular Slot Machine*, pixel-art *Three-Skull Shell Game*, and 8-wedge *Wheel of Black Loch*.
+  - **The Sunken Arcade**: Randomly spawns 3 of **6 playable retro CRT minigames** (*Beholder Dodge*, *Mimic Smash*, *Abyssal Claw*, *Loch Breaker*, *Drow Runes*, *Spire Flap*) with animated rank win screens, ticket payouts, and **Tink's Prize Counter** offering supplies, Forged Guild Seals, and 4 Arcade-exclusive Relics.
+  - **The Spire Treasury Vault**: Persistent cross-run **0–999T Donation Coffer** unlocking 6 permanent milestones (Expanded Black Market, Morgath's Restock Lever, Sovereign's Credit discount, *Vault-Lord's Signet*, Starter Stash, and Gilded Spire Crown Blessing).
+  - **7 Handcrafted Special Room Interiors**: Distinct pixel-art palettes, rugs, floor decals, wall furnishings, and corner props for Arcade, Casino, Treasury, Shop, Altar, Reliquary, and Pact Shrine chambers.
+- **Adventurers' Guild Overhaul & Bounty Seal Sidequest**: *The Guild of the Severed Eye* escalates across **4 Ranks** (Bronze Scouts → Silver Veterans → Gold Inquisitors → Mythril Paragons) with reactive leader quips, Fighter Bulwark Taunt, Wizard Arcane Haste Tether, Cleric 3.5s Resurrection Channel, Ranger Caltrops, Rank 4 Oath Banner Totem, and **Guild Bounty Seals**.
+- **2 Secret Branch Floors & 2 Secret Bosses**:
+  - **The Adventurers' Guildhall** *(Enterable Tiers III–VI with 2 Guild Bounty Seals)*: 7-room timber-and-granite fortress featuring Wanted Posters of your Beholder, 2 War-Banner Garrison Halls gating the north Grand Hall, and **High Commander Aldric, The Eye-Slayer** (Mirrored Tower Aegis, Balcony Volley Arrows, Radiant Execution Charge) dropping **Bounty Hunter's Monocle**.
+  - **The Mind-Flayer Deep** *(Enterable Tiers IV–VI via the Psionic Brain-Jar Shrine inside Secret Chambers)*: 7-room submerged Illithid cavern with **3 new Illithid foes** (Intellect Devourer, Brine Mind-Thrall, Illithid Arcanist) and **Xyrath, Elder Brain of Black Loch** (Psionic Membrane + 3 Orbiting Synapse Nodes, Mind-Blast Spirals, Twin Sweeping Psi-Beams) dropping **Mind-Flayer Tentacle Crown**.
 
 ## Core Features
-- **9 Playable Beholder Lineages**: 6 starter sovereigns (**Oculus**, **Cindermaw**, **Blind Oracle**, **Prism-Weaver**, **Pale Specter**, **Chronarch**) plus **3 quirky unlockable Beholders** (**Mimic-Maw**, **Mycelia**, and **The Unblinking**) — each with bespoke pixel art, unique Dash & Passive traits, Depth VIII Throne themes, and unique Ending Cinematics.
-- **Modular 8-Slot Ocular Wheel**: Graft, fuse (Tiers I–III), rearrange, swap, and cross-link **30 Eye Stalks** and **40 Synergies**, alongside **12 swappable `[E]` Central Eye Lenses**, **18 Scrolls & Runes**, and **46 Relics**.
-- **Isaac-Style Meta-Progression**: **58 Unlockable Secrets**, **8 Completion Marks per Beholder** (including Hard Mode Ascended Crown), live unlock celebration toasts, a Grimoire `SECRETS` tracker, and an optional `Sandbox: Unlock All` toggle in Options.
-- **8 Procedural Depths & Bosses**: Inked Catacombs, Sunken Cisterns, Alchemist's Crucible, The Ashen Forge, Hoarfrost Sanctum, Mycelial Abyss, Astral Observatory, and Throne of the First Eye — featuring biome hazards, Pact Shrines, Gaze Challenge Arenas, 4-Hero Adventuring Parties, and 8 multi-phase Bosses.
-- **12-Track Procedural Web Audio Soundtrack**: Custom multi-section dungeon-synth compositions synthesized live in the browser — audition all 12 tracks from the Main Menu's Music Studio.
-- **Automated Combat & Balance Audit**: Open `/?test=audit` to run the deterministic **188-check** verification suite covering every Beholder, Dash mechanic, Minion, Encounter Director, Eye Stalk, Synergy, Lens, Scroll, Relic, Unlock, Eye Swap, Autosave, Hard Mode, and all 9 Ending Cinematics.
+- **9 Playable Beholder Lineages**: 6 starter sovereigns (**Oculus**, **Cindermaw**, **Blind Oracle**, **Prism-Weaver**, **Pale Specter**, **Chronarch**) plus **3 quirky unlockable Beholders** (**Mimic-Maw**, **Mycelia**, and **The Unblinking**) — each with bespoke pixel art, unique Dash & Passive traits, Tier VIII Crown themes, and unique Ending Cinematics.
+- **Modular 8-Slot Ocular Wheel**: Graft, fuse (Tiers I–III), rearrange, `[E]` swap, and cross-link **30 Eye Stalks** and **40 Synergies**, alongside **12 swappable `[E]` Central Eye Lenses**, **18 Scrolls & Runes**, and **53 Relics**.
+- **Tactical Dash System (`Shift` / `C`)**: Charge-based directional Dash with unique built-in lineage traits, **10 Dash Relics**, and Pale Specter's passive **Spectral Blink** + **Gravecaller's Gaze** undead minion summons.
+- **Meta-Progression, Autosave & Hard Mode (NG+)**: **60 Unlockable Secrets**, **8 Completion Marks per Beholder**, persistent Spire Treasury Vault (`0–999T`), automatic run autosave/continue, per-Beholder Hard Mode (NG+), Grimoire Bestiary, and an optional `Sandbox: Unlock All` toggle in Options.
+- **12-Track Procedural Web Audio Soundtrack**: Multi-section dungeon-synth compositions synthesized live in the browser — audition all 12 tracks from the Main Menu's Soundtrack Studio.
+- **Automated v4.0 Combat, Balance & Economy Audit**: Open `/?test=audit` to run the deterministic **215-check** verification suite + **Simulated 8-Tier Economy & Boss TTK Telemetry** covering every Beholder, Eye Stalk, Synergy, Lens, Scroll, Relic, Tactical Boss, Underdark NPC, Casino/Arcade/Treasury system, Guild Rank, Secret Floor, Secret Boss, Autosave, and Ending Cinematic.
 
 ## Controls
 - **Float / Move**: `WASD`
@@ -27,7 +31,7 @@ A dark-fantasy twin-stick roguelike where **you** are the usurped Beholder sover
 - **Central Eye Power**: `Space` or Right Click
 - **Plant Bomb**: `Q` or `B`
 - **Cast Scroll / Rune**: `F`
-- **Interact / Swap Central Eye or Full-Wheel Eye / Chests / Altars**: `E`
+- **Interact (Talk to NPCs, Arcade/Casino/Treasury, Chests, Altars, Lens/Eye Swap)**: `E`
 - **Ocular Wheel (Arrange & Synergize)**: `Tab` or `I`
 - **Pause / Options / Grimoire**: `Esc`
 

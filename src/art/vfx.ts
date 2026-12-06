@@ -1130,16 +1130,152 @@ export function drawBossTelegraphs(
   const ey = Math.round(e.y);
   const blink = Math.floor(time * 20) % 2 === 0;
 
-  // 1. Ossuary Warden: Flashing crimson-amber dash corridor lane!
-  if (bs.action === 'dash_telegraph') {
-    const ang = Math.atan2(bs.targetY - ey, bs.targetX - ex);
-    const len = Math.min(240, Math.hypot(bs.targetX - ex, bs.targetY - ey) + 42);
+  // --- v4.0 PHASE 2: BOSS DEFENSIVE STANCES, POWER TETHERS & VULNERABILITY AURAS ---
+  if ((bs.vulnerableTimer ?? 0) > 0) {
+    // Exposed / Staggered Golden Shatter Aura underneath Boss!
+    ctx.save();
+    const pulseR = e.radius + 9 + Math.sin(time * 18) * 2.5;
+    ctx.fillStyle = blink ? 'rgba(255, 224, 102, 0.22)' : 'rgba(255, 180, 56, 0.12)';
+    ctx.beginPath();
+    ctx.arc(ex, ey, pulseR, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = blink ? '#ffffff' : '#ffe066';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([5, 3]);
+    ctx.lineDashOffset = -time * 26;
+    ctx.beginPath();
+    ctx.arc(ex, ey, pulseR, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+  } else if (bs.guardKind === 'frontal') {
+    // Directional Frontal Shield Cone/Arc (Xanathos Phase I Antimagic Cone / Ossuary Bone Bulwark)
+    const gAng = bs.guardAngle ?? 0;
+    const half = bs.guardHalfAngle ?? 1.0;
+    const isXanathos = e.kind === 'boss_xanathos';
+    const coneR = isXanathos ? 88 : e.radius + 16;
+    const col = bs.guardColor ?? '#ffe580';
+    ctx.save();
+    ctx.globalAlpha = isXanathos ? 0.2 : 0.24;
+    ctx.fillStyle = col;
+    ctx.beginPath();
+    ctx.moveTo(ex, ey);
+    ctx.arc(ex, ey, coneR, gAng - half, gAng + half);
+    ctx.closePath();
+    ctx.fill();
+
+    // Bold glowing frontal shield curve showing EXACT blocked arc vs open flank!
+    ctx.globalAlpha = 0.9;
+    ctx.strokeStyle = blink ? '#ffffff' : col;
+    ctx.lineWidth = isXanathos ? 2.5 : 3;
+    ctx.beginPath();
+    ctx.arc(ex, ey, e.radius + 10, gAng - half, gAng + half);
+    ctx.stroke();
+    if (isXanathos) {
+      ctx.globalAlpha = 0.65;
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      ctx.moveTo(ex, ey);
+      ctx.lineTo(Math.round(ex + Math.cos(gAng - half) * coneR), Math.round(ey + Math.sin(gAng - half) * coneR));
+      ctx.moveTo(ex, ey);
+      ctx.lineTo(Math.round(ex + Math.cos(gAng + half) * coneR), Math.round(ey + Math.sin(gAng + half) * coneR));
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    ctx.restore();
+  } else if (bs.guardKind === 'all') {
+    // Full-Body Armored Ward Barrier + Live Power Tethers from linked Minion Anchors!
+    const col = bs.guardColor ?? '#5ce1ff';
+    const shieldR = e.radius + 10;
+    ctx.save();
+    ctx.globalAlpha = 0.16 + 0.06 * Math.sin(time * 12);
+    ctx.fillStyle = col;
+    ctx.beginPath();
+    ctx.arc(ex, ey - 2, shieldR, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.globalAlpha = 0.88;
+    ctx.strokeStyle = blink ? '#ffffff' : col;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(ex, ey - 2, shieldR, time * 2.2, time * 2.2 + Math.PI * 1.45);
+    ctx.stroke();
+    ctx.strokeStyle = col;
+    ctx.lineWidth = 1.25;
+    ctx.setLineDash([4, 3]);
+    ctx.lineDashOffset = time * 18;
+    ctx.beginPath();
+    ctx.arc(ex, ey - 2, shieldR + 3, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Draw animated shield power-tether beams from active anchor minions -> Boss!
+    if (allEnemies) {
+      const anchors = allEnemies.filter((a) => {
+        if (a.hp <= 0 || a.spawnTimer > 0) return false;
+        if (e.kind === 'boss_malakor') return a.kind === 'oculus_drone';
+        if (e.kind === 'boss_velora') return a.kind === 'ice_mirror';
+        if (e.kind === 'boss_xylos') return a.kind === 'spore_stalk';
+        if (e.kind === 'boss_astraeos') return a.kind === 'star_node';
+        if (e.kind === 'boss_xanathos') return a.kind === 'imperial_node';
+        if (e.kind === 'boss_xyrath') return a.kind === 'synapse_node';
+        return false;
+      });
+      for (const a of anchors) {
+        const isActiveStar = e.kind === 'boss_astraeos' && bs.activeStarNodeId === a.id;
+        ctx.globalAlpha = isActiveStar ? 0.92 : 0.55;
+        ctx.strokeStyle = isActiveStar ? (blink ? '#ffffff' : '#ffe382') : col;
+        ctx.lineWidth = isActiveStar ? 2.5 : 1.5;
+        ctx.setLineDash([5, 3]);
+        ctx.lineDashOffset = -time * 28;
+        ctx.beginPath();
+        ctx.moveTo(Math.round(a.x), Math.round(a.y));
+        ctx.lineTo(ex, ey - 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Blazing Solar Target Reticle around Astraeos's currently ACTIVE Star Node!
+        if (isActiveStar) {
+          const ax = Math.round(a.x);
+          const ay = Math.round(a.y);
+          const rRet = 15 + Math.sin(time * 14) * 2;
+          ctx.globalAlpha = 0.95;
+          ctx.strokeStyle = blink ? '#ffffff' : '#ffe382';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(ax, ay, rRet, 0, Math.PI * 2);
+          ctx.stroke();
+          // 4 crisp golden crosshair brackets around Active Star Node
+          ctx.fillStyle = '#fff5b8';
+          ctx.fillRect(ax - Math.round(rRet) - 3, ay - 1, 5, 2);
+          ctx.fillRect(ax + Math.round(rRet) - 2, ay - 1, 5, 2);
+          ctx.fillRect(ax - 1, ay - Math.round(rRet) - 3, 2, 5);
+          ctx.fillRect(ax - 1, ay + Math.round(rRet) - 2, 2, 5);
+        }
+      }
+    }
+    ctx.restore();
+  }
+
+  // 1. Ossuary Warden & High Commander Aldric: Flashing dash/lance corridor lane!
+  if (bs.action === 'dash_telegraph' || bs.action === 'aldric_lance_windup') {
+    const isAldric = bs.action === 'aldric_lance_windup';
+    const ang = isAldric ? bs.laserAngle : Math.atan2(bs.targetY - ey, bs.targetX - ex);
+    const len = isAldric ? 220 : Math.min(240, Math.hypot(bs.targetX - ex, bs.targetY - ey) + 42);
     ctx.save();
     ctx.translate(ex, ey);
     ctx.rotate(ang);
-    ctx.fillStyle = blink ? 'rgba(255, 72, 56, 0.26)' : 'rgba(255, 168, 64, 0.18)';
+    ctx.fillStyle = isAldric
+      ? blink
+        ? 'rgba(76, 152, 232, 0.28)'
+        : 'rgba(255, 224, 102, 0.2)'
+      : blink
+        ? 'rgba(255, 72, 56, 0.26)'
+        : 'rgba(255, 168, 64, 0.18)';
     ctx.fillRect(0, -14, len, 28);
-    ctx.strokeStyle = blink ? '#ff6352' : '#ffd566';
+    ctx.strokeStyle = isAldric ? (blink ? '#ffe066' : '#7ac4ff') : blink ? '#ff6352' : '#ffd566';
     ctx.lineWidth = 1;
     ctx.setLineDash([5, 4]);
     ctx.strokeRect(0, -14, len, 28);
@@ -1155,6 +1291,51 @@ export function drawBossTelegraphs(
       ctx.stroke();
     }
     ctx.restore();
+  }
+
+  // Secret Boss A Aldric: Balcony Volley Arrow Ground Target Rings!
+  if (bs.volleyZones && bs.volleyZones.length > 0) {
+    ctx.save();
+    for (const z of bs.volleyZones) {
+      const prog = 1 - clamp(z.timer / Math.max(0.01, z.maxTimer), 0, 1);
+      const zx = Math.round(z.x);
+      const zy = Math.round(z.y);
+      ctx.fillStyle = blink ? 'rgba(255, 90, 72, 0.26)' : 'rgba(255, 224, 102, 0.18)';
+      ctx.beginPath();
+      ctx.arc(zx, zy, z.radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = blink ? '#ff595e' : '#ffe066';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(zx, zy, z.radius, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(zx, zy, Math.max(3, Math.round(z.radius * prog)), 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // Secret Boss B Xyrath: Psychic Shockwave Expanding Telegraph Ring!
+  if (bs.action === 'xyrath_shockwave') {
+    const prog = 1 - clamp(bs.actionTimer / Math.max(0.01, bs.maxActionTimer), 0, 1);
+    const r = Math.round(24 + prog * 76);
+    ctx.save();
+    ctx.fillStyle = blink ? 'rgba(232, 92, 224, 0.22)' : 'rgba(92, 242, 222, 0.14)';
+    ctx.beginPath();
+    ctx.arc(ex, ey, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = blink ? '#ffffff' : '#e85ce0';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(ex, ey, r, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  if (bs.action === 'dash_telegraph' || bs.action === 'aldric_lance_windup') {
     return;
   }
 
@@ -1507,6 +1688,46 @@ export function drawHeroTelegraphs(
 ): void {
   const blink = Math.floor(time * 20) % 2 === 0;
 
+  // 0. Rank 4 Mythril Paragons: Guild Oath Banner Golden Floor Aura & Tether Links to Empowered Heroes!
+  const banner = enemies.find((o) => o.kind === 'guild_banner' && o.hp > 0 && o.spawnTimer <= 0);
+  if (banner) {
+    const bx = Math.round(banner.x);
+    const by = Math.round(banner.y);
+    const auraR = 20 + Math.sin(time * 5.5) * 2.5;
+    ctx.save();
+    ctx.fillStyle = 'rgba(255, 224, 102, 0.14)';
+    ctx.beginPath();
+    ctx.arc(bx, by + 2, auraR, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = blink ? '#fff5b8' : '#4a90e2';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(bx, by + 2, auraR, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Golden Oath Links connecting the Banner standard to every live empowered Hero!
+    for (const hero of enemies) {
+      if (!hero.isHero || hero.hp <= 0 || hero.spawnTimer > 0) continue;
+      const hx = Math.round(hero.x);
+      const hy = Math.round(hero.y);
+      ctx.strokeStyle = 'rgba(255, 224, 102, 0.36)';
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([4, 4]);
+      ctx.lineDashOffset = -time * 18;
+      ctx.beginPath();
+      ctx.moveTo(bx, by - 10);
+      ctx.lineTo(hx, hy - 4);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.strokeStyle = 'rgba(105, 179, 255, 0.6)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(hx, hy + 3, hero.radius + 3, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
   for (const h of enemies) {
     if (!h.isHero || h.hp <= 0 || h.spawnTimer > 0 || !h.heroState) continue;
     const hs = h.heroState;
@@ -1629,6 +1850,81 @@ export function drawHeroTelegraphs(
       }
     }
 
+    // 5b. Rank 2+ Fighter Bulwark Taunt: Glowing Royal-Azure Frontal Aegis Arc!
+    if (hs.action === 'bulwark_taunt') {
+      const a = hs.bulwarkAngle ?? 0;
+      const r = h.radius + 9;
+      ctx.save();
+      ctx.strokeStyle = blink ? '#ffffff' : '#69b3ff';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(hx, hy - 2, r, a - 1.35, a + 1.35);
+      ctx.stroke();
+      ctx.strokeStyle = '#ffe066';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(hx, hy - 2, r + 2, a - 1.25, a + 1.25);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 5c. Rank 2+ Wizard Arcane Haste Tether onto Frontline Ally!
+    if (hs.action === 'haste_tether' && hs.hasteTargetId !== undefined) {
+      const target = enemies.find((o) => o.id === hs.hasteTargetId && o.hp > 0);
+      if (target) {
+        ctx.save();
+        ctx.strokeStyle = '#c77dff';
+        ctx.lineWidth = 3.5;
+        ctx.globalAlpha = 0.65;
+        ctx.beginPath();
+        ctx.moveTo(hx, hy - 6);
+        ctx.lineTo(Math.round(target.x), Math.round(target.y - 6));
+        ctx.stroke();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.2;
+        ctx.globalAlpha = 0.95;
+        ctx.stroke();
+        ctx.strokeStyle = '#d8a6ff';
+        ctx.beginPath();
+        ctx.arc(Math.round(target.x), Math.round(target.y), target.radius + 5, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    // 5d. Rank 3+ Cleric Revive Channel: Golden Resurrection Pillar & Countdown Ring over Fallen Ally!
+    if (hs.action === 'revive_channel' && hs.reviveTargetId !== undefined) {
+      const fallen = enemies.find((o) => o.id === hs.reviveTargetId && o.isHero && o.hp <= 0);
+      if (fallen) {
+        const fx = Math.round(fallen.x);
+        const fy = Math.round(fallen.y);
+        const prog = 1 - clamp(hs.actionTimer / Math.max(0.01, hs.maxActionTimer), 0, 1);
+        ctx.save();
+        // Golden beam from Cleric -> Fallen Ally
+        ctx.strokeStyle = blink ? '#ffffff' : '#ffe066';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(hx, hy - 6);
+        ctx.lineTo(fx, fy - 4);
+        ctx.stroke();
+        // Rising golden celestial pillar over fallen corpse
+        ctx.fillStyle = 'rgba(255, 224, 102, 0.24)';
+        ctx.fillRect(fx - 10, fy - 46, 20, 48);
+        // Progress arc ring around corpse!
+        ctx.strokeStyle = '#3d3018';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(fx, fy, 16, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.strokeStyle = '#fff29c';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(fx, fy, 16, -Math.PI / 2, -Math.PI / 2 + prog * Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
     // 6. Ranger's Crisp White-Gold Aim Sightline before Snipe Arrow!
     if (hs.action === 'snipe_aim') {
       const locked = hs.actionTimer <= hs.maxActionTimer * 0.4;
@@ -1722,6 +2018,33 @@ export function drawBossDynamicExtras(
 ): void {
   const ex = Math.round(e.x);
   const ey = Math.round(e.y);
+
+  // v4.0 Phase 2: Front-layer Staggered / Exposed Orbiting Golden Stars (+ Ignis-Kar Vent Steam!)
+  if (layer === 'front' && e.bossState && (e.bossState.vulnerableTimer ?? 0) > 0) {
+    const crownY = ey - e.radius - 10;
+    for (let s = 0; s < 3; s++) {
+      const a = time * 5.2 + (s * Math.PI * 2) / 3;
+      const sx = Math.round(ex + Math.cos(a) * 14);
+      const sy = Math.round(crownY + Math.sin(a) * 4);
+      ctx.fillStyle = INK;
+      ctx.fillRect(sx - 2, sy - 2, 5, 5);
+      ctx.fillStyle = s % 2 === 0 ? '#ffe866' : '#ffffff';
+      ctx.fillRect(sx - 1, sy, 3, 1);
+      ctx.fillRect(sx, sy - 1, 1, 3);
+    }
+    if (e.kind === 'boss_ignis') {
+      // Billowing white-gold overheat exhaust steam jets!
+      for (const side of [-1, 1]) {
+        const rise = Math.floor((time * 28 + (side > 0 ? 5 : 0)) % 12);
+        const vx = ex + side * 12;
+        const vy = ey - 10 - rise;
+        ctx.fillStyle = '#fff5cc';
+        ctx.fillRect(vx - 2, vy, 4, 3);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(vx - 1, vy, 2, 2);
+      }
+    }
+  }
 
   // BOSS 1: Ossuary Warden — 4 orbiting floating bone-rib shield plates (fast gleaming guard in Phase II!)
   if (e.kind === 'boss_ossuary') {
@@ -1817,6 +2140,22 @@ export function drawBossDynamicExtras(
       const sy = Math.round(ey - 4 + Math.sin(a) * 18);
       drawPixelDisc(ctx, sx, sy, 4, INK);
       drawPixelDisc(ctx, sx, sy, 3, i % 2 === 0 ? '#a3ff57' : '#f576d1');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(sx - 1, sy - 1, 1, 1);
+    }
+    return;
+  }
+
+  // SECRET BOSS B: Xyrath, Elder Brain — 6 Orbiting Bioluminescent Turquoise-Magenta Psi-Sparks!
+  if (e.kind === 'boss_xyrath') {
+    for (let i = 0; i < 6; i++) {
+      const a = -time * (e.phase === 2 ? 2.5 : 1.6) + (i / 6) * Math.PI * 2;
+      const isFront = Math.sin(a) >= 0;
+      if ((layer === 'front') !== isFront) continue;
+      const sx = Math.round(ex + Math.cos(a) * 34);
+      const sy = Math.round(ey - 2 + Math.sin(a) * 20);
+      drawPixelDisc(ctx, sx, sy, 4, INK);
+      drawPixelDisc(ctx, sx, sy, 3, i % 2 === 0 ? '#5cf2de' : '#e85ce0');
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(sx - 1, sy - 1, 1, 1);
     }

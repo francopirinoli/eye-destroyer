@@ -616,6 +616,19 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
     isBoss: false,
     minFloor: 99,
   },
+  guild_banner: {
+    kind: 'guild_banner',
+    name: 'Guild Oath Banner',
+    role: 'weird',
+    threatCost: 2.0,
+    hp: 105,
+    speed: 0,
+    radius: 10,
+    flying: false,
+    armored: false,
+    isBoss: false,
+    minFloor: 99,
+  },
   chest_mimic: {
     kind: 'chest_mimic',
     name: 'Chest Mimic',
@@ -686,7 +699,7 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
     name: 'THE OSSUARY WARDEN',
     role: 'heavy',
     threatCost: 10,
-    hp: 650,
+    hp: 680,
     speed: 54,
     radius: 16,
     flying: false,
@@ -699,7 +712,7 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
     name: 'BLOAT-SLIME MATRIARCH',
     role: 'heavy',
     threatCost: 10,
-    hp: 1060,
+    hp: 1450,
     speed: 44,
     radius: 17,
     flying: false,
@@ -712,7 +725,7 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
     name: 'VIVISECTOR MALAKOR',
     role: 'weird',
     threatCost: 10,
-    hp: 1640,
+    hp: 2350,
     speed: 52,
     radius: 16,
     flying: false,
@@ -725,7 +738,7 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
     name: 'IGNIS-KAR, IRON CENSER',
     role: 'heavy',
     threatCost: 10,
-    hp: 2200,
+    hp: 3350,
     speed: 46,
     radius: 18,
     flying: false,
@@ -738,7 +751,7 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
     name: 'VELORA, FROSTED MIRROR',
     role: 'weird',
     threatCost: 10,
-    hp: 2840,
+    hp: 4500,
     speed: 50,
     radius: 17,
     flying: true,
@@ -751,7 +764,7 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
     name: 'XYLOS, MYCELIAL OVERMIND',
     role: 'heavy',
     threatCost: 10,
-    hp: 3540,
+    hp: 5800,
     speed: 38,
     radius: 20,
     flying: false,
@@ -764,7 +777,7 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
     name: 'ASTRAEOS, GRAND ASTROLABE',
     role: 'weird',
     threatCost: 10,
-    hp: 4280,
+    hp: 7200,
     speed: 48,
     radius: 19,
     flying: true,
@@ -777,13 +790,92 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
     name: 'XANATHOS, UNDYING TYRANT',
     role: 'heavy',
     threatCost: 12,
-    hp: 5350,
+    hp: 9200,
     speed: 60,
     radius: 20,
     flying: true,
     armored: false,
     isBoss: true,
     minFloor: 8,
+  },
+  // --- v4.0 PHASE 6 SECRET FLOOR ENEMIES & SECRET BOSSES ---
+  intellect_devourer: {
+    kind: 'intellect_devourer',
+    name: 'Intellect Devourer',
+    role: 'skirmisher',
+    threatCost: 2.2,
+    hp: 38,
+    speed: 78,
+    radius: 8,
+    flying: false,
+    armored: false,
+    isBoss: false,
+    minFloor: 99,
+  },
+  mind_thrall: {
+    kind: 'mind_thrall',
+    name: 'Brine Mind-Thrall',
+    role: 'ranged',
+    threatCost: 2.0,
+    hp: 52,
+    speed: 44,
+    radius: 9,
+    flying: false,
+    armored: false,
+    isBoss: false,
+    minFloor: 99,
+  },
+  illithid_arcanist: {
+    kind: 'illithid_arcanist',
+    name: 'Illithid Arcanist',
+    role: 'weird',
+    threatCost: 3.4,
+    hp: 74,
+    speed: 46,
+    radius: 10,
+    flying: true,
+    armored: false,
+    isBoss: false,
+    minFloor: 99,
+  },
+  synapse_node: {
+    kind: 'synapse_node',
+    name: 'Psionic Synapse Node',
+    role: 'weird',
+    threatCost: 0,
+    hp: 56,
+    speed: 0,
+    radius: 9,
+    flying: true,
+    armored: false,
+    isBoss: false,
+    minFloor: 99,
+  },
+  boss_aldric: {
+    kind: 'boss_aldric',
+    name: 'HIGH COMMANDER ALDRIC',
+    role: 'heavy',
+    threatCost: 20,
+    hp: 3800,
+    speed: 58,
+    radius: 18,
+    flying: false,
+    armored: true,
+    isBoss: true,
+    minFloor: 99,
+  },
+  boss_xyrath: {
+    kind: 'boss_xyrath',
+    name: 'XYRATH, ELDER BRAIN',
+    role: 'weird',
+    threatCost: 22,
+    hp: 4900,
+    speed: 14,
+    radius: 25,
+    flying: true,
+    armored: false,
+    isBoss: true,
+    minFloor: 99,
   },
   // --- 6 ADVENTURING PARTY HERO MINIBOSS CLASSES (Lv. 1 -> Lv. 4 Scaling) ---
   hero_fighter: {
@@ -891,11 +983,11 @@ export const CHAMPION_COLORS: Record<ChampionKind, string> = {
   gilded: '#ffd54f',
 };
 
-// Progressive 8-floor scaling curves (v3.0 tuned for Dash + Threat-Budget Director pacing!)
-const FLOOR_HP_SCALE = [1.15, 1.72, 2.42, 3.25, 4.15, 5.15, 6.25, 7.55];
+// Progressive 8-tier scaling curves (v4.0 tuned so Tier I stays crisp while Tiers II-VIII resist snowballing!)
+const FLOOR_HP_SCALE = [1.15, 1.9, 2.95, 4.25, 5.8, 7.55, 9.5, 11.8];
 const FLOOR_SPD_SCALE = [1.06, 1.13, 1.2, 1.27, 1.33, 1.39, 1.45, 1.52];
-const HERO_HP_SCALE = [1.12, 1.68, 2.35, 3.15, 4.0, 4.95, 6.0, 7.2];
-const HERO_SPD_SCALE = [1.05, 1.11, 1.17, 1.23, 1.29, 1.34, 1.39, 1.45];
+const HERO_HP_SCALE = [1.35, 2.35, 3.65, 5.2, 7.0, 9.1, 11.5, 14.2];
+const HERO_SPD_SCALE = [1.06, 1.12, 1.18, 1.24, 1.3, 1.36, 1.42, 1.48];
 
 let nextEnemyId = 1;
 
@@ -973,7 +1065,8 @@ export function spawnEnemy(
       kind !== 'forge_behemoth' &&
       kind !== 'glacier_mammoth' &&
       kind !== 'gravity_monolith' &&
-      kind !== 'abyssal_beholder_hulk',
+      kind !== 'abyssal_beholder_hulk' &&
+      kind !== 'boss_aldric',
     stateTimer: 0.3 + rand() * 0.55,
     attackCooldown:
       (arch.isBoss

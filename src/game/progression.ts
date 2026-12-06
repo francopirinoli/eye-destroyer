@@ -6,13 +6,15 @@ import {
   UnlockDefinition,
   UnlockRewardType,
 } from '../content/unlocks';
+import { MAX_TREASURY_DONATION, TREASURY_MILESTONES, TreasuryMilestone } from '../content/treasury';
 import { BeholderVariantId, CentralLensId, EnemyKind, EyeId, ScrollId } from './types';
 
-const STORAGE_KEY = 'eye_destroyer_profile_v2';
+const STORAGE_KEY = 'eye_destroyer_profile_v4';
 
 export interface LifetimeStats {
   runsStarted: number;
   runsWon: number;
+  hardModeWins: number;
   totalKills: number;
   bossesSlain: number;
   heroPartiesSlain: number;
@@ -25,6 +27,7 @@ export interface LifetimeStats {
   altarsUsed: number;
   arenasCleared: number;
   flawlessBosses: number;
+  flawlessFloors: number;
   scrollsCast: number;
   centralEyeCasts: number;
   deepestFloor: number;
@@ -41,8 +44,12 @@ export interface ProgressionProfile {
   unlockedIds: string[];
   completionMarks: Record<string, CompletionMarks>;
   bossKindsDefeated: string[];
+  bossKillsByKind: Record<string, number>;
+  flawlessBossKinds: string[];
   stats: LifetimeStats;
   sandboxUnlockAll: boolean;
+  /** Persistent cross-run Gold Teeth banked in The Spire Treasury (0..999) */
+  treasuryDonated: number;
 }
 
 export function createEmptyMarks(): CompletionMarks {
@@ -62,6 +69,7 @@ function createEmptyStats(): LifetimeStats {
   return {
     runsStarted: 0,
     runsWon: 0,
+    hardModeWins: 0,
     totalKills: 0,
     bossesSlain: 0,
     heroPartiesSlain: 0,
@@ -74,6 +82,7 @@ function createEmptyStats(): LifetimeStats {
     altarsUsed: 0,
     arenasCleared: 0,
     flawlessBosses: 0,
+    flawlessFloors: 0,
     scrollsCast: 0,
     centralEyeCasts: 0,
     deepestFloor: 1,
@@ -88,18 +97,22 @@ function createEmptyStats(): LifetimeStats {
 
 function createFreshProfile(): ProgressionProfile {
   return {
-    version: 2,
+    version: 4,
     unlockedIds: [],
     completionMarks: {},
     bossKindsDefeated: [],
+    bossKillsByKind: {},
+    flawlessBossKinds: [],
     stats: createEmptyStats(),
     sandboxUnlockAll: false,
+    treasuryDonated: 0,
   };
 }
 
 export type ProgressEvent =
   | { type: 'run_start'; variantId: BeholderVariantId }
   | { type: 'floor_reached'; floor: number; variantId: BeholderVariantId }
+  | { type: 'floor_cleared_flawless'; floor: number; variantId: BeholderVariantId }
   | { type: 'enemy_kill'; kind: EnemyKind; floor: number }
   | { type: 'boss_slain'; kind: EnemyKind; floor: number; variantId: BeholderVariantId; flawless: boolean }
   | { type: 'victory'; variantId: BeholderVariantId; hardMode?: boolean }
@@ -151,12 +164,19 @@ class ProgressionManager {
         normalizedMarks[k] = { ...createEmptyMarks(), ...(v ?? {}) };
       }
       this.profile = {
-        version: 2,
+        version: 4,
         unlockedIds: Array.isArray(parsed.unlockedIds) ? parsed.unlockedIds.filter((x) => typeof x === 'string') : [],
         completionMarks: normalizedMarks,
         bossKindsDefeated: Array.isArray(parsed.bossKindsDefeated) ? parsed.bossKindsDefeated : [],
+        bossKillsByKind:
+          parsed.bossKillsByKind && typeof parsed.bossKillsByKind === 'object' ? { ...parsed.bossKillsByKind } : {},
+        flawlessBossKinds: Array.isArray(parsed.flawlessBossKinds) ? parsed.flawlessBossKinds : [],
         stats: { ...createEmptyStats(), ...(parsed.stats ?? {}) },
         sandboxUnlockAll: Boolean(parsed.sandboxUnlockAll),
+        treasuryDonated:
+          typeof parsed.treasuryDonated === 'number' && Number.isFinite(parsed.treasuryDonated)
+            ? Math.max(0, Math.min(MAX_TREASURY_DONATION, Math.floor(parsed.treasuryDonated)))
+            : 0,
       };
     } catch {
       this.profile = createFreshProfile();
@@ -217,6 +237,27 @@ class ProgressionManager {
     return this.profile.sandboxUnlockAll;
   }
 
+  getTreasuryDonated(): number {
+    return Math.max(0, Math.min(MAX_TREASURY_DONATION, this.profile.treasuryDonated ?? 0));
+  }
+
+  hasTreasuryMilestone(threshold: number): boolean {
+    if (this.profile.sandboxUnlockAll) return true;
+    return this.getTreasuryDonated() >= threshold;
+  }
+
+  donateToTreasury(amount: number): { total: number; added: number; newlyReached: TreasuryMilestone[] } {
+    const prev = this.getTreasuryDonated();
+    const clampedAdd = Math.max(0, Math.min(MAX_TREASURY_DONATION - prev, Math.floor(amount)));
+    const next = prev + clampedAdd;
+    this.profile.treasuryDonated = next;
+    const newlyReached = TREASURY_MILESTONES.filter((m) => prev < m.threshold && next >= m.threshold);
+    if (clampedAdd > 0) {
+      this.save();
+    }
+    return { total: next, added: clampedAdd, newlyReached };
+  }
+
   setSandboxUnlockAll(enabled: boolean): void {
     this.profile.sandboxUnlockAll = enabled;
     this.save();
@@ -266,6 +307,9 @@ class ProgressionManager {
   }
 
   isRelicUnlocked(relicId: string): boolean {
+    if (relicId === 'vault_lord_signet') {
+      return this.hasTreasuryMilestone(500);
+    }
     return this.isRewardUnlocked('relic', relicId);
   }
 
@@ -299,66 +343,90 @@ class ProgressionManager {
 
   private evaluateAllThresholds(newlyGranted: UnlockDefinition[]): void {
     const s = this.profile.stats;
-    const defeated = new Set(this.profile.bossKindsDefeated);
+    const bossKills = (kind: string): number => this.profile.bossKillsByKind?.[kind] ?? 0;
+    const flawlessBoss = (kind: string): boolean => (this.profile.flawlessBossKinds ?? []).includes(kind);
 
-    // Depth reach unlocks
-    if (s.deepestFloor >= 2) this.grantUnlock('unlock_relic_chromatic_lens', newlyGranted);
-    if (s.deepestFloor >= 3) this.grantUnlock('unlock_relic_optic_capacitor', newlyGranted);
-    if (s.deepestFloor >= 4) this.grantUnlock('unlock_eye_vortex_chain', newlyGranted);
-    if (s.deepestFloor >= 5) this.grantUnlock('unlock_scroll_cleanse', newlyGranted);
-    if (s.deepestFloor >= 6) this.grantUnlock('unlock_eye_spore', newlyGranted);
-    if (s.deepestFloor >= 7) this.grantUnlock('unlock_relic_abyssal_magnet', newlyGranted);
-    if (s.deepestFloor >= 8) this.grantUnlock('unlock_relic_glass_cannon_pact', newlyGranted);
+    // Flawless Floor mastery (replaces trivial step-onto-floor unlocks!)
+    if ((s.flawlessFloors ?? 0) >= 1) this.grantUnlock('unlock_relic_chromatic_lens', newlyGranted);
+    if ((s.flawlessFloors ?? 0) >= 2) this.grantUnlock('unlock_eye_spore', newlyGranted);
+    if ((s.flawlessFloors ?? 0) >= 3) this.grantUnlock('unlock_scroll_cleanse', newlyGranted);
 
-    // Boss defeat unlocks
-    if (defeated.has('boss_ossuary')) this.grantUnlock('unlock_relic_heavy_lid', newlyGranted);
-    if (defeated.has('boss_matriarch')) this.grantUnlock('unlock_eye_parasite', newlyGranted);
-    if (defeated.has('boss_malakor')) this.grantUnlock('unlock_relic_black_powder_sac', newlyGranted);
-    if (defeated.has('boss_ignis')) this.grantUnlock('unlock_lens_tectonic_gaze', newlyGranted);
-    if (defeated.has('boss_velora')) this.grantUnlock('unlock_relic_mirror_shard_cloak', newlyGranted);
-    if (defeated.has('boss_xylos')) this.grantUnlock('unlock_char_mycelia', newlyGranted);
-    if (defeated.has('boss_astraeos')) this.grantUnlock('unlock_relic_astral_battery', newlyGranted);
+    // Boss Mastery unlocks (defeat each Floor Boss TWICE across runs OR FLAWLESSLY!)
+    if (bossKills('boss_ossuary') >= 2 || flawlessBoss('boss_ossuary')) {
+      this.grantUnlock('unlock_relic_heavy_lid', newlyGranted);
+    }
+    if (bossKills('boss_matriarch') >= 2 || flawlessBoss('boss_matriarch')) {
+      this.grantUnlock('unlock_eye_parasite', newlyGranted);
+    }
+    if (bossKills('boss_malakor') >= 2 || flawlessBoss('boss_malakor')) {
+      this.grantUnlock('unlock_relic_black_powder_sac', newlyGranted);
+    }
+    if (bossKills('boss_ignis') >= 2 || flawlessBoss('boss_ignis')) {
+      this.grantUnlock('unlock_lens_tectonic_gaze', newlyGranted);
+    }
+    if (bossKills('boss_velora') >= 2 || flawlessBoss('boss_velora')) {
+      this.grantUnlock('unlock_relic_mirror_shard_cloak', newlyGranted);
+    }
+    if (bossKills('boss_xylos') >= 2 || flawlessBoss('boss_xylos')) {
+      this.grantUnlock('unlock_char_mycelia', newlyGranted);
+    }
+    if (bossKills('boss_astraeos') >= 2 || flawlessBoss('boss_astraeos')) {
+      this.grantUnlock('unlock_relic_astral_battery', newlyGranted);
+    }
+    // v4.0 Phase 6 Secret Floor Bosses
+    if (bossKills('boss_aldric') >= 1) {
+      this.grantUnlock('unlock_relic_bounty_hunters_monocle', newlyGranted);
+    }
+    if (bossKills('boss_xyrath') >= 1) {
+      this.grantUnlock('unlock_relic_illithid_crown', newlyGranted);
+    }
 
-    // Combat & Exploration milestones
-    if (s.totalKills >= 50) this.grantUnlock('unlock_scroll_feast', newlyGranted);
-    if (s.totalKills >= 100) this.grantUnlock('unlock_relic_crying_ducts', newlyGranted);
-    if (s.totalKills >= 250) this.grantUnlock('unlock_relic_sanguine_chalice', newlyGranted);
-    if (s.bossesSlain >= 5) this.grantUnlock('unlock_scroll_judgment', newlyGranted);
-    if (s.heroPartiesSlain >= 1) this.grantUnlock('unlock_eye_seraph', newlyGranted);
-    if (s.heroPartiesSlain >= 3) this.grantUnlock('unlock_relic_chitin_carapace', newlyGranted);
-    if (s.mimicsSlain >= 1) this.grantUnlock('unlock_lens_avarice_maw', newlyGranted);
-    if (s.secretRoomsOpened >= 1) this.grantUnlock('unlock_relic_spectral_cornea', newlyGranted);
-    if (s.pactRoomsEntered >= 1) this.grantUnlock('unlock_scroll_blood_pact', newlyGranted);
-    if (s.pactDealsTaken >= 3) this.grantUnlock('unlock_lens_blood_eclipse', newlyGranted);
-    if (s.chestsOpened >= 3) this.grantUnlock('unlock_scroll_mirror', newlyGranted);
-    if (s.chestsOpened >= 8) this.grantUnlock('unlock_relic_skeleton_key_eye', newlyGranted);
-    if (s.shopPurchases >= 5) this.grantUnlock('unlock_relic_golden_tooth_crown', newlyGranted);
-    if (s.altarsUsed >= 3) this.grantUnlock('unlock_scroll_gamble', newlyGranted);
-    if (s.arenasCleared >= 1) this.grantUnlock('unlock_eye_quasar', newlyGranted);
+    // Combat & Exploration milestones (curated multi-run feats — no Run 1 spam!)
+    if (s.totalKills >= 350) this.grantUnlock('unlock_scroll_feast', newlyGranted);
+    if (s.totalKills >= 650) this.grantUnlock('unlock_relic_crying_ducts', newlyGranted);
+    if (s.totalKills >= 1200) this.grantUnlock('unlock_relic_sanguine_chalice', newlyGranted);
+    if (s.bossesSlain >= 12) this.grantUnlock('unlock_eye_vortex_chain', newlyGranted);
+    if (s.bossesSlain >= 20) this.grantUnlock('unlock_scroll_judgment', newlyGranted);
+    if (s.heroPartiesSlain >= 3) this.grantUnlock('unlock_eye_seraph', newlyGranted);
+    if (s.heroPartiesSlain >= 6) this.grantUnlock('unlock_relic_chitin_carapace', newlyGranted);
+    if (s.mimicsSlain >= 2) this.grantUnlock('unlock_lens_avarice_maw', newlyGranted);
+    if (s.secretRoomsOpened >= 4) this.grantUnlock('unlock_relic_spectral_cornea', newlyGranted);
+    if (s.pactRoomsEntered >= 3) this.grantUnlock('unlock_scroll_blood_pact', newlyGranted);
+    if (s.pactDealsTaken >= 6) this.grantUnlock('unlock_lens_blood_eclipse', newlyGranted);
+    if (s.chestsOpened >= 8) this.grantUnlock('unlock_scroll_mirror', newlyGranted);
+    if (s.chestsOpened >= 18) this.grantUnlock('unlock_relic_skeleton_key_eye', newlyGranted);
+    if (s.shopPurchases >= 15) this.grantUnlock('unlock_relic_golden_tooth_crown', newlyGranted);
+    if (s.altarsUsed >= 8) this.grantUnlock('unlock_scroll_gamble', newlyGranted);
+    if (s.arenasCleared >= 3) this.grantUnlock('unlock_eye_quasar', newlyGranted);
+    if (s.arenasCleared >= 5) this.grantUnlock('unlock_relic_static_capacitor', newlyGranted);
     if (s.flawlessBosses >= 1) this.grantUnlock('unlock_eye_abyss_maw', newlyGranted);
-    if (s.flawlessBosses >= 3) this.grantUnlock('unlock_relic_adrenaline_optic', newlyGranted);
-    if (s.scrollsCast >= 8) this.grantUnlock('unlock_relic_scroll_satchel', newlyGranted);
-    if (s.centralEyeCasts >= 10) this.grantUnlock('unlock_scroll_overcharge', newlyGranted);
+    if (s.flawlessBosses >= 3) this.grantUnlock('unlock_relic_vanguard_aegis', newlyGranted);
+    if (s.flawlessBosses >= 5) this.grantUnlock('unlock_relic_adrenaline_optic', newlyGranted);
+    if (s.scrollsCast >= 20) this.grantUnlock('unlock_relic_scroll_satchel', newlyGranted);
+    if (s.centralEyeCasts >= 45) this.grantUnlock('unlock_scroll_overcharge', newlyGranted);
+    if (s.centralEyeCasts >= 80) this.grantUnlock('unlock_relic_optic_capacitor', newlyGranted);
 
     // Build / Resource mastery milestones
-    if (s.bestTeethHeld >= 15) this.grantUnlock('unlock_eye_midas', newlyGranted);
-    if (s.bestTeethHeld >= 25) this.grantUnlock('unlock_char_mimic_maw', newlyGranted);
-    if (s.maxSynergiesAtOnce >= 3) this.grantUnlock('unlock_lens_mirror_clone', newlyGranted);
+    if (s.bestTeethHeld >= 40) this.grantUnlock('unlock_eye_midas', newlyGranted);
+    if (s.bestTeethHeld >= 55 || s.mimicsSlain >= 3) this.grantUnlock('unlock_char_mimic_maw', newlyGranted);
+    if (s.bestTeethHeld >= 75) this.grantUnlock('unlock_relic_abyssal_magnet', newlyGranted);
+    if (s.maxSynergiesAtOnce >= 4) this.grantUnlock('unlock_lens_mirror_clone', newlyGranted);
     if (s.tier3Fusions >= 1) this.grantUnlock('unlock_scroll_forge', newlyGranted);
-    if (s.maxEyesEquipped >= 8) this.grantUnlock('unlock_scroll_chaos', newlyGranted);
+    if (s.maxEyesEquipped >= 8 && s.maxSynergiesAtOnce >= 3) this.grantUnlock('unlock_scroll_chaos', newlyGranted);
 
-    // v3.0 Dash & Necromancy milestones
-    if ((s.totalDashes ?? 0) >= 25) this.grantUnlock('unlock_relic_strider_tendon', newlyGranted);
-    if ((s.totalDashes ?? 0) >= 40 && s.deepestFloor >= 3) this.grantUnlock('unlock_relic_static_capacitor', newlyGranted);
-    if ((s.totalDashes ?? 0) >= 60) this.grantUnlock('unlock_relic_frost_wake', newlyGranted);
-    if (defeated.has('boss_ignis') || (s.totalDashes ?? 0) >= 100) this.grantUnlock('unlock_relic_cinder_thrusters', newlyGranted);
-    if ((s.totalDashes ?? 0) >= 150) this.grantUnlock('unlock_relic_afterimage_lens', newlyGranted);
-    if (s.arenasCleared >= 2 || (s.totalDashes ?? 0) >= 200) this.grantUnlock('unlock_relic_kinetic_iris', newlyGranted);
-    if (s.pactDealsTaken >= 5 || this.getMarksForVariant('specter').depth4) {
+    // Dash, Necromancy & Multi-Run Mastery milestones
+    if ((s.totalDashes ?? 0) >= 120) this.grantUnlock('unlock_relic_strider_tendon', newlyGranted);
+    if ((s.totalDashes ?? 0) >= 220) this.grantUnlock('unlock_relic_frost_wake', newlyGranted);
+    if ((s.totalDashes ?? 0) >= 350 || flawlessBoss('boss_ignis')) {
+      this.grantUnlock('unlock_relic_cinder_thrusters', newlyGranted);
+    }
+    if ((s.totalDashes ?? 0) >= 500) this.grantUnlock('unlock_relic_afterimage_lens', newlyGranted);
+    if (s.runsWon >= 2) this.grantUnlock('unlock_relic_kinetic_iris', newlyGranted);
+    if (s.pactDealsTaken >= 10 || this.getMarksForVariant('specter').depth6) {
       this.grantUnlock('unlock_relic_phantom_membrane', newlyGranted);
     }
-    if (s.flawlessBosses >= 2) this.grantUnlock('unlock_relic_vanguard_aegis', newlyGranted);
-    if ((s.minionsSummoned ?? 0) >= 12) this.grantUnlock('unlock_scroll_necromancy', newlyGranted);
+    if ((s.minionsSummoned ?? 0) >= 30) this.grantUnlock('unlock_scroll_necromancy', newlyGranted);
+    if ((s.hardModeWins ?? 0) >= 1) this.grantUnlock('unlock_relic_glass_cannon_pact', newlyGranted);
 
     // Character Victory milestones
     if (this.getMarksForVariant('oculus').victory) this.grantUnlock('unlock_lens_paradox_collapse', newlyGranted);
@@ -373,7 +441,7 @@ class ProgressionManager {
     if (this.getDistinctVictoryVariantsCount() >= 3) {
       this.grantUnlock('unlock_char_unblinking', newlyGranted);
     }
-    if (this.getMarksForVariant('unblinking').victory || this.getTotalCompletionMarksCount() >= 20) {
+    if (this.getMarksForVariant('unblinking').victory || this.getTotalCompletionMarksCount() >= 24) {
       this.grantUnlock('unlock_relic_crown_of_xanathos', newlyGranted);
     }
   }
@@ -389,17 +457,17 @@ class ProgressionManager {
         break;
       case 'floor_reached':
         if (ev.floor > s.deepestFloor) s.deepestFloor = ev.floor;
-        if (ev.variantId === 'specter' && ev.floor >= 4) {
+        if (ev.variantId === 'specter' && ev.floor >= 6) {
           this.grantUnlock('unlock_relic_phantom_membrane', newlyGranted);
         }
+        break;
+      case 'floor_cleared_flawless':
+        s.flawlessFloors = (s.flawlessFloors ?? 0) + 1;
         break;
       case 'enemy_kill':
         s.totalKills += 1;
         if (ev.kind === 'chest_mimic') {
           s.mimicsSlain += 1;
-          if (ev.floor >= 2) {
-            this.grantUnlock('unlock_char_mimic_maw', newlyGranted);
-          }
         }
         break;
       case 'boss_slain': {
@@ -407,6 +475,8 @@ class ProgressionManager {
         if (!this.profile.bossKindsDefeated.includes(ev.kind)) {
           this.profile.bossKindsDefeated.push(ev.kind);
         }
+        if (!this.profile.bossKillsByKind) this.profile.bossKillsByKind = {};
+        this.profile.bossKillsByKind[ev.kind] = (this.profile.bossKillsByKind[ev.kind] ?? 0) + 1;
         const marks = this.ensureMarks(ev.variantId);
         if (ev.floor === 2 || ev.kind === 'boss_matriarch') marks.depth2 = true;
         if (ev.floor === 4 || ev.kind === 'boss_ignis') marks.depth4 = true;
@@ -414,6 +484,10 @@ class ProgressionManager {
         if (ev.flawless) {
           s.flawlessBosses += 1;
           marks.flawlessBoss = true;
+          if (!this.profile.flawlessBossKinds) this.profile.flawlessBossKinds = [];
+          if (!this.profile.flawlessBossKinds.includes(ev.kind)) {
+            this.profile.flawlessBossKinds.push(ev.kind);
+          }
         }
         break;
       }
@@ -422,6 +496,7 @@ class ProgressionManager {
         const marks = this.ensureMarks(ev.variantId);
         marks.victory = true;
         if (ev.hardMode) {
+          s.hardModeWins = (s.hardModeWins ?? 0) + 1;
           marks.hardVictory = true;
         }
         break;

@@ -21,6 +21,7 @@ import {
   TILE_SIZE,
 } from '../types';
 import {
+  applyCalcifyOrPetrify,
   breakTile,
   damageEnemy,
   detonatePyreMine,
@@ -70,6 +71,34 @@ export function fireEyeFromSlot(
         ctx.projectiles[j].chromaticEffect = chromaticElem;
       }
     }
+    // v4.0 Phase 6 Secret Boss Relic: Mind-Flayer Tentacle Crown fires a homing Psionic Mind-Wave every 5th Eye shot!
+    if (p.stats.illithidCrown) {
+      p.illithidShotCounter = (p.illithidShotCounter ?? 0) + 1;
+      if (p.illithidShotCounter >= 5) {
+        p.illithidShotCounter = 0;
+        const dmgMult = getEffectiveDamageMult(p);
+        const wave = spawnPlayerProjectile(
+          ctx,
+          rawTipX,
+          rawTipY,
+          aimAngle,
+          245,
+          16 * dmgMult,
+          '#e85ce0',
+          '#5cf2de',
+          1.35,
+          'void',
+          2,
+          1,
+          true,
+          55,
+        );
+        wave.homing = true;
+        wave.radius = 5.2;
+        wave.ignoreObstacles = true;
+        ctx.particles.spawnBurst(rawTipX, rawTipY, 5, '#e85ce0', 22, 72, 0.1, 0.24, 2);
+      }
+    }
   } finally {
     p.chromaticActiveBeamElem = null;
   }
@@ -97,7 +126,7 @@ function fireEyeFromSlotInner(
   const tipY = safeMuzzle.y;
   const def = EYE_DEFINITIONS[eyeId];
   const dmgMult = getEffectiveDamageMult(ctx.player);
-  const tierDmgScale = tier === 1 ? 1 : tier === 2 ? 1.38 : 1.78;
+  const tierDmgScale = tier === 1 ? 1 : tier === 2 ? 1.26 : 1.54;
   const dmg = def.baseDamage * dmgMult * tierDmgScale * damageScale;
   const range = def.range * ctx.player.stats.rangeMult;
   const synPow = getSynergyPower(ctx.player);
@@ -564,7 +593,15 @@ function fireEyeFromSlotInner(
   }
 
   // 14. UMBRAL WELL — Slow-Drifting Black-Hole Vortex Puller + Implosion!
+  // v4.0 Cap: Max 1 active Gravity Well per Eye Slot — firing a fresh well implodes the previous one!
   if (eyeId === 'gravity') {
+    for (let idx = ctx.projectiles.length - 1; idx >= 0; idx--) {
+      const existing = ctx.projectiles[idx];
+      if (existing.fromPlayer && existing.gravityWell && existing.gravityWell.sourceSlotIdx === _slotIndex) {
+        ctx.projectiles.splice(idx, 1);
+        implodeGravityWell(ctx, existing);
+      }
+    }
     const spd = def.projSpeed * ctx.player.stats.projSpeedMult;
     const pr = spawnPlayerProjectile(
       ctx,
@@ -587,6 +624,7 @@ function fireEyeFromSlotInner(
     pr.gravityWell = {
       pullRadius: tier >= 2 ? 98 : 78,
       pulseTimer: 0.22,
+      sourceSlotIdx: _slotIndex,
     };
     return;
   }
@@ -1362,12 +1400,11 @@ export function activateCentralEye(ctx: CombatContext): void {
         const d = dist(p.x, p.y, e.x, e.y);
         const a = angleBetween(p.x, p.y, e.x, e.y);
         if (d <= coneRange && angleDiff(p.centralAimAngle, a) <= coneHalf) {
-          if (e.petrifiedTimer > 0) {
+          if (e.petrifiedTimer > 0 || (e.brittleTimer ?? 0) > 0) {
             damageEnemy(ctx, e, 58 * dmgMult, '#fff3d1', a, 120, 'ossuary');
             triggerPetrifyShatter(ctx, e);
           } else {
-            e.petrifiedTimer = e.isBoss ? 1.6 : 4.5;
-            e.calcify = 100;
+            applyCalcifyOrPetrify(ctx, e, 100, true);
             damageEnemy(ctx, e, 24 * dmgMult, '#9effcc', a, 60, 'ossuary');
           }
         }
@@ -1714,9 +1751,11 @@ export function activateCentralEye(ctx: CombatContext): void {
         if (seg.distSq <= (e.radius + 26) * (e.radius + 26)) {
           e.shieldActive = false;
           e.armorMeltTimer = Math.max(e.armorMeltTimer, 4.5);
-          e.petrifiedTimer = Math.max(e.petrifiedTimer, e.isBoss ? 1.15 : 2.6);
+          const appliedCc = applyCalcifyOrPetrify(ctx, e, 100, true);
           damageEnemy(ctx, e, 42 * dmgMult, '#ff7b29', ang, 115, 'mortar');
-          ctx.particles.spawnText(e.x, e.y - 20, 'STUNNED!', '#ffe066', 0.75);
+          if (appliedCc && !e.isBoss && !e.isHero) {
+            ctx.particles.spawnText(e.x, e.y - 20, 'STUNNED!', '#ffe066', 0.75);
+          }
         }
       }
 
@@ -1893,13 +1932,23 @@ export function updateCentralEyeActive(ctx: CombatContext, dt: number): void {
             ctx.particles.spawnText(e.x, e.y - 18, 'WARD STRIPPED!', '#ffe58a', 0.75);
             ctx.particles.spawnShockwave(e.x, e.y, 22, '#ffe58a', 0.2);
           }
-          if (e.heroState.action === 'heal_channel' || e.heroState.action === 'meteor_cast') {
+          if (
+            e.heroState.action === 'heal_channel' ||
+            e.heroState.action === 'revive_channel' ||
+            e.heroState.action === 'haste_tether' ||
+            e.heroState.action === 'bulwark_taunt' ||
+            e.heroState.action === 'meteor_cast'
+          ) {
+            const wasRevive = e.heroState.action === 'revive_channel';
             e.heroState.action = 'idle';
             e.heroState.actionTimer = 0;
             e.heroState.healTargetId = undefined;
-            e.attackCooldown = 2.0;
+            e.heroState.reviveTargetId = undefined;
+            e.heroState.hasteTargetId = undefined;
+            e.heroState.bulwarkTimer = 0;
+            e.attackCooldown = 2.2;
             ctx.sound.playHeroCue('silence');
-            ctx.particles.spawnText(e.x, e.y - 20, 'SILENCED!', '#ffe873', 0.85);
+            ctx.particles.spawnText(e.x, e.y - 20, wasRevive ? 'REVIVE SILENCED!' : 'SILENCED!', '#ffe873', 0.9);
             ctx.particles.spawnShockwave(e.x, e.y, 28, '#ffe873', 0.25);
           }
         }
@@ -2025,7 +2074,7 @@ export function updatePlayerWeapons(ctx: CombatContext, isFiring: boolean, dt: n
     const eq = p.slots[i];
     if (!eq) continue;
     const def = EYE_DEFINITIONS[eq.id];
-    const tierCdScale = eq.tier === 1 ? 1 : eq.tier === 2 ? 0.88 : 0.78;
+    const tierCdScale = eq.tier === 1 ? 1 : eq.tier === 2 ? 0.9 : 0.82;
     eq.maxCooldown = Math.max(0.11, (def.baseCooldown * tierCdScale) / fireMult);
     eq.cooldown = Math.max(0, eq.cooldown - dt);
 

@@ -2,16 +2,21 @@ import { getVariantPortraitDataUrl } from '../art/beholderArt';
 import { getEnemyAtlas } from '../art/enemiesArt';
 import { getHeroSpriteBank } from '../art/heroesArt';
 import { getEyeOrbDataUrl, getLensDataUrl, getRelicDataUrl, getScrollDataUrl } from '../art/items';
+import { getNpcAtlas } from '../art/npcsArt';
 import { TitleBeholderStage } from '../art/titleBeholder';
 import { FullscreenTitleScene } from '../art/titleScene';
 import { ENEMY_ARCHETYPES, FLOOR_BOSSES } from '../content/enemies';
 import { ALL_EYE_IDS, CENTRAL_LENSES, evaluateSynergies, EYE_DEFINITIONS, SYNERGY_RULES } from '../content/eyes';
 import { isHeroKind } from '../content/heroParties';
+import { getNpcDialogueLine, UNDERDARK_NPCS } from '../content/npcs';
 import { RELIC_BY_ID, RELICS } from '../content/relics';
 import { ALL_SCROLL_IDS, CURSE_LABELS, SCROLL_DEFINITIONS } from '../content/scrolls';
 import { COMPLETION_MARK_DEFS, getUnlockForReward, UNLOCK_DEFINITIONS, UnlockCategory } from '../content/unlocks';
 import { BEHOLDER_VARIANTS, VARIANT_BY_ID } from '../content/variants';
-import { ALL_MUSIC_TRACK_IDS, MusicPlaybackInfo, MusicTrackId, TRACK_ROLES, TRACK_TITLES } from '../engine/audio';
+import { ALL_MUSIC_TRACK_IDS, MusicPlaybackInfo, MusicTrackId, SoundEngine, TRACK_ROLES, TRACK_TITLES } from '../engine/audio';
+import { SeededRNG } from '../engine/rng';
+import { ArcadeGameResult } from './arcadeMinigames';
+import { ArcadePrizeId } from './casino';
 import {
   getEffectiveDamageMult,
   getEffectiveFireRateMult,
@@ -22,8 +27,15 @@ import {
 import { progression } from './progression';
 import { getSavedRunSummary } from './runSave';
 import { DEFAULT_SETTINGS, GameSettings } from './settings';
+import {
+  mountArcadeCabinetModal,
+  mountDonationCofferModal,
+  mountFortuneWheelModal,
+  mountPrizeCounterModal,
+  mountShellGameModal,
+} from './specialModals';
 import { SLOT_NAMES } from './tentacles';
-import { BeholderVariantId, CentralLensId, EnemyKind, EyeId, FloorData, Pedestal, PlayerState, ScrollId } from './types';
+import { AltarMachine, ArcadeGameId, BeholderVariantId, CentralLensId, EnemyKind, EyeId, FloorData, NpcId, Pedestal, PlayerState, RoomNpc, ScrollId } from './types';
 
 export interface OverlayCallbacks {
   onStartRun: (seed?: string, variantId?: BeholderVariantId, playIntro?: boolean, hardMode?: boolean) => void;
@@ -55,6 +67,16 @@ type CodexTab = 'eyes' | 'relics' | 'synergies' | 'lenses' | 'bestiary' | 'secre
 type BestiaryFilter = 'all' | 'bosses' | 'anchors' | 'depths14' | 'depths58' | 'heroes';
 
 const bestiarySpriteUrlCache = new Map<EnemyKind, string>();
+const npcPortraitUrlCache = new Map<NpcId, string>();
+
+function getNpcPortraitDataUrl(npcId: NpcId): string {
+  const cached = npcPortraitUrlCache.get(npcId);
+  if (cached) return cached;
+  const atlas = getNpcAtlas();
+  const url = atlas[npcId]?.portrait?.toDataURL() ?? '';
+  npcPortraitUrlCache.set(npcId, url);
+  return url;
+}
 
 function getBestiarySpriteDataUrl(kind: EnemyKind): string {
   const cached = bestiarySpriteUrlCache.get(kind);
@@ -125,7 +147,11 @@ export class OverlayUI {
   private pauseDialog: HTMLDialogElement;
   private codexDialog: HTMLDialogElement;
   private eyeSwapDialog: HTMLDialogElement;
+  private npcDialog: HTMLDialogElement;
+  private specialDialog: HTMLDialogElement;
   private eyeSwapKeyHandler: ((e: KeyboardEvent) => void) | null = null;
+  private npcKeyHandler: ((e: KeyboardEvent) => void) | null = null;
+  private specialCleanup: (() => void) | null = null;
 
   private titleBeholder: TitleBeholderStage | null = null;
   private titleScene: FullscreenTitleScene | null = null;
@@ -160,6 +186,10 @@ export class OverlayUI {
     this.pauseDialog = this.createRpgDialog('pause-dialog', 'pause-dialog-title', 'rpg-dialog pause-dialog rpg-scroll');
     this.codexDialog = this.createRpgDialog('codex-dialog', 'codex-dialog-title', 'rpg-dialog codex-dialog');
     this.eyeSwapDialog = this.createRpgDialog('eye-swap-dialog', 'eye-swap-dialog-title', 'rpg-dialog eye-swap-dialog rpg-scroll');
+    this.npcDialog = this.createRpgDialog('npc-dialog', 'npc-dialog-title', 'rpg-dialog npc-dialog');
+    this.specialDialog = this.createRpgDialog('special-room-dialog', 'special-dialog-title', 'rpg-dialog special-dialog');
+    // Prevent accidental outside-canvas mouse clicks during frantic Arcade/Casino play from closing & eating Teeth!
+    this.specialDialog.setAttribute('closedby', 'closerequest');
 
     this.installGlobalTooltipSupport();
   }
@@ -180,7 +210,7 @@ export class OverlayUI {
         return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
       };
       dlg.addEventListener('pointerdown', (e) => {
-        pressedOutside = isOutside(e);
+        pressedOutside = dlg.getAttribute('closedby') !== 'closerequest' && isOutside(e);
       });
       dlg.addEventListener('pointerup', (e) => {
         if (pressedOutside && isOutside(e)) {
@@ -406,17 +436,25 @@ export class OverlayUI {
       this.optionsDialog.open ||
       this.pauseDialog.open ||
       this.codexDialog.open ||
-      this.eyeSwapDialog.open
+      this.eyeSwapDialog.open ||
+      this.npcDialog.open ||
+      this.specialDialog.open
     );
   }
 
   closeAllModals(): void {
     this.returnToPauseAfterSubdialog = false;
+    if (this.specialCleanup) {
+      this.specialCleanup();
+      this.specialCleanup = null;
+    }
     if (this.wheelDialog.open) this.wheelDialog.close();
     if (this.optionsDialog.open) this.optionsDialog.close();
     if (this.pauseDialog.open) this.pauseDialog.close();
     if (this.codexDialog.open) this.codexDialog.close();
     if (this.eyeSwapDialog.open) this.eyeSwapDialog.close();
+    if (this.npcDialog.open) this.npcDialog.close();
+    if (this.specialDialog.open) this.specialDialog.close();
   }
 
   closeWheel(): void {
@@ -508,7 +546,7 @@ export class OverlayUI {
         const audio = this.callbacks.getAudioStatus();
         const savedRun = getSavedRunSummary();
         const savedMeta = savedRun
-          ? `${savedRun.variantName} · FL ${savedRun.floorLevel}${savedRun.hardMode ? ' · HARD' : ''} · ${savedRun.equippedEyes}/8 EYES`
+          ? `${savedRun.variantName} · TIER ${savedRun.floorLevel}${savedRun.hardMode ? ' · HARD' : ''} · ${savedRun.equippedEyes}/8 EYES`
           : '';
         const commands: { id: string; label: string; sub?: string; primary: boolean; isContinue?: boolean }[] = [
           ...(savedRun
@@ -529,7 +567,7 @@ export class OverlayUI {
                   <span class="mm-logo-line">EYE</span>
                   <span class="mm-logo-line">DESTROYER</span>
                 </h1>
-                <p class="mm-byline">A game by <strong>Beholdr</strong> <span class="mm-version-pill">v3.0</span></p>
+                <p class="mm-byline">A game by <strong>Beholdr</strong> <span class="mm-version-pill">v4.0</span></p>
               </header>
 
               <nav class="main-menu-nav" aria-label="Main Menu">
@@ -715,6 +753,7 @@ export class OverlayUI {
                 <div><strong>${def.name}</strong><small>${def.archetype.toUpperCase()} &middot; EYE RAY</small></div>
               </div>
               <p class="tip-body">${def.description}</p>
+              ${def.lore ? `<p class="item-lore-quote">&ldquo;${def.lore}&rdquo;</p>` : ''}
               <div class="tip-stats">
                 <span>DMG ${def.baseDamage}</span>
                 <span>CD ${def.baseCooldown.toFixed(2)}s</span>
@@ -740,6 +779,7 @@ export class OverlayUI {
             <div><strong>${lens.name}</strong><small>CENTRAL EYE &middot; ${lens.maxCharge} PIPS &middot; ${lens.duration.toFixed(1)}s</small></div>
           </div>
           <p class="tip-body">${lens.description}</p>
+          ${lens.lore ? `<p class="item-lore-quote">&ldquo;${lens.lore}&rdquo;</p>` : ''}
         </div>`;
 
       const startRelicChips = current.startingRelics
@@ -758,6 +798,7 @@ export class OverlayUI {
                 <div><strong>${relic.name}</strong><small>STARTING OCULAR GRAFT</small></div>
               </div>
               <p class="tip-body">${relic.subtitle}</p>
+              ${relic.lore ? `<p class="item-lore-quote">&ldquo;${relic.lore}&rdquo;</p>` : ''}
             </div>`;
         })
         .join('');
@@ -885,7 +926,7 @@ export class OverlayUI {
                   <span><kbd>Space / RMB</kbd> Central Eye</span>
                   <span><kbd>Q</kbd> Bomb</span>
                   <span><kbd>F</kbd> Scroll</span>
-                  <span><kbd>E</kbd> Chest / Altar</span>
+                  <span><kbd>E</kbd> Talk / Chest / Altar</span>
                   <span><kbd>Tab</kbd> Wheel</span>
                   <span><kbd>Esc</kbd> Pause</span>
                 </div>
@@ -921,7 +962,7 @@ export class OverlayUI {
                     ? 'NG+: Tougher foes, larger packs &amp; deadlier bosses'
                     : currentHardUnlocked
                       ? 'Hard Mode unlocked for this Beholder'
-                      : `Clear Depth VIII as ${current.name} to unlock Hard Mode`
+                      : `Clear Tier VIII as ${current.name} to unlock Hard Mode`
                 }
               </span>
             </div>
@@ -936,8 +977,8 @@ export class OverlayUI {
                   !currentUnlocked
                     ? '&#128274; LOCKED LINEAGE'
                     : this.selectedHardMode
-                      ? '&#9819; BEGIN HARD DESCENT &#9656;'
-                      : 'BEGIN DESCENT &#9656;'
+                      ? '&#9819; BEGIN HARD ASCENT &#9656;'
+                      : 'BEGIN ASCENT &#9656;'
                 }
               </button>
             </div>
@@ -1192,7 +1233,7 @@ export class OverlayUI {
             <input id="opt-sandbox-unlock" type="checkbox" ${progression.isSandboxUnlockAll() ? 'checked' : ''} />
             <div>
               <strong>Sandbox Mode: Unlock All Content</strong>
-              <span>Temporarily unlock all v3.0 Beholders, Eyes, Lenses, Scrolls, Relics &amp; Hard Mode for runs without altering earned Secrets</span>
+              <span>Temporarily unlock all v4.0 Beholders, Eyes, Lenses, Scrolls, Relics &amp; Hard Mode for runs without altering earned Secrets</span>
             </div>
           </label>
           <div class="progression-actions-row">
@@ -1212,7 +1253,7 @@ export class OverlayUI {
             <div><kbd>SPACE</kbd> / <kbd>RMB</kbd> Central Eye Active</div>
             <div><kbd>Q</kbd> / <kbd>B</kbd> Plant Alchemical Bomb</div>
             <div><kbd>F</kbd> Cast Held Scroll / Rune</div>
-            <div><kbd>E</kbd> Unlock Chest / Scroll / Altar</div>
+            <div><kbd>E</kbd> Talk to NPCs / Chest / Scroll / Altar</div>
             <div><kbd>TAB</kbd> / <kbd>I</kbd> 8-Stalk Ocular Wheel &middot; <kbd>ESC</kbd> Pause &middot; <kbd>M</kbd>/<kbd>N</kbd> Audio</div>
           </div>
         </section>
@@ -1459,7 +1500,7 @@ export class OverlayUI {
           <header class="pause-header">
             <div class="pause-header-left">
               <div class="pause-eyebrow">
-                FLOOR ${floor.level} &middot; ${floor.biomeName.toUpperCase()}
+                TIER ${floor.level} &middot; ${floor.biomeName.toUpperCase()}
                 ${floor.hardMode ? '<span class="hard-mode-badge">&#9819; HARD MODE (NG+)</span>' : ''}
               </div>
               <h1 id="pause-dialog-title">EXPEDITION PAUSED</h1>
@@ -1543,6 +1584,16 @@ export class OverlayUI {
                 <div><span>REACH</span><strong>${rangePct}%</strong></div>
                 <div><span>SPEED</span><strong>${Math.round(player.stats.speed)}</strong></div>
                 <div><span>FLIGHT</span><strong>${player.stats.trueLevitation ? 'TRUE' : 'HOVER'}</strong></div>
+              </div>
+
+              <div class="pause-stat-strip" style="margin-top:6px;border-color:rgba(242,194,73,0.45)">
+                <div>
+                  <span>GUILD SEALS</span>
+                  <strong style="color:${(player.guildSeals ?? 0) >= 2 ? '#ffe066' : '#8ac6ff'}">${player.guildSeals ?? 0}/2${(player.guildSeals ?? 0) >= 2 ? ' ★' : ''}</strong>
+                </div>
+                <div><span>PARTIES SLAIN</span><strong style="color:#ff9c73">${player.runPartiesSlain ?? 0}</strong></div>
+                <div><span>ARCADE TIX</span><strong style="color:#6ef0d4">${player.arcadeTickets ?? 0}</strong></div>
+                <div><span>TREASURY</span><strong style="color:#ffd54f">${progression.getTreasuryDonated()}/999T</strong></div>
               </div>
 
               <div class="pause-arsenal-box">
@@ -1679,6 +1730,7 @@ export class OverlayUI {
         </div>
       </div>
       <p class="inspect-desc">${def.description}</p>
+      ${def.lore ? `<p class="item-lore-quote">&ldquo;${def.lore}&rdquo;</p>` : ''}
       <div class="inspect-stat-row">
         <span>DMG <strong>${effDmg}</strong></span>
         <span>COOLDOWN <strong>${effCd.toFixed(2)}s</strong></span>
@@ -1704,6 +1756,7 @@ export class OverlayUI {
         </div>
       </div>
       <p class="inspect-desc">${lens.description}</p>
+      ${lens.lore ? `<p class="item-lore-quote">&ldquo;${lens.lore}&rdquo;</p>` : ''}
       <div class="inspect-stat-row">
         <span>CHARGE <strong>${lens.maxCharge} PIPS</strong></span>
         <span>DURATION <strong>${lens.duration.toFixed(1)}s</strong></span>
@@ -1723,6 +1776,7 @@ export class OverlayUI {
         </div>
       </div>
       <p class="inspect-desc">${relic.subtitle}</p>
+      ${relic.lore ? `<p class="item-lore-quote">&ldquo;${relic.lore}&rdquo;</p>` : ''}
     `;
   }
 
@@ -2186,7 +2240,7 @@ export class OverlayUI {
           <header class="wheel-header">
             <div class="wheel-header-left">
               <div class="wheel-eyebrow">
-                FLOOR ${f.level} &middot; ${f.biomeName.toUpperCase()} &middot;
+                TIER ${f.level} &middot; ${f.biomeName.toUpperCase()} &middot;
                 <span style="color:${variant.accentColor}">${variant.name}</span>
               </div>
               <h1 id="wheel-dialog-title">8-STALK OCULAR WHEEL</h1>
@@ -2440,6 +2494,7 @@ export class OverlayUI {
               </div>
             </div>
             <p>${unlocked ? d.description : `Unlock: ${req?.conditionText ?? 'Secret Achievement'}`}</p>
+            ${unlocked && d.lore ? `<p class="item-lore-quote">&ldquo;${d.lore}&rdquo;</p>` : ''}
             <div class="codex-tiers">
               <span><strong>T2:</strong> ${d.tierBonuses[0]}</span>
               <span><strong>T3:</strong> ${d.tierBonuses[1]}</span>
@@ -2456,10 +2511,21 @@ export class OverlayUI {
               <img class="pixel-icon-img" src="${getRelicDataUrl(r.id)}" alt="${r.name}" width="34" height="34" />
               <div>
                 <strong style="color:${unlocked ? r.color : '#9b91b0'}">${unlocked ? r.name : `LOCKED: ${r.name}`}</strong>
-                <small>${r.pactOnly ? 'ELDRITCH PACT RELIC' : 'OCULAR RELIC'}</small>
+                <small>${
+                  r.secretOnly
+                    ? 'SECRET BOSS RELIC'
+                    : r.arcadeOnly
+                      ? 'ARCADE PRIZE RELIC'
+                      : r.id === 'vault_lord_signet'
+                        ? 'TREASURY VAULT RELIC'
+                        : r.pactOnly
+                          ? 'ELDRITCH PACT RELIC'
+                          : 'OCULAR RELIC'
+                }</small>
               </div>
             </div>
             <p>${unlocked ? r.subtitle : `Unlock: ${req?.conditionText ?? 'Secret Achievement'}`}</p>
+            ${unlocked && r.lore ? `<p class="item-lore-quote">&ldquo;${r.lore}&rdquo;</p>` : ''}
           </article>`;
       }).join('')}</div>`;
     } else if (this.codexTab === 'synergies') {
@@ -2495,6 +2561,7 @@ export class OverlayUI {
                 </div>
               </div>
               <p>${unlocked ? l.description : `Unlock: ${req?.conditionText ?? 'Secret Achievement'}`}</p>
+              ${unlocked && l.lore ? `<p class="item-lore-quote">&ldquo;${l.lore}&rdquo;</p>` : ''}
             </article>`;
         })
         .join('');
@@ -2552,10 +2619,10 @@ export class OverlayUI {
 
       const filterBtns: { id: BestiaryFilter; label: string }[] = [
         { id: 'all', label: `ALL (${sortedAll.length})` },
-        { id: 'bosses', label: `FLOOR BOSSES (${bossesList.length})` },
+        { id: 'bosses', label: `BOSSES (${bossesList.length})` },
         { id: 'anchors', label: `GIANT & WEIRD ANCHORS (${anchorsList.length})` },
-        { id: 'depths14', label: `DEPTHS I–IV (${d14List.length})` },
-        { id: 'depths58', label: `DEPTHS V–VIII (${d58List.length})` },
+        { id: 'depths14', label: `TIERS I–IV (${d14List.length})` },
+        { id: 'depths58', label: `TIERS V–VIII (${d58List.length})` },
         { id: 'heroes', label: `HERO PARTIES (${heroesList.length})` },
       ];
 
@@ -2563,16 +2630,34 @@ export class OverlayUI {
         .map((e) => {
           const roleMeta = BESTIARY_ROLE_META[e.role] ?? BESTIARY_ROLE_META.skirmisher;
           const borderCol = e.isBoss ? '#ff596c' : e.isHero ? '#78b8ff' : roleMeta.color;
-          const depthTag = e.isBoss
-            ? `BOSS · DEPTH ${roman[e.minFloor] ?? e.minFloor}`
-            : e.isHero
-              ? 'ADVENTURING PARTY HERO'
-              : e.kind === 'chest_mimic'
-                ? 'SPECIAL · AMBUSH MIMIC'
-                : e.minFloor >= 99
-                  ? 'BOSS CONSTRUCT'
-                  : `DEPTH ${roman[e.minFloor] ?? e.minFloor}+`;
-          const bossMeta = e.isBoss ? FLOOR_BOSSES[e.minFloor] : null;
+          const isSecretBoss = e.kind === 'boss_aldric' || e.kind === 'boss_xyrath';
+          const depthTag =
+            e.kind === 'boss_aldric'
+              ? "SECRET BOSS · ADVENTURERS' GUILDHALL"
+              : e.kind === 'boss_xyrath'
+                ? 'SECRET BOSS · MIND-FLAYER DEEP'
+                : e.isBoss
+                  ? `BOSS · TIER ${roman[e.minFloor] ?? e.minFloor}`
+                  : e.isHero
+                    ? 'ADVENTURING PARTY HERO'
+                    : e.kind === 'intellect_devourer' || e.kind === 'mind_thrall' || e.kind === 'illithid_arcanist'
+                      ? 'SECRET · MIND-FLAYER DEEP'
+                      : e.kind === 'synapse_node'
+                        ? 'XYRATH SYNAPSE ANCHOR'
+                        : e.kind === 'guild_banner'
+                          ? 'GUILD OATH TOTEM'
+                          : e.kind === 'chest_mimic'
+                            ? 'SPECIAL · AMBUSH MIMIC'
+                            : e.minFloor >= 99
+                              ? 'BOSS CONSTRUCT'
+                              : `TIER ${roman[e.minFloor] ?? e.minFloor}+`;
+          const bossMeta = e.isBoss && !isSecretBoss ? FLOOR_BOSSES[e.minFloor] : null;
+          const secretBossSub =
+            e.kind === 'boss_aldric'
+              ? 'THE EYE-SLAYER · GRAND MASTER OF THE GUILD'
+              : e.kind === 'boss_xyrath'
+                ? 'ELDER BRAIN OF BLACK LOCH'
+                : null;
           const bossSlain = e.isBoss && defeatedBosses.has(e.kind);
           const traits = [
             e.flying ? 'FLYING' : 'GROUNDED',
@@ -2593,16 +2678,16 @@ export class OverlayUI {
                   ${
                     bossSlain
                       ? '<span class="bestiary-slain-pill">&#10003; SLAIN</span>'
-                      : `<span class="bestiary-role-pill" style="color:${borderCol};border-color:${borderCol}">${e.isBoss ? 'BOSS' : e.isHero ? 'HERO' : roleMeta.label}</span>`
+                      : `<span class="bestiary-role-pill" style="color:${borderCol};border-color:${borderCol}">${isSecretBoss ? 'SECRET BOSS' : e.isBoss ? 'BOSS' : e.isHero ? 'HERO' : roleMeta.label}</span>`
                   }
                 </div>
-                <div class="bestiary-sub">${depthTag}${bossMeta ? ` &mdash; ${bossMeta.subtitle}` : ''}</div>
+                <div class="bestiary-sub">${depthTag}${bossMeta ? ` &mdash; ${bossMeta.subtitle}` : secretBossSub ? ` &mdash; ${secretBossSub}` : ''}</div>
                 <div class="bestiary-stats">
                   <span>BASE HP <strong>${e.hp}</strong></span>
                   <span>SPD <strong>${e.speed}</strong></span>
                   <span>${traits}</span>
                 </div>
-                <p class="bestiary-tip">${e.isBoss ? 'Multi-phase Depth Guardian with arena hazards & Hard Mode overdrive.' : e.isHero ? 'Coordinates in a 4-Hero Adventuring Party miniboss encounter.' : roleMeta.tip}</p>
+                <p class="bestiary-tip">${e.isBoss ? 'Multi-phase Spire Guardian with tactical counterplay stances & Hard Mode overdrive.' : e.isHero ? 'Coordinates in a 4-Hero Adventuring Party miniboss encounter.' : roleMeta.tip}</p>
               </div>
             </article>`;
         })
@@ -2634,7 +2719,7 @@ export class OverlayUI {
 
       const categoryButtons: { id: 'all' | UnlockCategory; label: string }[] = [
         { id: 'all', label: `ALL (${UNLOCK_DEFINITIONS.length})` },
-        { id: 'depths', label: `DEPTHS (${UNLOCK_DEFINITIONS.filter((u) => u.category === 'depths').length})` },
+        { id: 'depths', label: `SPIRE TIERS (${UNLOCK_DEFINITIONS.filter((u) => u.category === 'depths').length})` },
         { id: 'victories', label: `VICTORIES (${UNLOCK_DEFINITIONS.filter((u) => u.category === 'victories').length})` },
         { id: 'combat', label: `COMBAT (${UNLOCK_DEFINITIONS.filter((u) => u.category === 'combat').length})` },
         { id: 'mastery', label: `MASTERY (${UNLOCK_DEFINITIONS.filter((u) => u.category === 'mastery').length})` },
@@ -2670,7 +2755,7 @@ export class OverlayUI {
           <div class="secrets-progress-head">
             <div>
               <strong>COMPENDIUM OF SECRETS</strong>
-              <span class="secrets-progress-sub">Accomplish feats across runs to permanently unlock v3.0 Beholders, Eyes, Lenses, Scrolls &amp; Relics.</span>
+              <span class="secrets-progress-sub">Accomplish feats across runs to permanently unlock Black Loch Beholders, Eyes, Lenses, Scrolls &amp; Relics.</span>
             </div>
             <div class="secrets-progress-nums">
               ${sandboxOn ? '<span class="sandbox-active-badge">SANDBOX: ALL UNLOCKED</span>' : ''}
@@ -2683,7 +2768,7 @@ export class OverlayUI {
           <div class="secrets-stats-grid">
             <div><span>RUNS</span><strong>${stats.runsStarted}</strong></div>
             <div><span>VICTORIES</span><strong>${stats.runsWon}</strong></div>
-            <div><span>DEEPEST</span><strong>DEPTH ${stats.deepestFloor}</strong></div>
+            <div><span>HIGHEST TIER</span><strong>TIER ${stats.deepestFloor}</strong></div>
             <div><span>FOES SLAIN</span><strong>${stats.totalKills}</strong></div>
             <div><span>BOSSES</span><strong>${stats.bossesSlain}</strong></div>
             <div><span>HERO PARTIES</span><strong>${stats.heroPartiesSlain}</strong></div>
@@ -2812,7 +2897,7 @@ export class OverlayUI {
           <div class="summary-stats">
             <div><span>BEHOLDER</span><strong style="color:${variant.accentColor}">${variant.name} (${variant.title})</strong></div>
             <div><span>DIFFICULTY</span><strong style="color:${floor.hardMode ? '#ff6b78' : '#e6dcc5'}">${floor.hardMode ? 'HARD MODE (NG+)' : 'NORMAL'}</strong></div>
-            <div><span>DEPTH REACHED</span><strong>Floor ${floor.level} &mdash; ${floor.biomeName}</strong></div>
+            <div><span>SPIRE TIER REACHED</span><strong>Tier ${floor.level} &mdash; ${floor.biomeName}</strong></div>
             <div><span>FOES VANQUISHED</span><strong>${kills}</strong></div>
             <div><span>RUN SEED</span><strong>${seedCode}</strong></div>
             <div><span>SYNERGIES / RELICS</span><strong>${player.synergies.length} Synergies &middot; ${player.relicIds.length} Relics</strong></div>
@@ -3313,5 +3398,214 @@ export class OverlayUI {
 
     renderSwapBody();
     this.eyeSwapDialog.showModal();
+  }
+
+  /**
+   * Opens the illustrated Underdark NPC RPG Dialogue Modal when pressing [E] near an NPC.
+   * Displays personalized Beholder greetings, Tier Boss tactical advice, and rotating Black Loch lore!
+   */
+  openNpcDialogue(
+    npc: RoomNpc,
+    player: PlayerState,
+    floor: FloorData,
+    onCloseSave?: () => void,
+  ): void {
+    this.closeAllModals();
+    const def = UNDERDARK_NPCS[npc.id];
+    if (!def) return;
+
+    const portraitUrl = getNpcPortraitDataUrl(npc.id);
+    const totalPages = 2 + def.banterLines.length;
+    let currentLineIdx = npc.spokeCount;
+    npc.spokeCount += 1;
+
+    const renderDialogue = () => {
+      const { text, tag } = getNpcDialogueLine(npc.id, player.variantId, floor.level, currentLineIdx);
+      const displayPage = (currentLineIdx % totalPages) + 1;
+      const nextHint =
+        currentLineIdx === 0
+          ? `NEXT: TIER ${floor.level} BOSS HINT [E]`
+          : currentLineIdx === 1
+            ? 'NEXT: BLACK LOCH LORE [E]'
+            : 'NEXT LINE [E / SPACE]';
+
+      this.npcDialog.innerHTML = `
+        <div class="npc-dialog-shell" style="--npc-col:${def.accentColor}">
+          <div class="tome-rivet tl"></div>
+          <div class="tome-rivet tr"></div>
+          <div class="tome-rivet bl"></div>
+          <div class="tome-rivet br"></div>
+
+          <header class="npc-dialog-head">
+            <div class="npc-portrait-frame">
+              <img class="pixel-icon-img npc-portrait-img" src="${portraitUrl}" alt="${escapeAttr(def.name)}" width="96" height="96" />
+            </div>
+            <div class="npc-header-meta">
+              <div class="npc-badge-row">
+                <span class="npc-species-pill">${def.species}</span>
+                <span class="npc-topic-pill">${tag}</span>
+                <span class="npc-page-pill">${displayPage} / ${totalPages}</span>
+              </div>
+              <h2 id="npc-dialog-title" class="npc-name">${def.name}</h2>
+              <div class="npc-title">${def.title}</div>
+            </div>
+            <button type="button" class="rpg-close-btn" id="npc-close-x" aria-label="Close Dialogue">&times;</button>
+          </header>
+
+          <blockquote class="npc-speech-box">
+            <p class="npc-speech-text">&ldquo;${text}&rdquo;</p>
+          </blockquote>
+
+          <footer class="npc-dialog-footer">
+            <button type="button" class="rpg-btn primary" id="npc-next-btn" autofocus>
+              ${nextHint}
+            </button>
+            <button type="button" class="rpg-btn" id="npc-leave-btn">
+              LEAVE [ESC]
+            </button>
+          </footer>
+        </div>
+      `;
+
+      this.npcDialog.querySelector<HTMLButtonElement>('#npc-next-btn')?.addEventListener('click', () => {
+        this.callbacks.onUiClick();
+        currentLineIdx = npc.spokeCount;
+        npc.spokeCount += 1;
+        renderDialogue();
+      });
+
+      const closeModal = () => {
+        this.callbacks.onUiClick();
+        void this.closeTopLayer(this.npcDialog);
+      };
+
+      this.npcDialog.querySelector<HTMLButtonElement>('#npc-leave-btn')?.addEventListener('click', closeModal);
+      this.npcDialog.querySelector<HTMLButtonElement>('#npc-close-x')?.addEventListener('click', closeModal);
+    };
+
+    if (this.npcKeyHandler) {
+      window.removeEventListener('keydown', this.npcKeyHandler);
+    }
+    this.npcKeyHandler = (e: KeyboardEvent) => {
+      if (!this.npcDialog.open || e.repeat) return;
+      if (e.code === 'KeyE' || e.code === 'Space' || e.code === 'Enter') {
+        if (document.activeElement?.id === 'npc-leave-btn' || document.activeElement?.id === 'npc-close-x') {
+          return;
+        }
+        e.preventDefault();
+        this.callbacks.onUiClick();
+        currentLineIdx = npc.spokeCount;
+        npc.spokeCount += 1;
+        renderDialogue();
+      }
+    };
+    window.addEventListener('keydown', this.npcKeyHandler);
+
+    const onDialogClose = () => {
+      if (this.npcKeyHandler) {
+        window.removeEventListener('keydown', this.npcKeyHandler);
+        this.npcKeyHandler = null;
+      }
+      onCloseSave?.();
+    };
+    this.npcDialog.addEventListener('close', onDialogClose, { once: true });
+
+    renderDialogue();
+    this.npcDialog.showModal();
+  }
+
+  // =========================================================================
+  // v4.0 PHASE 4: CASINO, SUNKEN ARCADE & SPIRE TREASURY INTERACTIVE MODALS
+  // =========================================================================
+  private openSpecialModal(
+    mountFn: (dlg: HTMLDialogElement, close: () => void) => () => void,
+    onCloseSave?: () => void,
+  ): void {
+    this.closeAllModals();
+    if (this.specialCleanup) {
+      this.specialCleanup();
+      this.specialCleanup = null;
+    }
+    if (this.specialDialog.open) {
+      this.specialDialog.close();
+    }
+    this.specialDialog.classList.remove('is-closing');
+    const closeSelf = () => {
+      if (this.specialDialog.open) {
+        void this.closeTopLayer(this.specialDialog);
+      }
+    };
+    this.specialCleanup = mountFn(this.specialDialog, closeSelf);
+    this.specialDialog.addEventListener(
+      'close',
+      () => {
+        if (this.specialCleanup) {
+          this.specialCleanup();
+          this.specialCleanup = null;
+        }
+        onCloseSave?.();
+      },
+      { once: true },
+    );
+    this.specialDialog.showModal();
+  }
+
+  openShellGameModal(
+    costTeeth: number,
+    onResolve: (won: boolean) => { headline: string; detail: string; color: string },
+    onCloseSave?: () => void,
+  ): void {
+    this.openSpecialModal(
+      (dlg, close) => mountShellGameModal(dlg, costTeeth, () => this.callbacks.onUiClick(), onResolve, close),
+      onCloseSave,
+    );
+  }
+
+  openFortuneWheelModal(
+    costTeeth: number,
+    rng: SeededRNG,
+    onResolve: (wedgeIndex: number) => { resultText: string; color: string; label: string },
+    onCloseSave?: () => void,
+  ): void {
+    this.openSpecialModal(
+      (dlg, close) => mountFortuneWheelModal(dlg, costTeeth, rng, () => this.callbacks.onUiClick(), onResolve, close),
+      onCloseSave,
+    );
+  }
+
+  openArcadeCabinetModal(
+    gameId: ArcadeGameId,
+    sound: SoundEngine,
+    onComplete: (result: ArcadeGameResult) => void,
+    onCloseSave?: () => void,
+    replayOptions?: { costTeeth: number; canAffordReplay: () => boolean; onPayReplay: () => boolean },
+  ): void {
+    this.openSpecialModal(
+      (dlg, close) => mountArcadeCabinetModal(dlg, gameId, sound, onComplete, close, replayOptions),
+      onCloseSave,
+    );
+  }
+
+  openPrizeCounterModal(
+    player: PlayerState,
+    onRedeem: (prizeId: ArcadePrizeId) => { ok: boolean; message: string; color: string },
+    onCloseSave?: () => void,
+  ): void {
+    this.openSpecialModal(
+      (dlg, close) => mountPrizeCounterModal(dlg, player, () => this.callbacks.onUiClick(), onRedeem, close),
+      onCloseSave,
+    );
+  }
+
+  openDonationCofferModal(
+    player: PlayerState,
+    machine: AltarMachine,
+    onDeposit: (amount: number) => { ok: boolean; message: string; jammedNow: boolean },
+    onCloseSave?: () => void,
+  ): void {
+    this.openSpecialModal(
+      (dlg, close) => mountDonationCofferModal(dlg, player, machine, () => this.callbacks.onUiClick(), onDeposit, close),
+      onCloseSave,
+    );
   }
 }

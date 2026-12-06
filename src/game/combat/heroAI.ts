@@ -1,3 +1,4 @@
+import { getGuildRankMeta } from '../../content/heroParties';
 import { angleBetween, clamp, dist } from '../../engine/math';
 import {
   Enemy,
@@ -42,14 +43,23 @@ export function updateHeroAI(
 ): void {
   const hs = h.heroState;
   if (!hs) return;
-  const lv = Math.min(4, Math.max(1, h.floorLevel));
+  const lv = clamp(h.floorLevel, 1, 8);
+  const rank = getGuildRankMeta(lv).rank;
   const hard = Boolean(ctx.floor.hardMode);
+  const hasOathBanner = ctx.room.enemies.some((o) => o.kind === 'guild_banner' && o.hp > 0);
+  hs.oathBuffActive = hasOathBanner;
+
   const blindWobble = h.blindTimer > 0 ? Math.sin(h.animTimer * 12) * 1.4 : 0;
-  const cadence = (1 + (lv - 1) * 0.14) * (hard ? 1.14 : 1);
-  const bulletScale = (1 + (lv - 1) * 0.08) * (hard ? 1.08 : 1);
-  const spd = h.speed * speedMult * (hs.enraged ? 1.38 : 1);
+  const hasteBoost = h.hasteTimer > 0 ? 1.32 : 1.0;
+  const oathSpdBoost = hasOathBanner ? 1.2 : 1.0;
+  const cadence = (1 + (lv - 1) * 0.085) * (hard ? 1.14 : 1) * hasteBoost;
+  const bulletScale = (1 + (lv - 1) * 0.05) * (hard ? 1.08 : 1);
+  const spd = h.speed * speedMult * (hs.enraged ? 1.38 : 1) * hasteBoost * oathSpdBoost;
 
   hs.radiantShieldTimer = Math.max(0, hs.radiantShieldTimer - dt);
+  if ((hs.bulwarkTimer ?? 0) > 0) {
+    hs.bulwarkTimer = Math.max(0, (hs.bulwarkTimer ?? 0) - dt);
+  }
   if (hs.vanishTimer > 0) {
     hs.vanishTimer = Math.max(0, hs.vanishTimer - dt);
   }
@@ -60,9 +70,29 @@ export function updateHeroAI(
   const allies = ctx.room.enemies.filter((o) => o.isHero && o.hp > 0 && o.id !== h.id);
 
   // =========================================================================
-  // 1. VANGUARD FIGHTER: Body-blocks for backline casters + Telegraphed Shield Charge!
+  // 1. VANGUARD FIGHTER: Body-blocks + Shield Charge + Rank 2+ BULWARK TAUNT!
   // =========================================================================
   if (h.kind === 'hero_fighter') {
+    if (hs.action === 'bulwark_taunt') {
+      // Plants tower shield toward player (-75% frontal dmg, 1.55x Flank Crit from behind!)
+      h.vx *= 0.72;
+      h.vy *= 0.72;
+      hs.bulwarkTimer = Math.max(hs.bulwarkTimer ?? 0, 0.15);
+      // Slowly tracks player so player can Dash/flank cleanly behind the shield arc!
+      const curA = hs.bulwarkAngle ?? toPlayerAng;
+      const diffA = Math.atan2(Math.sin(toPlayerAng - curA), Math.cos(toPlayerAng - curA));
+      hs.bulwarkAngle = curA + clamp(diffA, -1.05 * dt, 1.05 * dt);
+      hs.actionTimer -= dt;
+      if (Math.floor((hs.actionTimer + dt) / 0.85) !== Math.floor(hs.actionTimer / 0.85)) {
+        fireEnemyBolt(ctx, h.x, h.y, hs.bulwarkAngle, 146 * bulletScale, '#9cd0ff', '#ffffff', 4);
+      }
+      if (hs.actionTimer <= 0) {
+        hs.action = 'idle';
+        hs.bulwarkTimer = 0;
+        h.attackCooldown = Math.max(1.8, 2.8 - lv * 0.12);
+      }
+      return;
+    }
     if (hs.action === 'charge_windup') {
       h.vx *= 0.78;
       h.vy *= 0.78;
@@ -110,14 +140,26 @@ export function updateHeroAI(
       dToPlayer < 210 &&
       hasClearGroundedPath(ctx.room, h.x, h.y, ctx.player.x, ctx.player.y, h.radius)
     ) {
-      hs.action = 'charge_windup';
-      hs.actionTimer = 0.52;
-      hs.maxActionTimer = 0.52;
-      hs.aimAngle = toPlayerAng + blindWobble;
-      hs.targetX = clamp(ctx.player.x, ROOM_OFFSET_X + 20, ROOM_OFFSET_X + ROOM_INNER_W - 20);
-      hs.targetY = clamp(ctx.player.y, ROOM_OFFSET_Y + 20, ROOM_OFFSET_Y + ROOM_INNER_H - 20);
-      ctx.sound.playBossTelegraph('charge');
-      ctx.particles.spawnText(h.x, h.y - 18, 'SHIELD CHARGE!', '#8ac6ff', 0.65);
+      hs.subTick++;
+      if (rank >= 2 && hs.subTick % 2 === 0) {
+        hs.action = 'bulwark_taunt';
+        hs.actionTimer = 2.6;
+        hs.maxActionTimer = 2.6;
+        hs.bulwarkTimer = 2.6;
+        hs.bulwarkAngle = toPlayerAng;
+        ctx.sound.playShieldBlock(true);
+        ctx.particles.spawnShockwave(h.x, h.y, 32, '#78b4ff', 0.26);
+        ctx.particles.spawnText(h.x, h.y - 20, 'BULWARK TAUNT!', '#9cd0ff', 0.85);
+      } else {
+        hs.action = 'charge_windup';
+        hs.actionTimer = 0.52;
+        hs.maxActionTimer = 0.52;
+        hs.aimAngle = toPlayerAng + blindWobble;
+        hs.targetX = clamp(ctx.player.x, ROOM_OFFSET_X + 20, ROOM_OFFSET_X + ROOM_INNER_W - 20);
+        hs.targetY = clamp(ctx.player.y, ROOM_OFFSET_Y + 20, ROOM_OFFSET_Y + ROOM_INNER_H - 20);
+        ctx.sound.playBossTelegraph('charge');
+        ctx.particles.spawnText(h.x, h.y - 18, 'SHIELD CHARGE!', '#8ac6ff', 0.65);
+      }
     }
     return;
   }
@@ -172,9 +214,31 @@ export function updateHeroAI(
   }
 
   // =========================================================================
-  // 3. ARCANE WIZARD: Floor-Telegraphed Fireball Meteor Circles + Magic Missiles!
+  // 3. ARCANE WIZARD: Meteor Circles + Magic Missiles + Rank 2+ ARCANE HASTE TETHER!
   // =========================================================================
   if (h.kind === 'hero_wizard') {
+    if (hs.action === 'haste_tether') {
+      h.vx *= 0.82;
+      h.vy *= 0.82;
+      const target = ctx.room.enemies.find((o) => o.id === hs.hasteTargetId && o.hp > 0);
+      if (!target) {
+        hs.action = 'idle';
+        hs.hasteTargetId = undefined;
+        h.attackCooldown = 1.4;
+        return;
+      }
+      target.hasteTimer = Math.max(target.hasteTimer, 2.4);
+      hs.actionTimer -= dt;
+      if (hs.actionTimer <= 0) {
+        target.hasteTimer = Math.max(target.hasteTimer, 4.2);
+        ctx.particles.spawnShockwave(target.x, target.y, 26, '#c77dff', 0.24);
+        ctx.particles.spawnText(target.x, target.y - 20, 'HASTED!', '#d8a6ff', 0.75);
+        hs.action = 'idle';
+        hs.hasteTargetId = undefined;
+        h.attackCooldown = Math.max(1.7, 2.5 - lv * 0.1);
+      }
+      return;
+    }
     if (hs.action === 'meteor_cast') {
       h.vx *= 0.82;
       h.vy *= 0.82;
@@ -205,7 +269,19 @@ export function updateHeroAI(
 
     if (h.attackCooldown <= 0) {
       hs.subTick++;
-      if (hs.subTick % 2 === 1 || !hasLos) {
+      const hasteCandidate =
+        rank >= 2 && hs.subTick % 3 === 0
+          ? allies.find((a) => a.heroState?.role === 'frontline' && a.hasteTimer < 1.2) ?? allies[0]
+          : undefined;
+      if (hasteCandidate) {
+        hs.action = 'haste_tether';
+        hs.actionTimer = 1.85;
+        hs.maxActionTimer = 1.85;
+        hs.hasteTargetId = hasteCandidate.id;
+        hasteCandidate.hasteTimer = Math.max(hasteCandidate.hasteTimer, 3.0);
+        ctx.sound.playHeroCue('heal');
+        ctx.particles.spawnText(h.x, h.y - 20, 'ARCANE HASTE!', '#c77dff', 0.8);
+      } else if (hs.subTick % 2 === 1 || !hasLos) {
         hs.action = 'meteor_cast';
         hs.actionTimer = 0.95;
         hs.maxActionTimer = 0.95;
@@ -233,9 +309,44 @@ export function updateHeroAI(
   }
 
   // =========================================================================
-  // 4. SUN CLERIC: Visible Golden Healing Beam + Radiant Wards (Countered by Antimagic Cone!)
+  // 4. SUN CLERIC: Healing Beam + Radiant Wards + Rank 3+ (Tier V+) REVIVE CHANNEL!
   // =========================================================================
   if (h.kind === 'hero_cleric') {
+    if (hs.action === 'revive_channel') {
+      h.vx *= 0.8;
+      h.vy *= 0.8;
+      const fallen = ctx.room.enemies.find((o) => o.id === hs.reviveTargetId && o.isHero && o.hp <= 0);
+      if (!fallen) {
+        hs.action = 'idle';
+        hs.reviveTargetId = undefined;
+        h.attackCooldown = 1.6;
+        return;
+      }
+      hs.actionTimer -= dt;
+      if (Math.random() < 0.35) {
+        ctx.particles.spawnBurst(fallen.x, fallen.y, 2, '#fff29c', 12, 42, 0.16, 0.38, 2);
+      }
+      if (hs.actionTimer <= 0) {
+        fallen.hp = Math.max(1, Math.round(fallen.maxHp * 0.5));
+        fallen.recentDamageTaken = 0;
+        fallen.spawnTimer = 0.25;
+        fallen.hitFlash = 0;
+        if (fallen.heroState) {
+          fallen.heroState.revivedOnce = true;
+          fallen.heroState.action = 'idle';
+          fallen.heroState.radiantShieldTimer = 2.6;
+        }
+        ctx.sound.playPickup(true);
+        ctx.shake = Math.max(ctx.shake, 4.5);
+        ctx.particles.spawnShockwave(fallen.x, fallen.y, 48, '#ffe873', 0.34);
+        ctx.particles.spawnBurst(fallen.x, fallen.y, 20, '#fff29c', 25, 110, 0.2, 0.5, 2.5);
+        ctx.particles.spawnText(fallen.x, fallen.y - 24, `${fallen.heroState?.shortTag ?? 'HERO'} REVIVED!`, '#fff29c', 1.15);
+        hs.action = 'idle';
+        hs.reviveTargetId = undefined;
+        h.attackCooldown = 3.2;
+      }
+      return;
+    }
     if (hs.action === 'heal_channel') {
       h.vx *= 0.84;
       h.vy *= 0.84;
@@ -287,6 +398,21 @@ export function updateHeroAI(
     h.vy += (Math.sin(moveAng) * spd - h.vy) * Math.min(1, dt * 4.5);
 
     if (h.attackCooldown <= 0) {
+      // Rank 3+ (Tier V–VIII): Prioritize resurrecting a fallen Guildmate if one lies in the room!
+      const fallenAlly =
+        rank >= 3
+          ? ctx.room.enemies.find((o) => o.isHero && o.id !== h.id && o.hp <= 0 && !o.heroState?.revivedOnce)
+          : undefined;
+      if (fallenAlly) {
+        hs.action = 'revive_channel';
+        hs.actionTimer = 3.5;
+        hs.maxActionTimer = 3.5;
+        hs.reviveTargetId = fallenAlly.id;
+        ctx.sound.playHeroCue('heal');
+        ctx.particles.spawnShockwave(h.x, h.y, 34, '#fff29c', 0.28);
+        ctx.particles.spawnText(h.x, h.y - 22, `REVIVING ${fallenAlly.heroState?.shortTag ?? 'ALLY'}!`, '#fff29c', 1.0);
+        return;
+      }
       const healCandidates = [...allies, h].filter((a) => a.hp > 0 && a.hp / a.maxHp < 0.88);
       healCandidates.sort((a, b) => a.hp / a.maxHp - b.hp / b.maxHp);
       const wounded = healCandidates[0];
@@ -385,6 +511,27 @@ export function updateHeroAI(
         if (lv >= 3) {
           fireEnemyBolt(ctx, h.x, h.y, hs.aimAngle - 0.08, snipeSpd * 0.96, '#ffe873', '#ffffff', 3.5);
           fireEnemyBolt(ctx, h.x, h.y, hs.aimAngle + 0.08, snipeSpd * 0.96, '#ffe873', '#ffffff', 3.5);
+        }
+        // Rank 3+ (Tier V–VIII): Wildwood Ranger scatters steel Caltrop Snare Traps onto the floor!
+        if (rank >= 3) {
+          const existingCaltrops = ctx.pools.filter((pl) => pl.kind === 'caltrop').length;
+          if (existingCaltrops < 3) {
+            const tx = clamp(h.x + Math.cos(hs.aimAngle) * 44, ROOM_OFFSET_X + 26, ROOM_OFFSET_X + ROOM_INNER_W - 26);
+            const ty = clamp(h.y + Math.sin(hs.aimAngle) * 44, ROOM_OFFSET_Y + 26, ROOM_OFFSET_Y + ROOM_INNER_H - 26);
+            ctx.pools.push({
+              x: tx,
+              y: ty,
+              radius: 20,
+              kind: 'caltrop',
+              life: 7.5,
+              maxLife: 7.5,
+              damagePerSec: 1,
+              fromPlayer: false,
+              tickTimer: 0.25,
+            });
+            ctx.particles.spawnBurst(tx, ty, 7, '#cfd8e6', 20, 65, 0.14, 0.3, 2);
+            ctx.particles.spawnText(tx, ty - 14, 'CALTROPS!', '#d8e3f0', 0.7);
+          }
         }
         ctx.particles.spawnBurst(h.x, h.y, 6, '#c7ff73', 20, 70, 0.12, 0.25, 2);
         hs.action = 'idle';

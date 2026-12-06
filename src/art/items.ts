@@ -1142,6 +1142,167 @@ function buildRelicSprites(): Record<string, HTMLCanvasElement> {
     { K: INK, y: '#fff099', g: '#d99a26', d: '#2a1f36', c: '#78f5ff', w: '#ffffff' },
   );
 
+  // 47. Quarter-Fed Cornea (ARCADE) — Brass arcade coin-slot grafted with a gleaming gold tooth-coin
+  relics.quarter_cornea = bake(
+    [
+      '....KKKKKKKK....',
+      '..KKyyyyyyyyKK..',
+      '.KyyggwwwwggyyK.',
+      '.KygKKddddKKgyK.',
+      'KygKddKKKKddKgyK',
+      'KygKdKywwyKdKgyK',
+      'KygKdKyggyKdKgyK',
+      'KygKdKywwyKdKgyK',
+      'KygKdKyggyKdKgyK',
+      'KygKddKKKKddKgyK',
+      '.KygKKddddKKgyK.',
+      '.KyyggggggggyyK.',
+      '..KKyyyyyyyyKK..',
+      '....KKKKKKKK....',
+      '................',
+      '................',
+    ],
+    { K: INK, y: '#ffe880', g: '#d99a26', d: '#3d2438', w: '#ffffff' },
+  );
+
+  // 48. High-Score Monocle (ARCADE) — Glowing CRT teal phosphor targeting monocle with gold ribbon
+  relics.highscore_monocle = bake(
+    [
+      '....KKKKKKKK....',
+      '..KKggggggggKK..',
+      '.KgddccccccddgK.',
+      '.KgdccwwwwccdgK.',
+      'KgdccwKccKwccdgK',
+      'KgdcwKccccKwcdgK',
+      'KgdcwKcwwcKwcdgK',
+      'KgdcwKccccKwcdgK',
+      'KgdccwKccKwccdgK',
+      '.KgdccccccccdgK.',
+      '.KgddccccccddgK.',
+      '..KKgggggggyKK..',
+      '....KKKKKKKyK...',
+      '..........KyyK..',
+      '...........KK...',
+      '................',
+    ],
+    { K: INK, g: '#e0ad42', y: '#ffe880', d: '#16383d', c: '#6ef0d4', w: '#ffffff' },
+  );
+
+  // 49. Pinball Bumper Iris (ARCADE) — Neon magenta-and-gold spring-loaded ricochet bumper orb
+  relics.pinball_iris = bake(
+    [
+      '....KKKKKKKK....',
+      '..KKppppppppKK..',
+      '.KppyywwwwyyppK.',
+      '.KpyppKKKKppyK..',
+      'KpypKKwwwwKKpypK',
+      'KppKwwppppwwKppK',
+      'KppKwpKyyKpwKppK',
+      'KppKwpKwwKpwKppK',
+      'KppKwwppppwwKppK',
+      'KpypKKwwwwKKpypK',
+      '.KpyppKKKKppyK..',
+      '.KppyyyyyyyyppK.',
+      '..KKppppppppKK..',
+      '....KKKKKKKK....',
+      '................',
+      '................',
+    ],
+    { K: INK, p: '#ff5eb8', y: '#ffe066', w: '#ffffff' },
+  );
+
+  // 50. Pixelated Afterglow (ARCADE) — 8-bit cyan CRT trail-eye with trailing glowing pixel squares
+  relics.pixel_afterglow = bake(
+    [
+      '................',
+      '..KK....KKKKKK..',
+      '.KccK..KccccccK.',
+      '..KK..KcwwwwwwcK',
+      '.....KcwccKKccwK',
+      '.KK..KcwKKwwKcwK',
+      'KbbK.KcwKKwwKcwK',
+      '.KK..KcwccKKccwK',
+      '.....KcwwwwwwcK.',
+      '..KK..KccccccK..',
+      '.KccK..KKKKKK...',
+      '..KK............',
+      '....KK..........',
+      '...KbbK.........',
+      '....KK..........',
+      '................',
+    ],
+    { K: INK, c: '#5ce1ff', b: '#9c78ff', w: '#ffffff' },
+  );
+
+  // 51. Vault-Lord's Signet (TREASURY 500T) — Heavy royal gold seal-ring crowned with a fiery ruby eye
+  relics.vault_lord_signet = bake(
+    [
+      '....KKKKKKKK....',
+      '...KyyyyyyyyK...',
+      '..KyggKKKKggyK..',
+      '.KygKrrrrrrKgyK.',
+      '.KygKrwwwwrKgyK.',
+      '.KygKrwKKwrKgyK.',
+      '.KygKrwwwwrKgyK.',
+      '.KygKrrrrrrKgyK.',
+      '..KyggKKKKggyK..',
+      '..KyyggggggyyK..',
+      '...KygK..KgyK...',
+      '...KygK..KgyK...',
+      '...KggKKKKggK...',
+      '....KyyyyyyK....',
+      '.....KKKKKK.....',
+      '................',
+    ],
+    { K: INK, y: '#fff099', g: '#d99a26', r: '#ff5938', w: '#ffffff' },
+  );
+
+  // 52. Bounty Hunter's Monocle (SECRET BOSS: ALDRIC) — Royal azure-gold guild monocle with crosshair glint & gold chain
+  relics.bounty_hunters_monocle = bake(
+    [
+      '....KKKKKKKK....',
+      '..KKyyyyyyyyKK..',
+      '.KyyggbbbbggyyK.',
+      '.KygbbwbbbwbgyK.',
+      'KygbbbwKbbwbbgyK',
+      'KygbbbKKKbbwbgyK',
+      'KygbKKwKwKKbbgyK',
+      'KygbbbKKKbbbbgyK',
+      'KygbbbbKbbbbbgyK',
+      '.KygbbbbbbbbgyK.',
+      '.KyyggbbbbggyyK.',
+      '..KKyyyyyyyyyK..',
+      '....KKKKKKKKygK.',
+      '...........KgyK.',
+      '............KyyK',
+      '.............KK.',
+    ],
+    { K: INK, y: '#ffe880', g: '#c98f26', b: '#4c98e8', w: '#ffffff' },
+  );
+
+  // 53. Mind-Flayer Tentacle Crown (SECRET BOSS: XYRATH) — Coiling violet-magenta illithid tentacles cradling a glowing brine eye
+  relics.illithid_crown = bake(
+    [
+      '..KK..KKKK..KK..',
+      '.KmmKKppppKKmmK.',
+      '.KmppKccccKppmK.',
+      '..KppKcwwcKppK..',
+      '..KppKcwKcKppK..',
+      '.KmppKccccKppmK.',
+      'KmmpppKKKKpppmmK',
+      'Kmppppmmmmppppmk'.replace('k', 'K'),
+      'KmmppppppppppmmK',
+      '.KKmppmKKmppmKK.',
+      '..KmpK.KK.KpmK..',
+      '.KmppK....KppmK.',
+      '.KmpK......KpmK.',
+      '..KK..KmmK..KK..',
+      '......KppK......',
+      '.......KK.......',
+    ],
+    { K: INK, m: '#8c2485', p: '#e85ce0', c: '#4ff2dc', w: '#ffffff' },
+  );
+
   return relics;
 }
 

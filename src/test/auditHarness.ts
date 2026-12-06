@@ -1,5 +1,11 @@
 import { getEnemyAtlas } from '../art/enemiesArt';
+import { getNpcAtlas } from '../art/npcsArt';
+import { getBiome, SECRET_BIOMES } from '../art/palette';
+import { getBiomeTileset } from '../art/tileset';
+import { hasCustomSpecialInterior } from '../art/specialRoomInteriors';
+import { getSpecialRoomsArt } from '../art/specialRoomsArt';
 import { ENEMY_ARCHETYPES, FLOOR_BOSSES, spawnEnemy } from '../content/enemies';
+import { getGuildRankMeta, getHeroPartyIntroQuip, rollHeroPartyPlan } from '../content/heroParties';
 import {
   ALL_CENTRAL_LENS_IDS,
   ALL_EYE_IDS,
@@ -8,8 +14,10 @@ import {
   EYE_DEFINITIONS,
   SYNERGY_RULES,
 } from '../content/eyes';
+import { ALL_NPC_IDS, getNpcDialogueLine, UNDERDARK_NPCS } from '../content/npcs';
 import { RELICS } from '../content/relics';
 import { ALL_SCROLL_IDS, SCROLL_DEFINITIONS } from '../content/scrolls';
+import { ALL_ARCADE_GAMES, ARCADE_EXCLUSIVE_RELIC_IDS, TREASURY_MILESTONES } from '../content/treasury';
 import { COMPLETION_MARK_DEFS, getUnlockForReward, UNLOCK_DEFINITIONS } from '../content/unlocks';
 import { BEHOLDER_VARIANTS } from '../content/variants';
 import { SoundEngine } from '../engine/audio';
@@ -33,6 +41,15 @@ import {
   previewEyeSwapSynergies,
   updatePlayerMovement,
 } from '../game/beholder';
+import { startArcadeMinigame } from '../game/arcadeMinigames';
+import {
+  depositToDonationCoffer,
+  FORTUNE_WHEEL_WEDGES,
+  redeemArcadePrize,
+  resolveFortuneWheel,
+  resolveShellGameResult,
+  spinOcularSlot,
+} from '../game/casino';
 import {
   activateCentralEye,
   CombatContext,
@@ -43,13 +60,24 @@ import {
   updateCombat,
   useHeldScroll,
 } from '../game/combat';
-import { breakTile, damageEnemy, detonateBrazier, explodeBomb, hitPlayer, popSporeBulb } from '../game/combat/damage';
+import {
+  applyCalcifyOrPetrify,
+  breakTile,
+  damageEnemy,
+  detonateBrazier,
+  explodeBomb,
+  hitPlayer,
+  popSporeBulb,
+} from '../game/combat/damage';
 import { checkRoomClear, updatePickupsAndPedestals, updateRoomHazardsAndArena } from '../game/combat/interactions';
 import { fireEnemyBolt, spawnPlayerProjectile } from '../game/combat/projectiles';
+import { fireEyeFromSlot } from '../game/combat/weapons';
 import {
   buildEncounterPlan,
+  createPactRoom,
   EncounterArchetype,
   generateFloor,
+  generateSecretFloor,
   getFloorEnemyPool,
   LootPoolState,
   makePedestal,
@@ -117,6 +145,23 @@ export interface VariantAuditMetric {
   error?: string;
 }
 
+export interface TierTelemetryRow {
+  tier: number;
+  biomeName: string;
+  rooms: number;
+  reliquaries: number;
+  specialRooms: string;
+  teethEarned: number;
+  teethSpent: number;
+  netTeethCarry: number;
+  equippedEyes: number;
+  estPlayerDps: number;
+  bossName: string;
+  bossHp: number;
+  estBossTtkSec: number;
+  flag: 'OK' | 'WARN';
+}
+
 export interface FullAuditReport {
   timestamp: string;
   durationMs: number;
@@ -126,6 +171,7 @@ export interface FullAuditReport {
   assertions: AuditAssertionResult[];
   eyeMetrics: EyeAuditMetric[];
   variantMetrics: VariantAuditMetric[];
+  tierTelemetry: TierTelemetryRow[];
 }
 
 function createSilentSound(): SoundEngine {
@@ -556,7 +602,9 @@ function benchmarkAllEyes(): EyeAuditMetric[] {
         if (dummy.hexTimer > 0) statuses.add('Hex');
         if (dummy.stasisTimer > 0) statuses.add('Stasis');
         if (dummy.armorMeltTimer > 0) statuses.add('Melt');
-        if (dummy.petrifiedTimer > 0 || dummy.calcify > 0) statuses.add('Calcify');
+        if (dummy.petrifiedTimer > 0 || (dummy.brittleTimer ?? 0) > 0 || (dummy.petrifyStacks ?? 0) > 0 || dummy.calcify > 0) {
+          statuses.add('Calcify');
+        }
         if (dummy.charmedTimer > 0) statuses.add('Charm');
         if ((dummy.gildedTimer ?? 0) > 0) statuses.add('Gilded');
         if ((dummy.parasiteTimer ?? 0) > 0) statuses.add('Parasite');
@@ -1347,14 +1395,14 @@ function auditProgressionAndUnlocks(): AuditAssertionResult[] {
     const idSet = new Set(UNLOCK_DEFINITIONS.map((u) => u.id));
     const rewardKeySet = new Set(UNLOCK_DEFINITIONS.map((u) => `${u.rewardType}:${u.rewardId}`));
     const catalogOk =
-      UNLOCK_DEFINITIONS.length === 58 &&
+      UNLOCK_DEFINITIONS.length === 60 &&
       idSet.size === UNLOCK_DEFINITIONS.length &&
       rewardKeySet.size === UNLOCK_DEFINITIONS.length &&
       COMPLETION_MARK_DEFS.length === 8;
     out.push({
       id: 'prog_catalog_integrity',
       category: 'progression',
-      label: 'Unlock catalog defines 58 unique secrets (49 v2.0 + 9 v3.0) and 8 Completion Marks (incl. Hard Mode)',
+      label: 'Unlock catalog defines 60 unique secrets (49 v2.0 + 9 v3.0 + 2 v4.0 Secret Boss Relics) and 8 Completion Marks',
       passed: catalogOk,
       detail: `unlocks=${UNLOCK_DEFINITIONS.length}, uniqueIds=${idSet.size}, uniqueRewards=${rewardKeySet.size}, marks=${COMPLETION_MARK_DEFS.length}`,
     });
@@ -1371,7 +1419,9 @@ function auditProgressionAndUnlocks(): AuditAssertionResult[] {
       ALL_EYE_IDS.filter((id) => !getUnlockForReward('eye', id)).every((id) => progression.isEyeUnlocked(id)) &&
       ALL_CENTRAL_LENS_IDS.filter((id) => !getUnlockForReward('lens', id)).every((id) => progression.isLensUnlocked(id)) &&
       ALL_SCROLL_IDS.filter((id) => !getUnlockForReward('scroll', id)).every((id) => progression.isScrollUnlocked(id)) &&
-      RELICS.filter((r) => !getUnlockForReward('relic', r.id)).every((r) => progression.isRelicUnlocked(r.id));
+      RELICS.filter((r) => !getUnlockForReward('relic', r.id) && r.id !== 'vault_lord_signet').every((r) =>
+        progression.isRelicUnlocked(r.id),
+      );
     const allV2Locked = UNLOCK_DEFINITIONS.every((u) => !progression.isRewardUnlocked(u.rewardType, u.rewardId));
     const testRng = new SeededRNG('POOL-GATE');
     const poolState: LootPoolState = { seenEyes: new Set(), seenRelics: new Set(), seenLenses: new Set() };
@@ -1398,16 +1448,17 @@ function auditProgressionAndUnlocks(): AuditAssertionResult[] {
       detail: `dashStarters=${dashStartersOpen}, starters=${startersUnlocked}, allSecretsLocked=${allV2Locked}, poolGated=${poolGated}`,
     });
 
-    // 3. Depth reach, Boss defeats, Flawless boss & Toast queue
-    progression.recordEvent({ type: 'floor_reached', floor: 6, variantId: 'oculus' });
+    // 3. Flawless floor, Boss mastery, Flawless boss & Toast queue
+    progression.recordEvent({ type: 'floor_cleared_flawless', floor: 1, variantId: 'oculus' });
     progression.recordEvent({ type: 'boss_slain', kind: 'boss_matriarch', floor: 2, variantId: 'oculus', flawless: true });
     progression.recordEvent({ type: 'boss_slain', kind: 'boss_ignis', floor: 4, variantId: 'oculus', flawless: false });
-    progression.recordEvent({ type: 'boss_slain', kind: 'boss_xylos', floor: 6, variantId: 'oculus', flawless: false });
+    progression.recordEvent({ type: 'boss_slain', kind: 'boss_xylos', floor: 6, variantId: 'oculus', flawless: true });
     const oculusMarks = progression.getMarksForVariant('oculus');
     const firstToast = progression.popNextUnlockToast();
     const depthBossOk =
       progression.isRewardUnlocked('relic', 'chromatic_lens') &&
       progression.isRewardUnlocked('character', 'mycelia') &&
+      progression.isRewardUnlocked('eye', 'parasite') &&
       progression.isRewardUnlocked('eye', 'abyss_maw') &&
       oculusMarks.depth2 &&
       oculusMarks.depth4 &&
@@ -1417,16 +1468,16 @@ function auditProgressionAndUnlocks(): AuditAssertionResult[] {
     out.push({
       id: 'prog_depth_boss_marks',
       category: 'progression',
-      label: 'Depth milestones & boss kills unlock rewards, stamp Completion Marks, and queue toasts',
+      label: 'Flawless floors & Boss mastery unlock rewards, stamp Completion Marks, and queue toasts',
       passed: depthBossOk,
       detail: `mycelia=${progression.isRewardUnlocked('character', 'mycelia')}, abyssMaw=${progression.isRewardUnlocked('eye', 'abyss_maw')}, firstToast=${firstToast?.id ?? 'none'}`,
     });
 
-    // 4. Multi-character Victories, Hero Party & Pact Master
+    // 4. Multi-character Victories, Hero Parties (3x) & Pact Master
     progression.recordEvent({ type: 'victory', variantId: 'oculus' });
     progression.recordEvent({ type: 'victory', variantId: 'cindermaw' });
     progression.recordEvent({ type: 'victory', variantId: 'oracle' });
-    progression.recordEvent({ type: 'hero_party_slain', variantId: 'oculus' });
+    for (let k = 0; k < 3; k++) progression.recordEvent({ type: 'hero_party_slain', variantId: 'oculus' });
     progression.recordEvent({ type: 'pact_deal_taken', runPactDeals: 3, variantId: 'oculus' });
     const m2 = progression.getMarksForVariant('oculus');
     const victoryMarksOk =
@@ -1436,19 +1487,21 @@ function auditProgressionAndUnlocks(): AuditAssertionResult[] {
       progression.isRewardUnlocked('character', 'unblinking') &&
       progression.isRewardUnlocked('eye', 'seraph') &&
       progression.isRewardUnlocked('relic', 'demon_iris_pact') &&
+      progression.isRewardUnlocked('relic', 'kinetic_iris') &&
       progression.isRewardUnlocked('lens', 'paradox_collapse');
     out.push({
       id: 'prog_victories_and_marks',
       category: 'progression',
-      label: '3-character Victories, Hero Party & 3-Pact Run unlock Unblinking, Seraph, and all 7 Marks',
+      label: '3-character Victories, 3 Hero Parties & 3-Pact Run unlock Unblinking, Seraph, Kinetic Reload & Marks',
       passed: victoryMarksOk,
       detail: `unblinking=${progression.isRewardUnlocked('character', 'unblinking')}, totalMarks=${progression.getTotalCompletionMarksCount()}`,
     });
 
-    // 5. Mastery & Economy unlocks (Teeth, Mimic, Wheel Synergies/T3/8-Eyes)
-    progression.recordEvent({ type: 'teeth_updated', teeth: 25 });
+    // 5. Mastery & Economy unlocks (55+ Teeth hoard, 2 Mimics, 8-stalk / T3 / 4-synergy Wheel)
+    progression.recordEvent({ type: 'teeth_updated', teeth: 55 });
     progression.recordEvent({ type: 'enemy_kill', kind: 'chest_mimic', floor: 2 });
-    progression.recordEvent({ type: 'wheel_updated', equippedCount: 8, synergyCount: 3, hasTier3: true });
+    progression.recordEvent({ type: 'enemy_kill', kind: 'chest_mimic', floor: 3 });
+    progression.recordEvent({ type: 'wheel_updated', equippedCount: 8, synergyCount: 4, hasTier3: true });
     const masteryOk =
       progression.isRewardUnlocked('eye', 'midas') &&
       progression.isRewardUnlocked('character', 'mimic_maw') &&
@@ -1459,15 +1512,17 @@ function auditProgressionAndUnlocks(): AuditAssertionResult[] {
     out.push({
       id: 'prog_mastery_and_mimic',
       category: 'progression',
-      label: 'Teeth hoard, Mimic kill, and 8-stalk/T3/3-synergy wheel unlock Mastery secrets',
+      label: '55+ Teeth hoard, 2 Mimic kills & 8-stalk/T3/4-synergy wheel unlock Mastery secrets',
       passed: masteryOk,
       detail: `mimicMaw=${progression.isRewardUnlocked('character', 'mimic_maw')}, unlocked=${progression.getUnlockedCount()}/${UNLOCK_DEFINITIONS.length}`,
     });
 
-    // 5b. v3.0 Dash & Minion milestone secrets unlock cleanly via dash_used / minion_summoned events
-    for (let k = 0; k < 150; k++) progression.recordEvent({ type: 'dash_used' });
-    for (let k = 0; k < 12; k++) progression.recordEvent({ type: 'minion_summoned' });
-    progression.recordEvent({ type: 'floor_reached', floor: 4, variantId: 'specter' });
+    // 5b. Curated Dash, Arena, Minion & Hard Mode milestone secrets unlock cleanly
+    for (let k = 0; k < 500; k++) progression.recordEvent({ type: 'dash_used' });
+    for (let k = 0; k < 30; k++) progression.recordEvent({ type: 'minion_summoned' });
+    for (let k = 0; k < 5; k++) progression.recordEvent({ type: 'arena_cleared' });
+    progression.recordEvent({ type: 'floor_reached', floor: 6, variantId: 'specter' });
+    progression.recordEvent({ type: 'victory', variantId: 'oculus', hardMode: true });
     const v3SecretsOk =
       progression.isRewardUnlocked('relic', 'strider_tendon') &&
       progression.isRewardUnlocked('relic', 'static_capacitor') &&
@@ -1475,13 +1530,14 @@ function auditProgressionAndUnlocks(): AuditAssertionResult[] {
       progression.isRewardUnlocked('relic', 'cinder_thrusters') &&
       progression.isRewardUnlocked('relic', 'afterimage_lens') &&
       progression.isRewardUnlocked('relic', 'phantom_membrane') &&
+      progression.isRewardUnlocked('relic', 'glass_cannon_pact') &&
       progression.isRewardUnlocked('scroll', 'scroll_necromancy');
     out.push({
       id: 'prog_v3_dash_and_minion_secrets',
       category: 'progression',
-      label: 'v3.0 Dash & Minion milestones unlock Dash Relics, Phantom Membrane & Scroll of the Ossuary',
+      label: 'Curated Dash, Arena, Minion & Hard Mode feats unlock Dash Relics, Shattered Prism & Ossuary Scroll',
       passed: v3SecretsOk,
-      detail: `v3Unlocked=${v3SecretsOk}, totalUnlocked=${progression.getUnlockedCount()}/${UNLOCK_DEFINITIONS.length}`,
+      detail: `curatedUnlocked=${v3SecretsOk}, totalUnlocked=${progression.getUnlockedCount()}/${UNLOCK_DEFINITIONS.length}`,
     });
 
     // 6. Sandbox Unlock-All toggle overrides locks cleanly without dirtying earned count
@@ -2608,6 +2664,1626 @@ function auditBestiaryWave2AndTuning(): AuditAssertionResult[] {
   return out;
 }
 
+function auditV4Phase1Balance(): AuditAssertionResult[] {
+  const out: AuditAssertionResult[] = [];
+
+  // 1. CC Diminishing Returns, Stone Immunity & Boss/Hero Brittle Stone (NEVER freeze Boss/Hero AI!)
+  try {
+    const { ctx } = createTestContext('oculus', 4, 'V4-CC-DR');
+    ctx.player.stats.luck = -10;
+    ctx.player.invulnTimer = 10;
+    const mob = spawnEnemy('crawler', ROOM_OFFSET_X + 180, ROOM_OFFSET_Y + 110, 4, 'none', ctx.rng);
+    const boss = spawnEnemy('boss_ignis', ROOM_OFFSET_X + 260, ROOM_OFFSET_Y + 110, 4, 'none', ctx.rng);
+    const hero = spawnEnemy('hero_fighter', ROOM_OFFSET_X + 320, ROOM_OFFSET_Y + 110, 4, 'none', ctx.rng);
+    for (const e of [mob, boss, hero]) {
+      e.spawnTimer = 0;
+    }
+    ctx.room.enemies = [mob, boss, hero];
+
+    const mobHit1 = applyCalcifyOrPetrify(ctx, mob, 100, true);
+    const mobPetrified = mobHit1 && mob.petrifiedTimer >= 3.0 && (mob.ccImmunityTimer ?? 0) > 6.0;
+    mob.petrifiedTimer = 0; // Even once petrify ends, immunity window MUST block immediate re-petrify!
+    const mobImmuneBlocked = !applyCalcifyOrPetrify(ctx, mob, 100, true);
+
+    // Boss & Hero: trigger BRITTLE STONE (+25% dmg, 0 petrifiedTimer, 7s immunity, AI keeps acting!)
+    const bossHp0 = boss.hp;
+    damageEnemy(ctx, boss, 40, '#fff', 0, 0, 'amber');
+    const baseHitDmg = bossHp0 - boss.hp;
+    boss.recentDamageTaken = 0; // Reset burst armor window to compare Brittle 1.25x cleanly
+    const bossBrittleApplied = applyCalcifyOrPetrify(ctx, boss, 100, true);
+    const bossHpBeforeBrittleHit = boss.hp;
+    damageEnemy(ctx, boss, 40, '#fff', 0, 0, 'amber');
+    const brittleHitDmg = bossHpBeforeBrittleHit - boss.hp;
+    const bossNeverFrozen =
+      bossBrittleApplied &&
+      boss.petrifiedTimer === 0 &&
+      (boss.brittleTimer ?? 0) >= 2.5 &&
+      (boss.ccImmunityTimer ?? 0) >= 6.9 &&
+      !applyCalcifyOrPetrify(ctx, boss, 100, true) &&
+      brittleHitDmg >= Math.round(baseHitDmg * 1.2);
+
+    // Step 0.4s: Brittle boss must still advance AI timers / move (NOT frozen!)
+    const bossStartX = boss.x;
+    const bossStartCd = boss.attackCooldown;
+    stepSimulation(ctx, 0.4, false, [], 1 / 60, 0);
+    const bossStillActive = boss.x !== bossStartX || boss.attackCooldown < bossStartCd;
+
+    const heroBrittleApplied = applyCalcifyOrPetrify(ctx, hero, 100, true);
+    const heroNeverFrozen = heroBrittleApplied && hero.petrifiedTimer === 0 && (hero.brittleTimer ?? 0) >= 2.5;
+
+    out.push({
+      id: 'v4_cc_diminishing_returns',
+      category: 'boss',
+      label: 'v4.0 CC Diminishing Returns & Boss/Hero Brittle Stone (+25% dmg, 7s immunity, never freezes AI)',
+      passed: mobPetrified && mobImmuneBlocked && bossNeverFrozen && bossStillActive && heroNeverFrozen,
+      detail: `mobDR=${mobPetrified && mobImmuneBlocked}, bossDmg=${baseHitDmg}->${brittleHitDmg}, bossActive=${bossStillActive}, heroBrittle=${heroNeverFrozen}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v4_cc_diminishing_returns',
+      category: 'boss',
+      label: 'v4.0 CC Diminishing Returns & Brittle Stone',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  // 2. Gravity Black Hole Active Cap (1 well per slot) & Mass-Weighted Pull Resistance
+  try {
+    const { ctx } = createTestContext('oculus', 4, 'V4-GRAV-CAP');
+    ctx.player.invulnTimer = 10;
+    const cx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
+    const cy = ROOM_OFFSET_Y + ROOM_INNER_H / 2;
+
+    // Firing 2 Gravity Wells from Slot 2 must implode the 1st so only 1 remains active!
+    fireEyeFromSlot(ctx, 2, 'gravity', 2, cx - 20, cy, 0);
+    fireEyeFromSlot(ctx, 2, 'gravity', 2, cx, cy, 0);
+    const wells = ctx.projectiles.filter((pr) => pr.fromPlayer && pr.gravityWell);
+    const cappedAtOne = wells.length === 1 && wells[0].gravityWell?.sourceSlotIdx === 2;
+
+    // Freeze well right at room center & measure 0.5s pull on Swarm (bat) vs Heavy (ossuary_hulk) vs Boss (boss_ossuary)
+    const well = wells[0];
+    well.x = cx;
+    well.y = cy;
+    well.vx = 0;
+    well.vy = 0;
+    well.life = 2.0;
+
+    const swarm = spawnEnemy('bat', cx + 52, cy, 1, 'none', ctx.rng);
+    const heavy = spawnEnemy('ossuary_hulk', cx, cy + 52, 1, 'none', ctx.rng);
+    const boss = spawnEnemy('boss_ossuary', cx - 52, cy, 1, 'none', ctx.rng);
+    for (const e of [swarm, heavy, boss]) {
+      e.spawnTimer = 0;
+      e.speed = 0; // Isolate pure gravity pull displacement from autonomous walking!
+      e.attackCooldown = 99;
+      e.vx = 0;
+      e.vy = 0;
+    }
+    ctx.room.enemies = [swarm, heavy, boss];
+    const dSwarm0 = Math.hypot(swarm.x - cx, swarm.y - cy);
+    const dHeavy0 = Math.hypot(heavy.x - cx, heavy.y - cy);
+    const dBoss0 = Math.hypot(boss.x - cx, boss.y - cy);
+
+    stepSimulation(ctx, 0.5, false, [], 1 / 60, 0);
+    const pullSwarm = dSwarm0 - Math.hypot(swarm.x - cx, swarm.y - cy);
+    const pullHeavy = dHeavy0 - Math.hypot(heavy.x - cx, heavy.y - cy);
+    const pullBoss = dBoss0 - Math.hypot(boss.x - cx, boss.y - cy);
+    const massWeightedOk = pullSwarm > 14 && pullHeavy < pullSwarm * 0.55 && pullBoss < 6;
+
+    out.push({
+      id: 'v4_gravity_mass_cap',
+      category: 'core',
+      label: 'v4.0 Gravity Well Cap (max 1 per slot) & Mass-Weighted Pull Resistance (Boss/Heavy resist pull)',
+      passed: cappedAtOne && massWeightedOk,
+      detail: `wells=${wells.length}, pullPx(swarm=${pullSwarm.toFixed(1)}, heavy=${pullHeavy.toFixed(1)}, boss=${pullBoss.toFixed(1)})`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v4_gravity_mass_cap',
+      category: 'core',
+      label: 'v4.0 Gravity Well Cap & Mass Resistance',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  // 3. Floor Reliquary Cap (strictly 1/floor), Ocular Bandwidth Curve & Curated Run-1 Unlock Pacing
+  try {
+    let maxReliquariesSeen = 0;
+    let sawOldTwinVaults = false;
+    for (let fl = 1; fl <= 8; fl++) {
+      for (let rep = 0; rep < 2; rep++) {
+        const floor = generateFloor(fl, new SeededRNG(`V4-PACE-${fl}-${rep}`), {
+          seenEyes: new Set(),
+          seenRelics: new Set(),
+          seenLenses: new Set(),
+        });
+        const relCount = Array.from(floor.rooms.values()).filter((r) => r.type === 'reliquary').length;
+        maxReliquariesSeen = Math.max(maxReliquariesSeen, relCount);
+        if ((floor.curse as string) === 'twin_vaults') sawOldTwinVaults = true;
+      }
+    }
+
+    // Ocular Bandwidth: 1-2 stalks keep 1.0x speed, 8 stalks scale cleanly tighter (< 0.62x standard, Oculus slightly higher)
+    const pStd = createInitialPlayer('cindermaw');
+    const rate2Std = getEffectiveFireRateMult(pStd);
+    const pOcu = createInitialPlayer('oculus');
+    const rate1Ocu = getEffectiveFireRateMult(pOcu);
+    const eyeList: EyeId[] = ['amber', 'cinder', 'rime', 'bile', 'tempest', 'void', 'mirror', 'ossuary'];
+    pStd.slots = eyeList.map((id) => createEquippedEye(id, 1));
+    pOcu.slots = eyeList.map((id) => createEquippedEye(id, 1));
+    const rate8Std = getEffectiveFireRateMult(pStd);
+    const rate8Ocu = getEffectiveFireRateMult(pOcu);
+    const bandwidthOk = rate8Std < rate2Std * 0.62 && rate8Ocu / rate1Ocu > rate8Std / rate2Std;
+
+    // Simulated Run 1 Oculus Victory on a clean save must unlock 2..6 earned secrets (no 20+ unlock flood!)
+    const snap = progression.snapshotState();
+    let run1Unlocks = 0;
+    try {
+      progression.resetAll();
+      progression.setSandboxUnlockAll(false);
+      progression.setTrackingEnabled(true);
+      progression.recordEvent({ type: 'run_start', variantId: 'oculus' });
+      for (let fl = 2; fl <= 8; fl++) progression.recordEvent({ type: 'floor_reached', floor: fl, variantId: 'oculus' });
+      for (let k = 0; k < 200; k++) progression.recordEvent({ type: 'enemy_kill', kind: 'crawler', floor: 3 });
+      const bossSeq: EnemyKind[] = [
+        'boss_ossuary',
+        'boss_matriarch',
+        'boss_malakor',
+        'boss_ignis',
+        'boss_velora',
+        'boss_xylos',
+        'boss_astraeos',
+        'boss_xanathos',
+      ];
+      bossSeq.forEach((bk, idx) => {
+        progression.recordEvent({
+          type: 'boss_slain',
+          kind: bk,
+          floor: idx + 1,
+          variantId: 'oculus',
+          flawless: idx === 0,
+        });
+      });
+      progression.recordEvent({ type: 'floor_cleared_flawless', floor: 1, variantId: 'oculus' });
+      progression.recordEvent({ type: 'hero_party_slain', variantId: 'oculus' });
+      for (let k = 0; k < 4; k++) progression.recordEvent({ type: 'chest_opened' });
+      for (let k = 0; k < 5; k++) progression.recordEvent({ type: 'shop_purchase' });
+      for (let k = 0; k < 75; k++) progression.recordEvent({ type: 'dash_used' });
+      progression.recordEvent({ type: 'teeth_updated', teeth: 36 });
+      progression.recordEvent({ type: 'wheel_updated', equippedCount: 7, synergyCount: 2, hasTier3: false });
+      progression.recordEvent({ type: 'victory', variantId: 'oculus', hardMode: false });
+      run1Unlocks = progression.getUnlockedCount();
+    } finally {
+      progression.restoreState(snap);
+      progression.setTrackingEnabled(false);
+    }
+
+    const ok = maxReliquariesSeen === 1 && !sawOldTwinVaults && bandwidthOk && run1Unlocks >= 2 && run1Unlocks <= 6;
+    out.push({
+      id: 'v4_pacing_and_unlock_curve',
+      category: 'progression',
+      label: 'v4.0 Pacing: Strict 1 Reliquary/floor, tightened Ocular Bandwidth & Curated Run-1 Unlocks (2–6)',
+      passed: ok,
+      detail: `maxReliq=${maxReliquariesSeen}, bw8=${(rate8Std / rate2Std).toFixed(2)}x/${(rate8Ocu / rate1Ocu).toFixed(2)}x, run1WinUnlocks=${run1Unlocks}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v4_pacing_and_unlock_curve',
+      category: 'progression',
+      label: 'v4.0 Economy, Bandwidth & Unlock Pacing',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  return out;
+}
+
+function auditV4Phase2TacticalBosses(): AuditAssertionResult[] {
+  const out: AuditAssertionResult[] = [];
+
+  // 1. Bosses I-IV Tactical Defensive Stances, Counterplay Puzzles & Vulnerability Payoffs (Burst-Armor Bypass!)
+  try {
+    const failures: string[] = [];
+
+    // Boss 1: Ossuary Warden — Frontal Bone Bulwark (-70%) + Bait Charge into Wall -> WALL STAGGER (1.6x, bypasses burst armor!)
+    {
+      const { ctx } = createTestContext('oculus', 1, 'V4-BOSS1');
+      ctx.player.stats.luck = -10;
+      ctx.player.invulnTimer = 10;
+      const boss = spawnEnemy('boss_ossuary', ROOM_OFFSET_X + 64, ROOM_OFFSET_Y + 112, 1, 'none', ctx.rng);
+      boss.spawnTimer = 0;
+      boss.attackCooldown = 0;
+      boss.bossState!.patternIndex = 0;
+      ctx.player.x = ROOM_OFFSET_X + 24;
+      ctx.player.y = ROOM_OFFSET_Y + 112;
+      ctx.room.enemies = [boss];
+
+      // Step 0.1s -> enters dash_telegraph with Frontal Bone Bulwark facing west (toward player)!
+      stepSimulation(ctx, 0.1, false, [], 1 / 60, 0);
+      const hpG0 = boss.hp;
+      damageEnemy(ctx, boss, 100, '#fff', 0, 0, 'amber');
+      const guardedDmg = hpG0 - boss.hp;
+
+      // Move player safely out of the way and let Ossuary charge straight into the West Wall -> WALL STAGGER!
+      ctx.player.y = ROOM_OFFSET_Y + 40;
+      stepSimulation(ctx, 0.9, false, [], 1 / 60, 0);
+      boss.recentDamageTaken = 400; // Even with massive burst-armor backlog, Vulnerability MUST bypass burst armor!
+      const hpV0 = boss.hp;
+      damageEnemy(ctx, boss, 100, '#fff', 0, 0, 'amber');
+      const vulnDmg = hpV0 - boss.hp;
+
+      if (guardedDmg > 35 || (boss.bossState?.vulnerableTimer ?? 0) <= 0 || vulnDmg < 155) {
+        failures.push(`ossuary(g=${guardedDmg},v=${vulnDmg},t=${(boss.bossState?.vulnerableTimer ?? 0).toFixed(1)})`);
+      }
+    }
+
+    // Boss 2: Bloat-Slime Matriarch — Ooze Carapace (-65%) while Oozelings live; pop BOTH -> CORE RUPTURED (1.65x!)
+    {
+      const { ctx } = createTestContext('oculus', 2, 'V4-BOSS2');
+      ctx.player.stats.luck = -10;
+      ctx.player.invulnTimer = 10;
+      const boss = spawnEnemy('boss_matriarch', ROOM_OFFSET_X + 208, ROOM_OFFSET_Y + 112, 2, 'none', ctx.rng);
+      boss.spawnTimer = 0;
+      boss.attackCooldown = 0;
+      boss.bossState!.patternIndex = 3; // Triggers Ooze Carapace & 2 Mitosis Oozelings!
+      ctx.room.enemies = [boss];
+
+      stepSimulation(ctx, 0.1, false, [], 1 / 60, 0);
+      const oozelings = ctx.room.enemies.filter((e) => e.isOozeling && e.hp > 0);
+      const hpG0 = boss.hp;
+      damageEnemy(ctx, boss, 100, '#fff', 0, 0, 'amber');
+      const guardedDmg = hpG0 - boss.hp;
+
+      for (const oz of oozelings) {
+        oz.spawnTimer = 0;
+        damageEnemy(ctx, oz, 999, '#fff', 0, 0, 'amber');
+      }
+      const hpV0 = boss.hp;
+      damageEnemy(ctx, boss, 100, '#fff', 0, 0, 'amber');
+      const vulnDmg = hpV0 - boss.hp;
+
+      if (oozelings.length !== 2 || guardedDmg > 40 || (boss.bossState?.vulnerableTimer ?? 0) <= 0 || vulnDmg < 160) {
+        failures.push(`matriarch(oz=${oozelings.length},g=${guardedDmg},v=${vulnDmg})`);
+      }
+    }
+
+    // Boss 3: Vivisector Malakor — Aether Ward (-75%) via Oculus Drone; destroy Drone -> WARD SHORTED (1.7x!)
+    {
+      const { ctx } = createTestContext('oculus', 3, 'V4-BOSS3');
+      ctx.player.stats.luck = -10;
+      ctx.player.invulnTimer = 10;
+      const boss = spawnEnemy('boss_malakor', ROOM_OFFSET_X + 208, ROOM_OFFSET_Y + 112, 3, 'none', ctx.rng);
+      boss.spawnTimer = 0;
+      boss.attackCooldown = 0;
+      boss.bossState!.patternIndex = 3; // Spawns Clockwork Oculus Drone & Aether Ward!
+      ctx.room.enemies = [boss];
+
+      stepSimulation(ctx, 0.1, false, [], 1 / 60, 0);
+      const drone = ctx.room.enemies.find((e) => e.kind === 'oculus_drone' && e.hp > 0);
+      const hpG0 = boss.hp;
+      damageEnemy(ctx, boss, 100, '#fff', 0, 0, 'amber');
+      const guardedDmg = hpG0 - boss.hp;
+
+      if (drone) {
+        drone.spawnTimer = 0;
+        damageEnemy(ctx, drone, 999, '#fff', 0, 0, 'amber');
+      }
+      const hpV0 = boss.hp;
+      damageEnemy(ctx, boss, 100, '#fff', 0, 0, 'amber');
+      const vulnDmg = hpV0 - boss.hp;
+
+      if (!drone || guardedDmg > 30 || (boss.bossState?.vulnerableTimer ?? 0) <= 0 || vulnDmg < 165) {
+        failures.push(`malakor(drone=${Boolean(drone)},g=${guardedDmg},v=${vulnDmg})`);
+      }
+    }
+
+    // Boss 4: Ignis-Kar — Sealed Furnace (-70%) during Twin Censer Orbit -> Overheat Vents (1.75x) + Frost Thermal Shock (+1.4s!)
+    {
+      const { ctx } = createTestContext('oculus', 4, 'V4-BOSS4');
+      ctx.player.stats.luck = -10;
+      ctx.player.invulnTimer = 10;
+      const boss = spawnEnemy('boss_ignis', ROOM_OFFSET_X + 208, ROOM_OFFSET_Y + 112, 4, 'none', ctx.rng);
+      boss.spawnTimer = 0;
+      boss.attackCooldown = 0;
+      boss.bossState!.patternIndex = 1; // Triggers Sealed Furnace censer_orbit!
+      ctx.room.enemies = [boss];
+
+      stepSimulation(ctx, 0.1, false, [], 1 / 60, 0);
+      const hpG0 = boss.hp;
+      damageEnemy(ctx, boss, 100, '#fff', 0, 0, 'amber');
+      const guardedDmg = hpG0 - boss.hp;
+
+      // Fast-forward censer_orbit completion -> VENTS EXPOSED!
+      boss.bossState!.actionTimer = 0.05;
+      stepSimulation(ctx, 0.1, false, [], 1 / 60, 0);
+      const vulnBeforeFrost = boss.bossState?.vulnerableTimer ?? 0;
+      const hpV0 = boss.hp;
+      damageEnemy(ctx, boss, 100, '#fff', 0, 0, 'rime');
+      const vulnDmg = hpV0 - boss.hp;
+      const vulnAfterFrost = boss.bossState?.vulnerableTimer ?? 0;
+      const thermalShockOk = vulnAfterFrost > vulnBeforeFrost + 1.0;
+
+      if (guardedDmg > 35 || vulnDmg < 170 || !thermalShockOk) {
+        failures.push(`ignis(g=${guardedDmg},v=${vulnDmg},shock=${thermalShockOk})`);
+      }
+    }
+
+    out.push({
+      id: 'v4_boss_stances_i_to_iv',
+      category: 'boss',
+      label: 'v4.0 Bosses I–IV Tactical Stances (Ossuary Wall-Stagger, Matriarch Oozelings, Malakor Drone, Ignis Overheat)',
+      passed: failures.length === 0,
+      detail: failures.length === 0 ? '4/4 Bosses verified (guard mitigation + vulnerability crit + burst-armor bypass)' : `FAILED: ${failures.join(', ')}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v4_boss_stances_i_to_iv',
+      category: 'boss',
+      label: 'v4.0 Bosses I–IV Tactical Stances',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  // 2. Bosses V-VIII Tactical Defensive Stances, Counterplay Puzzles & Xanathos 3-Phase Climax
+  try {
+    const failures: string[] = [];
+
+    // Boss 5: Velora — Refraction Veil (-75%) while Frost Mirrors live; shatter ALL -> VEIL SHATTERED (1.7x!)
+    {
+      const { ctx } = createTestContext('oculus', 5, 'V4-BOSS5');
+      ctx.player.stats.luck = -10;
+      ctx.player.invulnTimer = 10;
+      const boss = spawnEnemy('boss_velora', ROOM_OFFSET_X + 208, ROOM_OFFSET_Y + 112, 5, 'none', ctx.rng);
+      boss.spawnTimer = 0;
+      boss.attackCooldown = 0;
+      boss.bossState!.patternIndex = 0; // Summons 2 Frost Mirrors + Refraction Veil!
+      ctx.room.enemies = [boss];
+
+      stepSimulation(ctx, 0.1, false, [], 1 / 60, 0);
+      const mirrors = ctx.room.enemies.filter((e) => e.kind === 'ice_mirror' && e.hp > 0);
+      const hpG0 = boss.hp;
+      damageEnemy(ctx, boss, 100, '#fff', 0, 0, 'amber');
+      const guardedDmg = hpG0 - boss.hp;
+
+      for (const m of mirrors) {
+        m.spawnTimer = 0;
+        damageEnemy(ctx, m, 999, '#fff', 0, 0, 'amber');
+      }
+      const hpV0 = boss.hp;
+      damageEnemy(ctx, boss, 100, '#fff', 0, 0, 'amber');
+      const vulnDmg = hpV0 - boss.hp;
+
+      if (mirrors.length < 2 || guardedDmg > 30 || (boss.bossState?.vulnerableTimer ?? 0) <= 0 || vulnDmg < 165) {
+        failures.push(`velora(m=${mirrors.length},g=${guardedDmg},v=${vulnDmg})`);
+      }
+    }
+
+    // Boss 6: Xylos — Ironbark Shell (-70%) while Spore Stalks live; sever ALL Stalks -> HEART EXPOSED (1.65x!)
+    {
+      const { ctx } = createTestContext('oculus', 6, 'V4-BOSS6');
+      ctx.player.stats.luck = -10;
+      ctx.player.invulnTimer = 10;
+      const boss = spawnEnemy('boss_xylos', ROOM_OFFSET_X + 208, ROOM_OFFSET_Y + 112, 6, 'none', ctx.rng);
+      boss.spawnTimer = 0;
+      const s1 = spawnEnemy('spore_stalk', ROOM_OFFSET_X + 104, ROOM_OFFSET_Y + 62, 6, 'none', ctx.rng);
+      const s2 = spawnEnemy('spore_stalk', ROOM_OFFSET_X + 312, ROOM_OFFSET_Y + 162, 6, 'none', ctx.rng);
+      s1.spawnTimer = 0;
+      s2.spawnTimer = 0;
+      ctx.room.enemies = [boss, s1, s2];
+
+      stepSimulation(ctx, 0.1, false, [], 1 / 60, 0);
+      const hpG0 = boss.hp;
+      damageEnemy(ctx, boss, 100, '#fff', 0, 0, 'amber');
+      const guardedDmg = hpG0 - boss.hp;
+
+      damageEnemy(ctx, s1, 999, '#fff', 0, 0, 'amber');
+      damageEnemy(ctx, s2, 999, '#fff', 0, 0, 'amber');
+      const hpV0 = boss.hp;
+      damageEnemy(ctx, boss, 100, '#fff', 0, 0, 'amber');
+      const vulnDmg = hpV0 - boss.hp;
+
+      if (guardedDmg > 35 || (boss.bossState?.vulnerableTimer ?? 0) <= 0 || vulnDmg < 160) {
+        failures.push(`xylos(g=${guardedDmg},v=${vulnDmg})`);
+      }
+    }
+
+    // Boss 7: Astraeos — Orbital Alignment Ward (-75%) + Active Star Node chain-collapse -> RINGS UNALIGNED (1.75x!)
+    {
+      const { ctx } = createTestContext('oculus', 7, 'V4-BOSS7');
+      ctx.player.stats.luck = -10;
+      ctx.player.invulnTimer = 10;
+      const boss = spawnEnemy('boss_astraeos', ROOM_OFFSET_X + 208, ROOM_OFFSET_Y + 112, 7, 'none', ctx.rng);
+      boss.spawnTimer = 0;
+      boss.attackCooldown = 0;
+      boss.bossState!.patternIndex = 1; // Deploys 4 Star Nodes + Orbital Ward!
+      ctx.room.enemies = [boss];
+
+      stepSimulation(ctx, 0.15, false, [], 1 / 60, 0);
+      const activeId = boss.bossState?.activeStarNodeId;
+      const activeNode = ctx.room.enemies.find((e) => e.id === activeId && e.hp > 0);
+      const hpG0 = boss.hp;
+      damageEnemy(ctx, boss, 100, '#fff', 0, 0, 'amber');
+      const guardedDmg = hpG0 - boss.hp;
+
+      if (activeNode) {
+        activeNode.spawnTimer = 0;
+        damageEnemy(ctx, activeNode, 999, '#fff', 0, 0, 'amber');
+      }
+      const remNodes = ctx.room.enemies.filter((e) => e.kind === 'star_node' && e.hp > 0).length;
+      const hpV0 = boss.hp;
+      damageEnemy(ctx, boss, 100, '#fff', 0, 0, 'amber');
+      const vulnDmg = hpV0 - boss.hp;
+
+      if (!activeNode || guardedDmg > 30 || remNodes !== 0 || (boss.bossState?.vulnerableTimer ?? 0) <= 0 || vulnDmg < 170) {
+        failures.push(`astraeos(active=${Boolean(activeNode)},rem=${remNodes},g=${guardedDmg},v=${vulnDmg})`);
+      }
+    }
+
+    // Boss 8: Xanathos — Phase I Antimagic Cone (-80% front / 1.5x back flank!), Phase II Imperial Ward, Phase III Shield Drop!
+    {
+      const { ctx } = createTestContext('oculus', 8, 'V4-BOSS8');
+      ctx.player.stats.luck = -10;
+      ctx.player.invulnTimer = 10;
+      const boss = spawnEnemy('boss_xanathos', ROOM_OFFSET_X + 208, ROOM_OFFSET_Y + 112, 8, 'none', ctx.rng);
+      boss.spawnTimer = 0;
+      boss.attackCooldown = 5;
+      ctx.player.x = boss.x - 70; // Directly WEST of Xanathos
+      ctx.player.y = boss.y;
+      ctx.room.enemies = [boss];
+
+      // Phase I: Cone aims West toward player -> frontal hit takes ~20 dmg; teleporting East behind back lands ~150 FLANK CRIT!
+      stepSimulation(ctx, 0.1, false, [], 1 / 60, 0);
+      const hpFront0 = boss.hp;
+      damageEnemy(ctx, boss, 100, '#fff', 0, 0, 'amber');
+      const frontDmg = hpFront0 - boss.hp;
+
+      ctx.player.x = boss.x + 70; // Instantly behind Xanathos's back!
+      const hpFlank0 = boss.hp;
+      damageEnemy(ctx, boss, 100, '#fff', 0, 0, 'amber');
+      const flankDmg = hpFlank0 - boss.hp;
+
+      // Phase II: Drop HP to 60% -> summons 2 Imperial Stalk Nodes & Imperial Ward (-75%); shatter BOTH -> CROWN CRACKED (1.7x!)
+      boss.hp = Math.round(boss.maxHp * 0.6);
+      stepSimulation(ctx, 0.1, false, [], 1 / 60, 0);
+      const impNodes = ctx.room.enemies.filter((e) => e.kind === 'imperial_node' && e.hp > 0);
+      const hpP2G0 = boss.hp;
+      damageEnemy(ctx, boss, 100, '#fff', 0, 0, 'amber');
+      const p2GuardDmg = hpP2G0 - boss.hp;
+      for (const n of impNodes) {
+        n.spawnTimer = 0;
+        damageEnemy(ctx, n, 999, '#fff', 0, 0, 'amber');
+      }
+      const hpP2V0 = boss.hp;
+      damageEnemy(ctx, boss, 100, '#fff', 0, 0, 'amber');
+      const p2VulnDmg = hpP2V0 - boss.hp;
+
+      // Phase III: Drop HP to 25% -> sheds shield permanently (guardKind === 'none')!
+      boss.hp = Math.round(boss.maxHp * 0.25);
+      stepSimulation(ctx, 0.1, false, [], 1 / 60, 0);
+      const p3NoShield = boss.phase === 3 && boss.bossState?.guardKind === 'none';
+
+      if (frontDmg > 25 || flankDmg < 145 || impNodes.length < 2 || p2GuardDmg > 30 || p2VulnDmg < 165 || !p3NoShield) {
+        failures.push(`xanathos(front=${frontDmg},flank=${flankDmg},imp=${impNodes.length},p2g=${p2GuardDmg},p2v=${p2VulnDmg},p3=${p3NoShield})`);
+      }
+    }
+
+    out.push({
+      id: 'v4_boss_stances_v_to_viii',
+      category: 'boss',
+      label: 'v4.0 Bosses V–VIII Tactical Stances (Velora Mirrors, Xylos Stalks, Astraeos Active Star, Xanathos 3-Phase)',
+      passed: failures.length === 0,
+      detail: failures.length === 0 ? '4/4 Bosses verified (all guards, Active Star chain, Flank Crit & Phase III berserk)' : `FAILED: ${failures.join(', ')}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v4_boss_stances_v_to_viii',
+      category: 'boss',
+      label: 'v4.0 Bosses V–VIII Tactical Stances',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  return out;
+}
+
+/** v4.0 Phase 3 Audit: Black Loch Lore, Hanging Spire Tiers I–VIII & 5 Interactive Underdark NPCs! */
+function auditV4Phase3BlackLochAndNpcs(): AuditAssertionResult[] {
+  const out: AuditAssertionResult[] = [];
+
+  // 1. Hanging Spire Tiers I–VIII palettes & Black Loch item lore coverage (30 Eyes, 12 Lenses, 46 Relics)
+  try {
+    const failures: string[] = [];
+    for (let fl = 1; fl <= 8; fl++) {
+      const b = getBiome(fl);
+      if (!b.subtitle.includes('TIER')) failures.push(`biome${fl}_sub(${b.subtitle})`);
+    }
+    if (getBiome(1).name !== 'DROWNED OSSUARY') failures.push(`t1_name(${getBiome(1).name})`);
+    if (getBiome(8).name !== 'CROWN OF THE HANGING SPIRE') failures.push(`t8_name(${getBiome(8).name})`);
+
+    const missingEyes = ALL_EYE_IDS.filter((id) => !EYE_DEFINITIONS[id].lore || EYE_DEFINITIONS[id].lore!.length < 12);
+    const missingLenses = ALL_CENTRAL_LENS_IDS.filter((id) => !CENTRAL_LENSES[id].lore || CENTRAL_LENSES[id].lore!.length < 12);
+    const missingRelics = RELICS.filter((r) => !r.lore || r.lore.length < 12);
+    if (missingEyes.length > 0) failures.push(`eyeLoreMissing=${missingEyes.length}`);
+    if (missingLenses.length > 0) failures.push(`lensLoreMissing=${missingLenses.length}`);
+    if (missingRelics.length > 0) failures.push(`relicLoreMissing=${missingRelics.length}`);
+
+    out.push({
+      id: 'v4_black_loch_spire_and_item_lore',
+      category: 'core',
+      label: 'v4.0 Hanging Spire Tiers I–VIII palettes & 100% Black Loch lore coverage (30 Eyes, 12 Lenses, 46 Relics)',
+      passed: failures.length === 0,
+      detail:
+        failures.length === 0
+          ? `8 Spire Tiers verified · Lore: ${ALL_EYE_IDS.length} Eyes, ${ALL_CENTRAL_LENS_IDS.length} Lenses, ${RELICS.length} Relics`
+          : `FAILED: ${failures.join(', ')}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v4_black_loch_spire_and_item_lore',
+      category: 'core',
+      label: 'v4.0 Hanging Spire & Black Loch Lore',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  // 2. All 5 Interactive Underdark NPCs: pixel art atlas, 9 Beholder reactions, 8 Tier hints, Dungeon spawning & [E] talk trigger!
+  try {
+    const failures: string[] = [];
+    const npcAtlas = getNpcAtlas();
+    for (const id of ALL_NPC_IDS) {
+      const def = UNDERDARK_NPCS[id];
+      const art = npcAtlas[id];
+      if (!art || art.frames.length !== 2 || art.frames[0].width !== 20 || art.frames[0].height !== 24 || art.portrait.width !== 32) {
+        failures.push(`art(${id})`);
+      }
+      for (const v of BEHOLDER_VARIANTS) {
+        if (!def.variantLines[v.id] || def.variantLines[v.id].length < 10) failures.push(`varLine(${id},${v.id})`);
+      }
+      for (let t = 1; t <= 8; t++) {
+        if (!def.tierHints[t] || def.tierHints[t].length < 12) failures.push(`tierHint(${id},T${t})`);
+      }
+      const l0 = getNpcDialogueLine(id, 'oculus', 1, 0);
+      const l1 = getNpcDialogueLine(id, 'oculus', 1, 1);
+      const l2 = getNpcDialogueLine(id, 'oculus', 1, 2);
+      if (l0.tag !== 'GREETING' || l1.tag !== 'TIER 1 TACTIC' || l2.tag !== 'BLACK LOCH LORE') {
+        failures.push(`tags(${id}:${l0.tag}/${l1.tag}/${l2.tag})`);
+      }
+    }
+
+    // Verify real dungeon placement & [E] talk hook!
+    const rng = new SeededRNG('V4-NPC-AUDIT');
+    const pool: LootPoolState = {
+      seenEyes: new Set<EyeId>(),
+      seenRelics: new Set<string>(),
+      seenLenses: new Set<CentralLensId>(),
+    };
+    const fl1 = generateFloor(1, rng, pool);
+    const fl3 = generateFloor(3, rng, pool);
+    const pactRoom = createPactRoom(2, rng, pool);
+
+    const startRoom = Array.from(fl1.rooms.values()).find((r) => r.type === 'start');
+    const shopRoom = Array.from(fl1.rooms.values()).find((r) => r.type === 'shop');
+    const secretRoom = Array.from(fl1.rooms.values()).find((r) => r.type === 'secret');
+    const altarRoom = Array.from(fl3.rooms.values()).find((r) => r.type === 'altar');
+
+    if (startRoom?.npc?.id !== 'barnaby') failures.push(`startNpc=${startRoom?.npc?.id}`);
+    if (shopRoom?.npc?.id !== 'morgath') failures.push(`shopNpc=${shopRoom?.npc?.id}`);
+    if (secretRoom?.npc?.id !== 'grisk') failures.push(`secretNpc=${secretRoom?.npc?.id}`);
+    if (altarRoom?.npc?.id !== 'tink') failures.push(`altarNpc=${altarRoom?.npc?.id}`);
+    if (pactRoom.npc?.id !== 'vaelora') failures.push(`pactNpc=${pactRoom.npc?.id}`);
+
+    // Verify [E] interactRoomFeature fires onTalkNpc cleanly when player approaches Barnaby!
+    const { ctx } = createTestContext('oculus', 1, 'NPC-TALK-TEST');
+    ctx.room.npc = { id: 'barnaby', x: ctx.player.x + 18, y: ctx.player.y, spokeCount: 0 };
+    let talkedNpcId: string | null = null;
+    ctx.onTalkNpc = (npc) => {
+      talkedNpcId = npc.id;
+    };
+    const triggered = interactRoomFeature(ctx);
+    if (!triggered || talkedNpcId !== 'barnaby') {
+      failures.push(`interactTalk(triggered=${triggered},id=${talkedNpcId})`);
+    }
+
+    out.push({
+      id: 'v4_underdark_npcs_art_spawn_and_talk',
+      category: 'core',
+      label: 'v4.0 5 Interactive Underdark NPCs (Art, 9 Beholder Lines, 8 Tier Hints, Room Spawns & [E] Talk)',
+      passed: failures.length === 0,
+      detail:
+        failures.length === 0
+          ? '5/5 NPCs verified (Morgath, Vaelora, Tink, Grisk, Barnaby · 45 Beholder lines · 40 Tier hints · [E] talk OK)'
+          : `FAILED: ${failures.join(', ')}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v4_underdark_npcs_art_spawn_and_talk',
+      category: 'core',
+      label: 'v4.0 Underdark NPCs Check',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  return out;
+}
+
+/** v4.0 Phase 4 Audit: Casino, Sunken Arcade (6 Minigames + Prize Counter), Spire Treasury & 5 New Relics! */
+function auditV4Phase4SpecialRooms(): AuditAssertionResult[] {
+  const out: AuditAssertionResult[] = [];
+
+  // 1. Special Rooms generation, 3-of-6 random Arcade cabinets & pixel-art atlas
+  try {
+    const failures: string[] = [];
+    const art = getSpecialRoomsArt();
+    if (art.slotMachine.length !== 2 || art.shellTable.length !== 2 || art.fortuneWheel.length !== 2) {
+      failures.push('casinoArt');
+    }
+    for (const gid of ALL_ARCADE_GAMES) {
+      if (!art.arcadeCabinets[gid] || art.arcadeCabinets[gid].length !== 2) failures.push(`cabArt(${gid})`);
+    }
+
+    const rng = new SeededRNG('V4-PHASE4-ROOMS');
+    const pool: LootPoolState = { seenEyes: new Set(), seenRelics: new Set(), seenLenses: new Set() };
+    const fl1 = generateFloor(1, rng, pool);
+    const fl2 = generateFloor(2, rng, pool);
+    const fl4 = generateFloor(4, rng, pool);
+    const fl5 = generateFloor(5, rng, pool);
+
+    const shop1 = Array.from(fl1.rooms.values()).find((r) => r.type === 'shop');
+    const casino2 = Array.from(fl2.rooms.values()).find((r) => r.type === 'casino');
+    const arcade4 = Array.from(fl4.rooms.values()).find((r) => r.type === 'arcade');
+    const treasury5 = Array.from(fl5.rooms.values()).find((r) => r.type === 'treasury');
+
+    if (!shop1?.machines.some((m) => m.kind === 'donation_coffer')) failures.push('shopMissingCoffer');
+    if (!casino2 || casino2.npc?.id !== 'grisk' || casino2.machines.length !== 3) failures.push('casinoSpawn');
+    const arcCabs = arcade4?.machines.filter((m) => m.kind === 'arcade_cabinet') ?? [];
+    const distinctGames = new Set(arcCabs.map((c) => c.cabinetGame));
+    if (!arcade4 || arcade4.npc?.id !== 'tink' || arcCabs.length !== 3 || distinctGames.size !== 3) {
+      failures.push(`arcadeSpawn(cabs=${arcCabs.length},uniq=${distinctGames.size})`);
+    }
+    if (!arcade4?.machines.some((m) => m.kind === 'prize_counter')) failures.push('arcadeMissingCounter');
+    if (!treasury5 || !treasury5.machines.some((m) => m.kind === 'donation_coffer')) failures.push('treasurySpawn');
+
+    // Verify all 6 retro CRT minigames mount & cleanly tear down on an offscreen canvas!
+    const off = document.createElement('canvas');
+    const silent = createSilentSound();
+    for (const gid of ALL_ARCADE_GAMES) {
+      const handle = startArcadeMinigame(gid, off, silent, {
+        onHudUpdate: () => undefined,
+        onFinish: () => undefined,
+      });
+      handle.destroy();
+    }
+
+    out.push({
+      id: 'v4_special_rooms_and_6_arcade_cabinets',
+      category: 'core',
+      label: 'v4.0 Weird Special Rooms (Casino, Sunken Arcade 3-of-6 Cabinets, Treasury Vault & Art)',
+      passed: failures.length === 0,
+      detail:
+        failures.length === 0
+          ? 'Casino (3 games + Grisk), Arcade (3/6 distinct cabinets + Counter + Tink), Treasury Vault & all 6 CRT engines OK'
+          : `FAILED: ${failures.join(', ')}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v4_special_rooms_and_6_arcade_cabinets',
+      category: 'core',
+      label: 'v4.0 Weird Special Rooms & Arcade Cabinets',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  // 2. Casino Payouts (Slot Machine, Shell Game, 8-Wedge Fortune Wheel) & Arcade Prize Counter
+  try {
+    const failures: string[] = [];
+    const { ctx } = createTestContext('oculus', 2, 'V4-CASINO-PAYOUTS');
+    ctx.player.teeth = 300;
+    const slotM = { id: 1, kind: 'slot_machine' as const, x: 300, y: 180, usesLeft: 50, cooldown: 0, costTeeth: 5 };
+    let paidSpins = 0;
+    for (let s = 0; s < 30; s++) {
+      const res = spinOcularSlot(ctx, slotM);
+      if (res.paid) paidSpins++;
+      if (res.reels.length !== 3) failures.push('badReels');
+    }
+    if (paidSpins !== 30 || !Number.isFinite(ctx.player.teeth)) failures.push(`slotSpins=${paidSpins}`);
+
+    // Shell game win grants Teeth
+    const tBeforeShell = ctx.player.teeth;
+    resolveShellGameResult(ctx, slotM, true);
+    if (ctx.player.teeth <= tBeforeShell) failures.push('shellWinNoPayout');
+
+    // All 8 Fortune Wheel wedges resolve without error
+    for (let w = 0; w < FORTUNE_WHEEL_WEDGES.length; w++) {
+      const res = resolveFortuneWheel(ctx, slotM, w);
+      if (!res.wedge || !res.resultText) failures.push(`wheel(${w})`);
+    }
+    if ((ctx.player.guildSeals ?? 0) < 1) failures.push('wheelGuildSealMissing');
+
+    // Tink's Prize Counter: redeem all 4 prizes including Forged Guild Seal & Exclusive Arcade Relic!
+    ctx.player.arcadeTickets = 100;
+    const counterM = { id: 2, kind: 'prize_counter' as const, x: 320, y: 160, usesLeft: 99, cooldown: 0 };
+    const sealsBefore = ctx.player.guildSeals;
+    const pedBefore = ctx.room.pedestals.length;
+    const p1 = redeemArcadePrize(ctx, counterM, 'supply_pack');
+    const p2 = redeemArcadePrize(ctx, counterM, 'aegis_pack');
+    const p3 = redeemArcadePrize(ctx, counterM, 'guild_seal');
+    const p4 = redeemArcadePrize(ctx, counterM, 'arcade_relic');
+    const spawnedRelic = ctx.room.pedestals[ctx.room.pedestals.length - 1]?.itemId;
+    if (!p1.ok || !p2.ok || !p3.ok || !p4.ok) failures.push('prizeRedeemFailed');
+    if (ctx.player.guildSeals !== sealsBefore + 1) failures.push('prizeGuildSealNotAdded');
+    if (ctx.room.pedestals.length !== pedBefore + 1 || !ARCADE_EXCLUSIVE_RELIC_IDS.includes(spawnedRelic)) {
+      failures.push(`arcadeRelicSpawn(${spawnedRelic})`);
+    }
+
+    out.push({
+      id: 'v4_casino_payouts_and_prize_counter',
+      category: 'core',
+      label: 'v4.0 Casino Payouts (30 Slot Spins, Shell Game, 8 Wheel Wedges) & Tink Prize Counter',
+      passed: failures.length === 0,
+      detail:
+        failures.length === 0
+          ? `30 Slot spins, Shell win, 8/8 Wheel wedges & 4/4 Prize Counter redemptions verified (arcadeRelic=${spawnedRelic})`
+          : `FAILED: ${failures.join(', ')}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v4_casino_payouts_and_prize_counter',
+      category: 'core',
+      label: 'v4.0 Casino Payouts & Prize Counter',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  // 3. Persistent Spire Treasury Donation Coffer (0 -> 999T Milestones, Shop Expansion, Restock Lever, Credit & Vault Signet!)
+  try {
+    const snap = progression.snapshotState();
+    const failures: string[] = [];
+    try {
+      progression.resetAll();
+      const { ctx } = createTestContext('oculus', 1, 'V4-TREASURY');
+      const coffer = {
+        id: 3,
+        kind: 'donation_coffer' as const,
+        x: 300,
+        y: 160,
+        usesLeft: 999,
+        cooldown: 0,
+        jammed: false,
+        depositsThisFloor: 0,
+      };
+      if (progression.isRelicUnlocked('vault_lord_signet')) failures.push('signetUnlockedAt0');
+
+      // Deposit up to 150T -> unlocks Expanded Black Market (50T) + Restock Lever (150T)!
+      ctx.player.teeth = 1200;
+      const d1 = depositToDonationCoffer(ctx, coffer, 150, true);
+      if (d1.totalDonated !== 150 || d1.newlyReached.length !== 2) failures.push(`dep150(${d1.totalDonated})`);
+
+      const pool: LootPoolState = { seenEyes: new Set(), seenRelics: new Set(), seenLenses: new Set() };
+      const flShop = generateFloor(1, new SeededRNG('V4-SHOP-150'), pool);
+      const shop150 = Array.from(flShop.rooms.values()).find((r) => r.type === 'shop');
+      if ((shop150?.pedestals.length ?? 0) < 2) failures.push(`shop50Peds=${shop150?.pedestals.length}`);
+      if (!shop150?.machines.some((m) => m.kind === 'restock_lever')) failures.push('shop150NoRestockLever');
+
+      // Deposit to 500T -> unlocks Sovereign's Credit (15% discount) + Vault-Lord's Signet!
+      depositToDonationCoffer(ctx, coffer, 350, true);
+      if (getEffectiveShopPrice(ctx.player, 20) !== 17) failures.push(`credit300=${getEffectiveShopPrice(ctx.player, 20)}`);
+      if (!progression.isRelicUnlocked('vault_lord_signet')) failures.push('signetLockedAt500');
+
+      // Deposit to 999T -> unlocks Smuggler's Starter Stash (+5T/+1K/+1B) + Gilded Spire Crown (+2 Luck & free Astral Blessing)!
+      depositToDonationCoffer(ctx, coffer, 600, true);
+      if (progression.getTreasuryDonated() !== 999) failures.push(`cap999=${progression.getTreasuryDonated()}`);
+      const fresh999 = createInitialPlayer('oculus');
+      if (fresh999.teeth < 7 || fresh999.keys < 2 || fresh999.bombs < 2 || fresh999.stats.luck < 2) {
+        failures.push(`stash999(T=${fresh999.teeth},K=${fresh999.keys},B=${fresh999.bombs},L=${fresh999.stats.luck})`);
+      }
+      const astralBefore = ctx.player.astralHp;
+      const bless = depositToDonationCoffer(ctx, coffer, 5, true);
+      if (!bless.blessingGranted || ctx.player.astralHp !== astralBefore + 2) failures.push('blessing999');
+
+      out.push({
+        id: 'v4_spire_treasury_milestones',
+        category: 'progression',
+        label: `v4.0 Spire Treasury Persistent Bank (0→999T, ${TREASURY_MILESTONES.length} Milestones, Shop Expansion, Restock & Signet)`,
+        passed: failures.length === 0,
+        detail:
+          failures.length === 0
+            ? 'All 6 Milestones verified (50T 2x Pedestals, 150T Restock Lever, 300T -15% Credit, 500T Signet, 750T Stash, 999T Blessing)'
+            : `FAILED: ${failures.join(', ')}`,
+      });
+    } finally {
+      progression.restoreState(snap);
+    }
+  } catch (err) {
+    out.push({
+      id: 'v4_spire_treasury_milestones',
+      category: 'progression',
+      label: 'v4.0 Spire Treasury Persistent Bank',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  return out;
+}
+
+function auditV4Phase5AdventurersGuild(): AuditAssertionResult[] {
+  const out: AuditAssertionResult[] = [];
+
+  // 1. Guild Ranks (Tiers I-VIII), Reactive Banter Quips, Role Compositions & Banner Pixel Art
+  try {
+    const failures: string[] = [];
+    const r1 = getGuildRankMeta(1);
+    const r2 = getGuildRankMeta(4);
+    const r3 = getGuildRankMeta(6);
+    const r4 = getGuildRankMeta(8);
+    if (r1.rank !== 1 || r1.title !== 'BRONZE SCOUTS') failures.push(`r1=${r1.title}`);
+    if (r2.rank !== 2 || r2.title !== 'SILVER VETERANS') failures.push(`r2=${r2.title}`);
+    if (r3.rank !== 3 || r3.title !== 'GOLD INQUISITORS') failures.push(`r3=${r3.title}`);
+    if (r4.rank !== 4 || r4.title !== 'MYTHRIL PARAGONS') failures.push(`r4=${r4.title}`);
+
+    const q0 = getHeroPartyIntroQuip(1, 'oculus', 0);
+    const q1 = getHeroPartyIntroQuip(4, 'oculus', 1, 'THE IRON FANGS');
+    const q2 = getHeroPartyIntroQuip(8, 'cindermaw', 2, 'DAWNBLADE COMPACT');
+    if (q0.length < 15) failures.push('q0_short');
+    if (!q1.toUpperCase().includes('IRON FANGS')) failures.push(`q1_missing_ref=${q1}`);
+    if (q2.length < 15 || q2 === q0) failures.push('q2_static');
+
+    const rng = new SeededRNG('V4-GUILD-PLAN');
+    const plan4 = rollHeroPartyPlan(4, rng);
+    const plan6 = rollHeroPartyPlan(6, rng);
+    if (!plan4.members.includes('hero_fighter') || !plan4.members.includes('hero_wizard')) {
+      failures.push(`plan4=${plan4.members.join(',')}`);
+    }
+    if (!plan6.members.includes('hero_cleric')) {
+      failures.push(`plan6=${plan6.members.join(',')}`);
+    }
+
+    const bannerArt = getEnemyAtlas().regular.guild_banner;
+    if (!bannerArt || bannerArt.length < 3 || bannerArt[0].width < 20) {
+      failures.push(`bannerArt=${bannerArt?.length ?? 0}`);
+    }
+
+    out.push({
+      id: 'v4_guild_ranks_banter_and_art',
+      category: 'bestiary',
+      label: 'v4.0 Guild of the Severed Eye (4 Ranks, Reactive Banter, Role Combos & Banner Art)',
+      passed: failures.length === 0,
+      detail:
+        failures.length === 0
+          ? 'Ranks I–IV, reactive company-slain quips, Silver/Gold squad guarantees & 3-frame Oath Banner verified'
+          : `FAILED: ${failures.join(', ')}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v4_guild_ranks_banter_and_art',
+      category: 'bestiary',
+      label: 'v4.0 Guild Ranks & Reactive Banter',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  // 2. Rank 2+ Silver Veterans Team Combos: Fighter Bulwark Taunt (-75% Front / 1.55x Flank) & Wizard Arcane Haste Tether
+  try {
+    const failures: string[] = [];
+    const { ctx } = createTestContext('oculus', 4, 'V4-GUILD-R2');
+    ctx.player.stats.luck = -10;
+    ctx.player.invulnTimer = 20;
+    ctx.player.x = ROOM_OFFSET_X + 70;
+    ctx.player.y = ROOM_OFFSET_Y + 112;
+
+    const fighter = spawnEnemy('hero_fighter', ROOM_OFFSET_X + 185, ROOM_OFFSET_Y + 112, 4, 'none', ctx.rng);
+    const wizard = spawnEnemy('hero_wizard', ROOM_OFFSET_X + 275, ROOM_OFFSET_Y + 112, 4, 'none', ctx.rng);
+    fighter.spawnTimer = 0;
+    wizard.spawnTimer = 0;
+    fighter.attackCooldown = 0;
+    wizard.attackCooldown = 0;
+    fighter.heroState!.subTick = 1; // Next tick -> subTick=2 -> bulwark_taunt!
+    wizard.heroState!.subTick = 2; // Next tick -> subTick=3 -> haste_tether!
+    ctx.room.enemies = [fighter, wizard];
+
+    stepSimulation(ctx, 0.12, false, [], 1 / 60, 0);
+    if (fighter.heroState?.action !== 'bulwark_taunt') {
+      failures.push(`fighterAct=${fighter.heroState?.action}`);
+    }
+    if (wizard.heroState?.action !== 'haste_tether' || fighter.hasteTimer <= 0) {
+      failures.push(`wizAct=${wizard.heroState?.action},haste=${fighter.hasteTimer.toFixed(2)}`);
+    }
+
+    // Frontal hit against Bulwark Aegis takes <= 30% dmg; flanking behind back lands 1.55x FLANK CRIT!
+    const hpFront0 = fighter.hp;
+    damageEnemy(ctx, fighter, 100, '#fff', 0, 0, 'amber');
+    const frontDmg = hpFront0 - fighter.hp;
+
+    ctx.player.x = fighter.x + 80; // Directly behind Fighter!
+    const hpFlank0 = fighter.hp;
+    damageEnemy(ctx, fighter, 100, '#fff', 0, 0, 'amber');
+    const flankDmg = hpFlank0 - fighter.hp;
+
+    if (frontDmg > 30 || flankDmg < 145) {
+      failures.push(`bulwark(front=${frontDmg},flank=${flankDmg})`);
+    }
+
+    out.push({
+      id: 'v4_guild_rank2_bulwark_and_haste',
+      category: 'bestiary',
+      label: 'v4.0 Rank 2 Silver Veterans (Fighter Bulwark Taunt Flank Puzzle & Wizard Arcane Haste Tether)',
+      passed: failures.length === 0,
+      detail:
+        failures.length === 0
+          ? `Bulwark frontal=${frontDmg}, rear flank=${flankDmg}, Wizard Haste active (${fighter.hasteTimer.toFixed(1)}s)`
+          : `FAILED: ${failures.join(', ')}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v4_guild_rank2_bulwark_and_haste',
+      category: 'bestiary',
+      label: 'v4.0 Rank 2 Silver Veterans Combos',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  // 3. Rank 3+ Gold Inquisitors: Cleric Revive Channel (3.5s, 1x cap), Antimagic Cone Silence & Ranger Caltrop Traps
+  try {
+    const failures: string[] = [];
+    const { ctx } = createTestContext('oculus', 6, 'V4-GUILD-R3');
+    ctx.player.stats.luck = -10;
+    ctx.player.invulnTimer = 25;
+    ctx.player.x = ROOM_OFFSET_X + 70;
+    ctx.player.y = ROOM_OFFSET_Y + 112;
+
+    const fighter = spawnEnemy('hero_fighter', ROOM_OFFSET_X + 165, ROOM_OFFSET_Y + 92, 6, 'none', ctx.rng);
+    const cleric = spawnEnemy('hero_cleric', ROOM_OFFSET_X + 170, ROOM_OFFSET_Y + 112, 6, 'none', ctx.rng);
+    const ranger = spawnEnemy('hero_ranger', ROOM_OFFSET_X + 260, ROOM_OFFSET_Y + 132, 6, 'none', ctx.rng);
+    fighter.spawnTimer = 0;
+    cleric.spawnTimer = 0;
+    ranger.spawnTimer = 0;
+    cleric.attackCooldown = 0;
+    ranger.attackCooldown = 0;
+    ctx.room.enemies = [fighter, cleric, ranger];
+
+    // Kill Fighter -> corpse MUST remain revivable while Cleric lives, and Cleric begins revive_channel!
+    damageEnemy(ctx, fighter, 99999, '#fff', 0, 0, 'amber');
+    stepSimulation(ctx, 0.15, false, [], 1 / 60, 0);
+    const corpsePreserved = ctx.room.enemies.some((e) => e.id === fighter.id && e.hp <= 0);
+    if (!corpsePreserved || cleric.heroState?.action !== 'revive_channel') {
+      failures.push(`reviveStart(corpse=${corpsePreserved},act=${cleric.heroState?.action})`);
+    }
+
+    // Antimagic Cone aimed East at Cleric cleanly silences Revive Channel on the sustained cone tick!
+    ctx.player.aimAngle = 0;
+    ctx.player.centralLens = 'antimagic';
+    ctx.player.centralCharge = ctx.player.centralMaxCharge;
+    activateCentralEye(ctx);
+    stepSimulation(ctx, 0.15, false, [], 1 / 60, 0);
+    if (cleric.heroState?.action !== 'idle' || cleric.nullifiedTimer <= 0) {
+      failures.push(`antimagicSilence(act=${cleric.heroState?.action},null=${cleric.nullifiedTimer.toFixed(1)})`);
+    }
+
+    // End Antimagic Cone, clear silence, and allow full 3.5s Revive Channel to complete -> Fighter revives at 50% HP with revivedOnce=true!
+    ctx.player.centralActiveTimer = 0;
+    cleric.nullifiedTimer = 0;
+    cleric.attackCooldown = 0;
+    stepSimulation(ctx, 3.85, false, [], 1 / 60, 0);
+    if (fighter.hp <= 0 || !fighter.heroState?.revivedOnce) {
+      failures.push(`reviveFinish(hp=${fighter.hp},once=${Boolean(fighter.heroState?.revivedOnce)})`);
+    }
+
+    // Ranger Rank 3+ snipe deploys at least 1 steel caltrop ground snare!
+    const hasCaltrop = ctx.pools.some((pl) => pl.kind === 'caltrop');
+    if (!hasCaltrop) failures.push('noCaltropPool');
+
+    // Killing Fighter a second time splices corpse cleanly (no infinite revives!)
+    fighter.spawnTimer = 0;
+    damageEnemy(ctx, fighter, 99999, '#fff', 0, 0, 'amber');
+    stepSimulation(ctx, 0.1, false, [], 1 / 60, 0);
+    const secondCorpseStillThere = ctx.room.enemies.some((e) => e.id === fighter.id);
+    if (secondCorpseStillThere) failures.push('infiniteReviveLeak');
+
+    out.push({
+      id: 'v4_guild_rank3_revive_silence_and_caltrops',
+      category: 'bestiary',
+      label: 'v4.0 Rank 3 Gold Inquisitors (Cleric 3.5s Revive + 1x Cap, Antimagic Silence & Ranger Caltrops)',
+      passed: failures.length === 0,
+      detail:
+        failures.length === 0
+          ? 'Fallen corpse retained, Antimagic Cone silences Revive, 50% HP resurrection + 1x cap & Ranger Caltrops verified'
+          : `FAILED: ${failures.join(', ')}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v4_guild_rank3_revive_silence_and_caltrops',
+      category: 'bestiary',
+      label: 'v4.0 Rank 3 Gold Inquisitors',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  // 4. Rank 4 Mythril Paragons: Guild Oath Banner Totem (-25% dmg / shatter nullifies Heroes) & Bounty Seal Reward
+  try {
+    const failures: string[] = [];
+    // Verify generateFloor(8) spawns central guild_banner in Rank 4 Hero Party chambers!
+    let sawBannerInFloorGen = false;
+    for (let s = 1; s <= 6; s++) {
+      const fl = generateFloor(8, new SeededRNG(`V4-BANNER-T8-${s}`), {
+        seenEyes: new Set(),
+        seenRelics: new Set(),
+        seenLenses: new Set(),
+      });
+      for (const r of fl.rooms.values()) {
+        if (r.type === 'hero_party' && r.enemies.some((e) => e.kind === 'guild_banner')) {
+          sawBannerInFloorGen = true;
+          break;
+        }
+      }
+      if (sawBannerInFloorGen) break;
+    }
+    if (!sawBannerInFloorGen) failures.push('noFloor8Banner');
+
+    const { ctx } = createTestContext('oculus', 8, 'V4-GUILD-R4');
+    ctx.player.stats.luck = -10;
+    ctx.player.invulnTimer = 20;
+    ctx.room.type = 'hero_party';
+    ctx.room.heroPartyName = 'MYTHRIL VANGUARD';
+    ctx.room.cleared = false;
+    ctx.room.clearRewardGiven = false;
+
+    const barb = spawnEnemy('hero_barbarian', ROOM_OFFSET_X + 200, ROOM_OFFSET_Y + 90, 8, 'none', ctx.rng);
+    const banner = spawnEnemy('guild_banner', ROOM_OFFSET_X + 210, ROOM_OFFSET_Y + 120, 8, 'none', ctx.rng);
+    barb.spawnTimer = 0;
+    banner.spawnTimer = 0;
+    ctx.room.enemies = [barb, banner];
+
+    stepSimulation(ctx, 0.1, false, [], 1 / 60, 0);
+    const hpBuffed0 = barb.hp;
+    damageEnemy(ctx, barb, 100, '#fff', 0, 0, 'amber');
+    const buffedDmg = hpBuffed0 - barb.hp;
+    if (!barb.heroState?.oathBuffActive || buffedDmg > 80) {
+      failures.push(`oathBuff(active=${Boolean(barb.heroState?.oathBuffActive)},dmg=${buffedDmg})`);
+    }
+
+    // Smash Guild Oath Banner -> nullifies remaining Heroes!
+    damageEnemy(ctx, banner, 9999, '#fff', 0, 0, 'amber');
+    if (barb.nullifiedTimer <= 0) {
+      failures.push(`bannerShatterNull=${barb.nullifiedTimer}`);
+    }
+
+    // Slay remaining Hero -> Room clears & awards +1 Guild Bounty Seal + tracks slain company!
+    damageEnemy(ctx, barb, 99999, '#fff', 0, 0, 'amber');
+    checkRoomClear(ctx);
+    if (
+      !ctx.room.cleared ||
+      (ctx.player.guildSeals ?? 0) !== 1 ||
+      (ctx.player.runPartiesSlain ?? 0) !== 1 ||
+      ctx.player.lastSlainCompanyName !== 'MYTHRIL VANGUARD'
+    ) {
+      failures.push(
+        `clearReward(cleared=${ctx.room.cleared},seals=${ctx.player.guildSeals},slain=${ctx.player.runPartiesSlain},name=${ctx.player.lastSlainCompanyName})`,
+      );
+    }
+
+    out.push({
+      id: 'v4_guild_rank4_oath_banner_and_seals',
+      category: 'progression',
+      label: 'v4.0 Rank 4 Mythril Paragons (Oath Banner Totem Aura/Shatter & Guild Bounty Seal Sidequest)',
+      passed: failures.length === 0,
+      detail:
+        failures.length === 0
+          ? `Tier 8 Oath Banner (-25% dmg: ${buffedDmg}/100), shatter Nullify & +1 Guild Bounty Seal reward verified`
+          : `FAILED: ${failures.join(', ')}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v4_guild_rank4_oath_banner_and_seals',
+      category: 'progression',
+      label: 'v4.0 Rank 4 Mythril Paragons & Bounty Seals',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  return out;
+}
+
+/** v4.0 Phase 6 Audit: 2 Secret Floors (Adventurers' Guildhall & Mind-Flayer Deep) & Secret Bosses (Aldric & Xyrath)! */
+function auditV4Phase6SecretFloors(): AuditAssertionResult[] {
+  const out: AuditAssertionResult[] = [];
+
+  // 1. Secret Biomes, Tilesets, 6 New Enemy/Boss Sprites, Psionic Shrine & 2 Secret Boss Relics!
+  try {
+    const failures: string[] = [];
+    const bGuild = getBiome(5, 'oculus', 'guildhall');
+    const bDeep = getBiome(6, 'oculus', 'mindflayer_deep');
+    if (bGuild.id !== 'guildhall' || bDeep.id !== 'mindflayer_deep') failures.push('secretBiomes');
+    const tsG = getBiomeTileset(5, 'oculus', 'guildhall');
+    const tsD = getBiomeTileset(6, 'oculus', 'mindflayer_deep');
+    if (!tsG.wallFrame || !tsD.wallFrame) failures.push('secretTilesets');
+
+    const eAtlas = getEnemyAtlas();
+    for (const k of ['intellect_devourer', 'mind_thrall', 'illithid_arcanist', 'synapse_node']) {
+      if (!eAtlas.regular[k] || eAtlas.regular[k].length < 3) failures.push(`spr(${k})`);
+    }
+    if (!eAtlas.bosses.boss_aldric || eAtlas.bosses.boss_aldric.length < 3) failures.push('spr(boss_aldric)');
+    if (!eAtlas.bosses.boss_xyrath || eAtlas.bosses.boss_xyrath.length < 3) failures.push('spr(boss_xyrath)');
+    const spArt = getSpecialRoomsArt();
+    if (!spArt.psionicShrine || spArt.psionicShrine.length !== 2) failures.push('spr(psionicShrine)');
+
+    // Test Bounty Hunter's Monocle (+22% Boss/Hero dmg & +3T kill bonus)
+    const { ctx: cMon } = createTestContext('oculus', 4, 'V4-MONOCLE-TEST');
+    const heroBase = spawnEnemy('hero_fighter', cMon.player.x + 70, cMon.player.y, 4, 'none', cMon.rng);
+    heroBase.spawnTimer = 0;
+    heroBase.shieldActive = false;
+    cMon.room.enemies = [heroBase];
+    cMon.player.stats.luck = -10; // zero crit variance for baseline
+    const hp0 = heroBase.hp;
+    damageEnemy(cMon, heroBase, 50, '#ffe066', 0, 0);
+    const dmgNoMon = hp0 - heroBase.hp;
+
+    acquireRelic(cMon.player, 'bounty_hunters_monocle');
+    cMon.player.stats.luck = -10; // keep crit variance predictable (monocle still gives 12%, test dmg >= baseline)
+    heroBase.recentDamageTaken = 0;
+    const hp1 = heroBase.hp;
+    damageEnemy(cMon, heroBase, 50, '#ffe066', 0, 0);
+    const dmgWithMon = hp1 - heroBase.hp;
+    if (dmgWithMon <= dmgNoMon) failures.push(`monocleDmg(${dmgNoMon}->${dmgWithMon})`);
+    // Kill hero -> spawns +3 bonus Gold Teeth!
+    const pkBefore = cMon.room.pickups.length;
+    damageEnemy(cMon, heroBase, 9999, '#ffe066', 0, 0);
+    const teethSpawned = cMon.room.pickups.slice(pkBefore).filter((pk) => pk.kind === 'tooth').length;
+    if (teethSpawned < 3) failures.push(`monocleTeeth(${teethSpawned})`);
+
+    // Test Mind-Flayer Tentacle Crown (every 5th Eye shot fires a homing Psionic Mind-Wave!)
+    const { ctx: cCrown } = createTestContext('oculus', 5, 'V4-CROWN-TEST');
+    acquireRelic(cCrown.player, 'illithid_crown');
+    let waveSpawned = false;
+    for (let s = 0; s < 5; s++) {
+      const before = cCrown.projectiles.length;
+      fireEyeFromSlot(cCrown, 0, 'amber', 1, cCrown.player.x + 12, cCrown.player.y, 0, 1);
+      if (s === 4 && cCrown.projectiles.length >= before + 2) {
+        const last = cCrown.projectiles[cCrown.projectiles.length - 1];
+        if (last.homing && last.ignoreObstacles && last.color === '#e85ce0') waveSpawned = true;
+      }
+    }
+    if (!waveSpawned) failures.push('illithidCrownWave');
+
+    out.push({
+      id: 'v4_secret_floors_biomes_sprites_and_relics',
+      category: 'relic',
+      label: 'v4.0 Phase 6 Secret Biomes, 6 New Sprites, Psionic Shrine & 2 Secret Boss Relics',
+      passed: failures.length === 0,
+      detail:
+        failures.length === 0
+          ? `2 Secret Biomes, 6 Enemy/Boss sprites, Psionic Shrine, Monocle (${dmgNoMon}→${dmgWithMon}, +${teethSpawned}T) & Tentacle Crown Mind-Wave OK`
+          : `FAILED: ${failures.join(', ')}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v4_secret_floors_biomes_sprites_and_relics',
+      category: 'relic',
+      label: 'v4.0 Phase 6 Secret Biomes, Sprites & Relics',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  // 2. Secret Floor A: The Adventurers' Guildhall (2-Seal Boss Portal, 2 War-Banner Lock, Aldric Tower Aegis & Reward!)
+  try {
+    const failures: string[] = [];
+    const { ctx: cPortal } = createTestContext('oculus', 4, 'V4-GUILD-PORTAL');
+    cPortal.player.guildSeals = 2;
+    cPortal.player.visitedGuildhall = false;
+    const boss4 = spawnEnemy('boss_ignis', cPortal.player.x + 80, cPortal.player.y, 4, 'none', cPortal.rng);
+    boss4.spawnTimer = 0;
+    cPortal.room.type = 'boss';
+    cPortal.room.enemies = [boss4];
+    damageEnemy(cPortal, boss4, 99999, '#ffe066', 0, 0);
+    if (cPortal.room.secretPortal !== 'guildhall') failures.push(`bossPortal=${cPortal.room.secretPortal}`);
+
+    // Generate Guildhall Secret Floor & verify 7 rooms + Grand Hall Boss Door initially locked by 2 War-Banners!
+    const pool: LootPoolState = { seenEyes: new Set(), seenRelics: new Set(), seenLenses: new Set() };
+    const guildFloor = generateSecretFloor('guildhall', 5, new SeededRNG('V4-GUILDHALL-GEN'), pool, false);
+    if (guildFloor.rooms.size !== 7 || guildFloor.guildBannersRemaining !== 2) {
+      failures.push(`gen(rooms=${guildFloor.rooms.size},banners=${guildFloor.guildBannersRemaining})`);
+    }
+    const startRm = guildFloor.rooms.get(roomKey(5, 5))!;
+    if (!startRm.doors.N?.locked || startRm.doors.N.targetType !== 'boss') failures.push('grandHallNotLocked');
+
+    // Shatter BOTH War-Banners -> unlocks Grand Hall!
+    const { ctx: cBan } = createTestContext('oculus', 5, 'V4-GUILD-BANNERS');
+    cBan.floor = guildFloor;
+    for (const bk of [roomKey(3, 5), roomKey(7, 5)]) {
+      const rm = guildFloor.rooms.get(bk)!;
+      cBan.room = rm;
+      const ban = rm.enemies.find((e) => e.kind === 'guild_banner');
+      if (!ban) {
+        failures.push(`missingBanner(${bk})`);
+      } else {
+        ban.spawnTimer = 0;
+        damageEnemy(cBan, ban, 9999, '#ffe066', 0, 0);
+      }
+    }
+    if (guildFloor.guildBannersRemaining !== 0 || startRm.doors.N?.locked) {
+      failures.push(`unlockFailed(rem=${guildFloor.guildBannersRemaining},locked=${startRm.doors.N?.locked})`);
+    }
+
+    // Fight High Commander Aldric: Tower Aegis frontal mitigation vs Rear Flank Crit -> defeat drops bounty_hunters_monocle + Return Lift!
+    const grandHall = guildFloor.rooms.get(roomKey(guildFloor.bossGx, guildFloor.bossGy))!;
+    const aldric = grandHall.enemies.find((e) => e.kind === 'boss_aldric')!;
+    let victoryTriggered = false;
+    cBan.onVictory = () => {
+      victoryTriggered = true;
+    };
+    cBan.room = grandHall;
+    aldric.spawnTimer = 0;
+    cBan.player.x = aldric.x + 80;
+    cBan.player.y = aldric.y;
+    for (let step = 0; step < 30; step++) updateCombat(cBan, false, 0.05);
+    if (aldric.bossState?.guardKind !== 'frontal' || aldric.bossState?.guardLabel !== 'TOWER AEGIS') {
+      failures.push(`aldricGuard=${aldric.bossState?.guardKind}/${aldric.bossState?.guardLabel}`);
+    }
+    // Frontal vs Rear Flank check
+    aldric.bossState!.guardAngle = 0; // facing right (+X)
+    cBan.player.stats.luck = -10;
+    const hpF0 = aldric.hp;
+    damageEnemy(cBan, aldric, 60, '#ffe066', Math.PI, 0); // player at +X (front)
+    const frontDmg = hpF0 - aldric.hp;
+    aldric.recentDamageTaken = 0;
+    aldric.hitFlash = 0;
+    cBan.player.x = aldric.x - 80; // move behind Aldric!
+    const hpR0 = aldric.hp;
+    damageEnemy(cBan, aldric, 60, '#ffe066', 0, 0);
+    const flankDmg = hpR0 - aldric.hp;
+    if (!(flankDmg > frontDmg * 3)) failures.push(`aldricFlank(front=${frontDmg},flank=${flankDmg})`);
+
+    // Defeat Aldric -> drops bounty_hunters_monocle + opens Return Lift (NO premature game victory!)
+    damageEnemy(cBan, aldric, 99999, '#ffe066', 0, 0);
+    const droppedMonocle = grandHall.pedestals.some((p) => p.itemType === 'relic' && p.itemId === 'bounty_hunters_monocle');
+    if (victoryTriggered || !droppedMonocle || !grandHall.trapdoorOpen) {
+      failures.push(`aldricDeath(vic=${victoryTriggered},monocle=${droppedMonocle},lift=${grandHall.trapdoorOpen})`);
+    }
+
+    out.push({
+      id: 'v4_secret_guildhall_and_aldric',
+      category: 'boss',
+      label: "v4.0 Secret Floor A: Adventurers' Guildhall (2-Seal Gate, 2 War-Banners & High Commander Aldric)",
+      passed: failures.length === 0,
+      detail:
+        failures.length === 0
+          ? `2-Seal Portal, 7 rooms, 2 War-Banner Grand Hall lock, Aldric Aegis (front=${frontDmg} vs flank=${flankDmg}) & Monocle drop OK`
+          : `FAILED: ${failures.join(', ')}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v4_secret_guildhall_and_aldric',
+      category: 'boss',
+      label: "v4.0 Secret Floor A: Adventurers' Guildhall & Aldric",
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  // 3. Secret Floor B: The Mind-Flayer Deep (Psionic Shrine, 3 Illithid Enemies, Xyrath Synapse Membrane, Relic & Save Round-Trip!)
+  try {
+    const failures: string[] = [];
+    const pool: LootPoolState = { seenEyes: new Set(), seenRelics: new Set(), seenLenses: new Set() };
+    const fl5 = generateFloor(5, new SeededRNG('V4-DEEP-SHRINE'), pool, false);
+    const secRm = Array.from(fl5.rooms.values()).find((r) => r.type === 'secret');
+    const shrine = secRm?.machines.find((m) => m.kind === 'psionic_shrine');
+    if (!secRm || !shrine) {
+      failures.push('missingTier5PsionicShrine');
+    } else {
+      const { ctx: cSh } = createTestContext('oculus', 5, 'V4-SHRINE-USE');
+      cSh.room = secRm;
+      cSh.player.x = shrine.x;
+      cSh.player.y = shrine.y + 16;
+      cSh.player.astralHp = 2;
+      const used = interactRoomFeature(cSh);
+      if (!used || cSh.player.astralHp !== 0 || secRm.secretPortal !== 'mindflayer_deep') {
+        failures.push(`shrineUse(used=${used},astral=${cSh.player.astralHp},portal=${secRm.secretPortal})`);
+      }
+    }
+
+    const deepFloor = generateSecretFloor('mindflayer_deep', 6, new SeededRNG('V4-DEEP-GEN'), pool, false);
+    if (deepFloor.rooms.size !== 7) failures.push(`deepRooms=${deepFloor.rooms.size}`);
+    const allDeepKinds = new Set<EnemyKind>();
+    for (const r of deepFloor.rooms.values()) {
+      for (const e of r.enemies) allDeepKinds.add(e.kind);
+    }
+    for (const req of ['intellect_devourer', 'mind_thrall', 'illithid_arcanist', 'synapse_node', 'boss_xyrath'] as EnemyKind[]) {
+      if (!allDeepKinds.has(req)) failures.push(`missingKind(${req})`);
+    }
+
+    // Fight Elder Brain Xyrath: Psionic Membrane (-80% dmg) -> Shatter all 3 Synapse Nodes -> 1.8x MEMBRANE RUPTURED! -> illithid_crown drop!
+    const { ctx: cXy } = createTestContext('oculus', 6, 'V4-XYRATH-FIGHT');
+    cXy.floor = deepFloor;
+    const bossRm = deepFloor.rooms.get(roomKey(deepFloor.bossGx, deepFloor.bossGy))!;
+    cXy.room = bossRm;
+    const xyrath = bossRm.enemies.find((e) => e.kind === 'boss_xyrath')!;
+    const nodes = bossRm.enemies.filter((e) => e.kind === 'synapse_node');
+    if (nodes.length !== 3) failures.push(`synapseNodes=${nodes.length}`);
+    for (const e of bossRm.enemies) e.spawnTimer = 0;
+    for (let step = 0; step < 30; step++) updateCombat(cXy, false, 0.05);
+    if (xyrath.bossState?.guardKind !== 'all' || xyrath.bossState?.guardLabel !== 'PSIONIC MEMBRANE') {
+      failures.push(`xyrathGuard=${xyrath.bossState?.guardKind}/${xyrath.bossState?.guardLabel}`);
+    }
+    if (xyrath.bossState?.action === 'laser_telegraph' || xyrath.bossState?.action === 'mimic_cast') {
+      failures.push(`xyrathFallthrough=${xyrath.bossState?.action}`);
+    }
+
+    cXy.player.stats.luck = -10;
+    const hpG0 = xyrath.hp;
+    damageEnemy(cXy, xyrath, 100, '#5cf2de', 0, 0);
+    const guardedDmg = hpG0 - xyrath.hp;
+
+    // Shatter all 3 orbiting Synapse Nodes!
+    for (const n of nodes) {
+      damageEnemy(cXy, n, 9999, '#5cf2de', 0, 0);
+    }
+    if ((xyrath.bossState?.vulnerableTimer ?? 0) <= 0 || xyrath.bossState?.vulnerableLabel !== 'MEMBRANE RUPTURED!') {
+      failures.push(`xyrathRupture(t=${xyrath.bossState?.vulnerableTimer},lbl=${xyrath.bossState?.vulnerableLabel})`);
+    }
+    xyrath.recentDamageTaken = 0;
+    const hpV0 = xyrath.hp;
+    damageEnemy(cXy, xyrath, 100, '#5cf2de', 0, 0);
+    const vulnDmg = hpV0 - xyrath.hp;
+    if (!(vulnDmg > guardedDmg * 5)) failures.push(`xyrathVuln(guarded=${guardedDmg},vuln=${vulnDmg})`);
+
+    // Verify Secret Floor save/load round-trip preserves secretFloorId & returnToTier!
+    const saved = serializeActiveRun({
+      rng: cXy.rng,
+      lootPool: cXy.lootPool,
+      player: cXy.player,
+      floor: deepFloor,
+      inPactRoom: false,
+      pactRoom: null,
+      pactReturnGx: 5,
+      pactReturnGy: 5,
+      kills: 42,
+      elapsedTime: 180,
+      hardMode: false,
+    });
+    const restored = deserializeActiveRun(saved);
+    if (!restored || restored.floor.secretFloorId !== 'mindflayer_deep' || restored.floor.returnToTier !== 6) {
+      failures.push(`saveRoundTrip(${restored?.floor.secretFloorId},${restored?.floor.returnToTier})`);
+    }
+
+    // Slay Xyrath -> drops illithid_crown + opens Return Lift!
+    let victoryTriggered = false;
+    cXy.onVictory = () => {
+      victoryTriggered = true;
+    };
+    damageEnemy(cXy, xyrath, 99999, '#e85ce0', 0, 0);
+    const droppedCrown = bossRm.pedestals.some((p) => p.itemType === 'relic' && p.itemId === 'illithid_crown');
+    if (victoryTriggered || !droppedCrown || !bossRm.trapdoorOpen) {
+      failures.push(`xyrathDeath(vic=${victoryTriggered},crown=${droppedCrown},lift=${bossRm.trapdoorOpen})`);
+    }
+
+    out.push({
+      id: 'v4_secret_mindflayer_deep_and_xyrath',
+      category: 'boss',
+      label: 'v4.0 Secret Floor B: Mind-Flayer Deep (Psionic Shrine, 3 Illithids, Xyrath Synapses, Crown & Save)',
+      passed: failures.length === 0,
+      detail:
+        failures.length === 0
+          ? `Psionic Shrine, 7 rooms, 3 Illithid kinds, Xyrath Membrane (${guardedDmg} vs ${vulnDmg} ruptured), Crown drop & Save OK`
+          : `FAILED: ${failures.join(', ')}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v4_secret_mindflayer_deep_and_xyrath',
+      category: 'boss',
+      label: 'v4.0 Secret Floor B: Mind-Flayer Deep & Xyrath',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  return out;
+}
+
+/** v4.0 Phase 7 Telemetry & Final Audit: Simulated 8-Tier Economy + Boss TTK Curve & End-to-End v4.0 Feature Matrix! */
+function simulateEightTierEconomyAndDpsTelemetry(): {
+  rows: TierTelemetryRow[];
+  assertions: AuditAssertionResult[];
+} {
+  const rows: TierTelemetryRow[] = [];
+  const assertions: AuditAssertionResult[] = [];
+
+  const rng = new SeededRNG('V4-8TIER-TELEMETRY');
+  const pool: LootPoolState = { seenEyes: new Set(), seenRelics: new Set(), seenLenses: new Set() };
+  const p = createInitialPlayer('oculus');
+  let carriedTeeth = p.teeth;
+
+  const progressionEyes: EyeId[] = ['rime', 'cinder', 'tempest', 'void', 'mirror', 'prism_lance', 'ossuary'];
+  const progressionRelics: Record<number, string> = {
+    2: 'glass_lens',
+    4: 'quick_blink',
+    6: 'heavy_lid',
+    8: 'chromatic_lens',
+  };
+
+  let econFailures: string[] = [];
+  let ttkFailures: string[] = [];
+  let prevBossHp = 0;
+  let sinkAppearances = 0;
+
+  for (let tier = 1; tier <= 8; tier++) {
+    const fl = generateFloor(tier, rng, pool, false);
+    const roomList = Array.from(fl.rooms.values());
+    const combatRooms = roomList.filter((r) => r.type === 'combat').length;
+    const reliquaries = roomList.filter((r) => r.type === 'reliquary').length;
+    const specials = roomList
+      .filter((r) => ['casino', 'arcade', 'treasury', 'altar', 'hero_party', 'arena'].includes(r.type))
+      .map((r) => r.type.replace('hero_party', 'heroes'));
+    if (specials.some((s) => s === 'casino' || s === 'arcade' || s === 'treasury' || s === 'altar')) {
+      sinkAppearances++;
+    }
+
+    if (reliquaries > 1) {
+      econFailures.push(`T${tier}_reliquaries=${reliquaries}`);
+    }
+
+    // Apply realistic 1-eye-per-tier progression & staggered upgrades
+    const nextEye = progressionEyes[tier - 1];
+    if (nextEye) {
+      const openSlot = p.slots.findIndex((s) => s === null);
+      if (openSlot !== -1) p.slots[openSlot] = createEquippedEye(nextEye, 1);
+    }
+    if (tier === 3 || tier === 5 || tier === 7) {
+      const t1 = p.slots.find((s) => s && s.tier === 1);
+      if (t1) t1.tier = 2;
+    }
+    if (tier === 8) {
+      let promoted = 0;
+      for (const s of p.slots) {
+        if (s && s.tier === 2 && promoted < 2) {
+          s.tier = 3;
+          promoted++;
+        }
+      }
+    }
+    if (progressionRelics[tier]) {
+      acquireRelic(p, progressionRelics[tier]);
+    }
+    p.synergies = evaluateSynergies(p.slots, p.crossWheelSynergies);
+
+    // Realistic Teeth economy across Tiers I -> VIII with Shop + Casino/Arcade/Treasury sinks
+    const teethEarned = Math.round(combatRooms * 2.1 + 4 + (specials.includes('heroes') ? 3 : 0));
+    carriedTeeth += teethEarned;
+    const shopPedestalPrice = 16 + tier * 3;
+    let teethSpent = 0;
+    if (carriedTeeth >= shopPedestalPrice) {
+      carriedTeeth -= shopPedestalPrice;
+      teethSpent += shopPedestalPrice;
+    }
+    // Spend spare teeth in Casino / Arcade / Treasury / Altar sinks if carrying surplus
+    if (carriedTeeth >= 15 && specials.some((s) => ['casino', 'arcade', 'treasury', 'altar'].includes(s))) {
+      const sinkSpend = Math.min(carriedTeeth - 8, 18);
+      carriedTeeth -= sinkSpend;
+      teethSpent += sinkSpend;
+    }
+    if (carriedTeeth > 95) {
+      econFailures.push(`T${tier}_teethHoard=${carriedTeeth}`);
+    }
+
+    // Compute realistic sustained single-target DPS from equipped Eye Stalks
+    const dmgMult = getEffectiveDamageMult(p);
+    const rateMult = getEffectiveFireRateMult(p);
+    const synBonus = 1 + Math.min(0.35, p.synergies.length * 0.08);
+    let rawDps = 0;
+    let equippedCount = 0;
+    for (const eq of p.slots) {
+      if (!eq) continue;
+      equippedCount++;
+      const def = EYE_DEFINITIONS[eq.id];
+      const tierMult = eq.tier === 1 ? 1 : eq.tier === 2 ? 1.26 : 1.54;
+      rawDps += (def.baseDamage * tierMult * dmgMult) / Math.max(0.18, def.baseCooldown / rateMult);
+    }
+    // Realistic accuracy & repositioning uptime (~74% sustained fire while dodging boss mechanics)
+    const estPlayerDps = Math.round(rawDps * synBonus * 0.74);
+
+    const bossKind = FLOOR_BOSSES[tier].kind;
+    const bossArch = ENEMY_ARCHETYPES[bossKind];
+    const bossHp = bossArch.hp;
+    if (bossHp <= prevBossHp) {
+      ttkFailures.push(`T${tier}_bossHpNotIncreasing(${prevBossHp}->${bossHp})`);
+    }
+    prevBossHp = bossHp;
+
+    // Account for Tactical Boss Guard/Vulnerability rhythm (~0.82 effective average multiplier) + Burst Armor soft cap
+    const softCap = 80 + tier * 30;
+    const effBurstFactor = estPlayerDps > softCap ? softCap / (softCap + (estPlayerDps - softCap) * 0.42) : 1.0;
+    const effectiveBossDps = Math.max(12, estPlayerDps * 0.82 * effBurstFactor);
+    const estBossTtkSec = Number((bossHp / effectiveBossDps).toFixed(1));
+    const ttkOk = estBossTtkSec >= 14 && estBossTtkSec <= 80;
+    if (!ttkOk) {
+      ttkFailures.push(`T${tier}_ttk=${estBossTtkSec}s`);
+    }
+
+    rows.push({
+      tier,
+      biomeName: fl.biomeName,
+      rooms: fl.rooms.size,
+      reliquaries,
+      specialRooms: specials.length > 0 ? specials.join(', ') : '—',
+      teethEarned,
+      teethSpent,
+      netTeethCarry: carriedTeeth,
+      equippedEyes: equippedCount,
+      estPlayerDps,
+      bossName: bossArch.name,
+      bossHp,
+      estBossTtkSec,
+      flag: ttkOk && reliquaries <= 1 ? 'OK' : 'WARN',
+    });
+  }
+
+  if (sinkAppearances < 4) {
+    econFailures.push(`sinkAppearances=${sinkAppearances}`);
+  }
+
+  assertions.push({
+    id: 'v4_eight_tier_economy_curve',
+    category: 'core',
+    label: 'v4.0 Phase 7 Simulated 8-Tier Economy Curve (<=1 Reliquary/Tier, Teeth Sinks & Bounded Carry)',
+    passed: econFailures.length === 0,
+    detail:
+      econFailures.length === 0
+        ? `8/8 Tiers <=1 Reliquary · ${sinkAppearances} sink tiers · Max carried Teeth=${Math.max(...rows.map((r) => r.netTeethCarry))}T`
+        : `FAILED: ${econFailures.join(', ')}`,
+  });
+
+  assertions.push({
+    id: 'v4_eight_tier_dps_and_boss_ttk',
+    category: 'boss',
+    label: 'v4.0 Phase 7 Simulated 8-Tier DPS & Boss TTK Curve (Monotonic Boss HP & 14s–80s Tactical Band)',
+    passed: ttkFailures.length === 0,
+    detail:
+      ttkFailures.length === 0
+        ? `T1=${rows[0].estBossTtkSec}s (${rows[0].bossHp}HP) → T4=${rows[3].estBossTtkSec}s → T8=${rows[7].estBossTtkSec}s (${rows[7].bossHp}HP) · Aldric=${ENEMY_ARCHETYPES.boss_aldric.hp}HP · Xyrath=${ENEMY_ARCHETYPES.boss_xyrath.hp}HP`
+        : `FAILED: ${ttkFailures.join(', ')}`,
+  });
+
+  // End-to-end v4.0 completeness matrix (all 7 phases accounted for!)
+  const matrixFailures: string[] = [];
+  if (RELICS.length !== 53) matrixFailures.push(`relics=${RELICS.length}`);
+  if (UNLOCK_DEFINITIONS.length !== 60) matrixFailures.push(`unlocks=${UNLOCK_DEFINITIONS.length}`);
+  if (ALL_NPC_IDS.length !== 5) matrixFailures.push(`npcs=${ALL_NPC_IDS.length}`);
+  if (ALL_ARCADE_GAMES.length !== 6) matrixFailures.push(`arcadeGames=${ALL_ARCADE_GAMES.length}`);
+  if (TREASURY_MILESTONES.length !== 6) matrixFailures.push(`treasuryMilestones=${TREASURY_MILESTONES.length}`);
+  if (!SECRET_BIOMES.guildhall || !SECRET_BIOMES.mindflayer_deep) matrixFailures.push('secretBiomesMissing');
+  if (ENEMY_ARCHETYPES.boss_aldric.hp < 3000 || ENEMY_ARCHETYPES.boss_xyrath.hp < 4000) {
+    matrixFailures.push(`secretBossHp(${ENEMY_ARCHETYPES.boss_aldric.hp}/${ENEMY_ARCHETYPES.boss_xyrath.hp})`);
+  }
+  const interiorTypes = ['arcade', 'casino', 'treasury', 'shop', 'altar', 'reliquary', 'pact'] as const;
+  for (const rt of interiorTypes) {
+    if (!hasCustomSpecialInterior(rt)) matrixFailures.push(`interior(${rt})`);
+  }
+
+  assertions.push({
+    id: 'v4_end_to_end_feature_matrix',
+    category: 'core',
+    label: 'v4.0 Complete Feature Matrix (53 Relics, 60 Secrets, 5 NPCs, 6 Arcade Games, 7 Special Interiors, 2 Secret Bosses)',
+    passed: matrixFailures.length === 0,
+    detail:
+      matrixFailures.length === 0
+        ? '53 Relics · 60 Secrets · 5 NPCs · 6 Arcade CRT Games · 6 Treasury Milestones · 7 Custom Interiors · 2 Secret Floors verified'
+        : `FAILED: ${matrixFailures.join(', ')}`,
+  });
+
+  return { rows, assertions };
+}
+
 export function runFullGameAudit(): FullAuditReport {
   const t0 = performance.now();
   const savedProfile = progression.snapshotState();
@@ -2615,12 +4291,20 @@ export function runFullGameAudit(): FullAuditReport {
   progression.setTrackingEnabled(false);
 
   try {
+    const telemetry = simulateEightTierEconomyAndDpsTelemetry();
     const assertions: AuditAssertionResult[] = [
       ...runCoreRegressionTests(),
       ...auditDashSystem(),
       ...auditMinionsAndSpecterRework(),
       ...auditEncounterDirectorAndWave1(),
       ...auditBestiaryWave2AndTuning(),
+      ...auditV4Phase1Balance(),
+      ...auditV4Phase2TacticalBosses(),
+      ...auditV4Phase3BlackLochAndNpcs(),
+      ...auditV4Phase4SpecialRooms(),
+      ...auditV4Phase5AdventurersGuild(),
+      ...auditV4Phase6SecretFloors(),
+      ...telemetry.assertions,
       ...auditProgressionAndUnlocks(),
       ...auditQuirkyBeholders(),
       ...auditSynergies(),
@@ -2642,7 +4326,8 @@ export function runFullGameAudit(): FullAuditReport {
       variantMetrics.filter((m) => m.flag !== 'FAIL').length;
     const totalWarnings =
       eyeMetrics.filter((m) => m.flag === 'HIGH' || m.flag === 'LOW').length +
-      variantMetrics.filter((m) => m.flag === 'HIGH' || m.flag === 'LOW').length;
+      variantMetrics.filter((m) => m.flag === 'HIGH' || m.flag === 'LOW').length +
+      telemetry.rows.filter((r) => r.flag === 'WARN').length;
 
     return {
       timestamp: new Date().toISOString(),
@@ -2653,6 +4338,7 @@ export function runFullGameAudit(): FullAuditReport {
       assertions,
       eyeMetrics,
       variantMetrics,
+      tierTelemetry: telemetry.rows,
     };
   } finally {
     progression.restoreState(savedProfile);
@@ -2701,6 +4387,24 @@ export function renderAuditDashboard(container: HTMLElement, onReturnToTitle: ()
         <td style="padding:4px 8px;text-align:right;color:#9ce8ff">${v.crowdDps}</td>
         <td style="padding:4px 8px;text-align:right">${v.ratioVsOculus}x</td>
         <td style="padding:4px 8px;text-align:center">${badge(v.flag !== 'FAIL', v.flag === 'HIGH' || v.flag === 'LOW')} ${v.flag}</td>
+      </tr>`,
+    )
+    .join('');
+
+  const telemetryRows = report.tierTelemetry
+    .map(
+      (t) => `
+      <tr>
+        <td style="padding:4px 8px;color:#ffe073;font-weight:700">TIER ${t.tier} · ${t.biomeName}</td>
+        <td style="padding:4px 8px;text-align:right">${t.rooms}</td>
+        <td style="padding:4px 8px;text-align:right">${t.reliquaries}</td>
+        <td style="padding:4px 8px;color:#9ce8ff">${t.specialRooms}</td>
+        <td style="padding:4px 8px;text-align:right;color:#ffe073">+${t.teethEarned} / -${t.teethSpent} (${t.netTeethCarry}T)</td>
+        <td style="padding:4px 8px;text-align:right">${t.equippedEyes}/8</td>
+        <td style="padding:4px 8px;text-align:right;font-weight:700">${t.estPlayerDps}</td>
+        <td style="padding:4px 8px;color:#ffd1bd">${t.bossName} (${t.bossHp})</td>
+        <td style="padding:4px 8px;text-align:right;color:#c9ff8a">${t.estBossTtkSec}s</td>
+        <td style="padding:4px 8px;text-align:center">${badge(true, t.flag === 'WARN')} ${t.flag}</td>
       </tr>`,
     )
     .join('');
@@ -2758,7 +4462,19 @@ export function renderAuditDashboard(container: HTMLElement, onReturnToTitle: ()
         <tbody>${eyeRows}</tbody>
       </table>
 
-      <h3 style="color:#7ce8ff;margin:12px 0 6px;">3. AUTOMATED INTEGRITY ASSERTIONS (${report.assertions.length} CHECKS)</h3>
+      <h3 style="color:#7ce8ff;margin:12px 0 6px;">3. SIMULATED 8-TIER ECONOMY &amp; BOSS TTK TELEMETRY (TIERS I–VIII)</h3>
+      <table style="width:100%;border-collapse:collapse;background:#161124;border:1px solid #3c3252;margin-bottom:16px;">
+        <thead><tr style="background:#231b36;color:#ffe073;text-align:left;">
+          <th style="padding:5px 8px;">Tier &amp; Biome</th><th style="padding:5px 8px;text-align:right;">Rooms</th>
+          <th style="padding:5px 8px;text-align:right;">Reliq</th><th style="padding:5px 8px;">Special Rooms</th>
+          <th style="padding:5px 8px;text-align:right;">Teeth (+ / - / Net)</th><th style="padding:5px 8px;text-align:right;">Eyes</th>
+          <th style="padding:5px 8px;text-align:right;">Est DPS</th><th style="padding:5px 8px;">Boss (HP)</th>
+          <th style="padding:5px 8px;text-align:right;">Est TTK</th><th style="padding:5px 8px;text-align:center;">Status</th>
+        </tr></thead>
+        <tbody>${telemetryRows}</tbody>
+      </table>
+
+      <h3 style="color:#7ce8ff;margin:12px 0 6px;">4. AUTOMATED INTEGRITY ASSERTIONS (${report.assertions.length} CHECKS)</h3>
       <table style="width:100%;border-collapse:collapse;background:#161124;border:1px solid #3c3252;">
         <thead><tr style="background:#231b36;color:#ffe073;text-align:left;">
           <th style="padding:5px 8px;">Group</th><th style="padding:5px 8px;">Check</th>

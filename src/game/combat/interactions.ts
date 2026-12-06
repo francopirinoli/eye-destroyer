@@ -1,3 +1,4 @@
+import { getSecretPortalPos } from '../../art/doors';
 import { spawnEnemy } from '../../content/enemies';
 import { ALL_CENTRAL_LENS_IDS, CENTRAL_LENSES, EYE_DEFINITIONS, evaluateSynergies } from '../../content/eyes';
 import { RELIC_BY_ID } from '../../content/relics';
@@ -21,6 +22,7 @@ import {
   replaceEyeInSlot,
   reportWheelProgression,
 } from '../beholder';
+import { spinOcularSlot } from '../casino';
 import { snapTentaclesToPlayer } from '../tentacles';
 import {
   getFloorEnemyPool,
@@ -31,6 +33,7 @@ import {
   pickLensFromPool,
   pickRelicFromPool,
   pickScrollFromPool,
+  populateShopMerchandise,
   syncRoomDoorStates,
 } from '../dungeon';
 import { progression } from '../progression';
@@ -47,7 +50,7 @@ import {
   ROOM_ROWS,
   TILE_SIZE,
 } from '../types';
-import { damageEnemy, hitPlayer, openSarcophagus, raycastBeam } from './damage';
+import { applyCalcifyOrPetrify, damageEnemy, hitPlayer, openSarcophagus, raycastBeam } from './damage';
 import { spawnFriendlyMinion } from './minions';
 import { fireEnemyBolt, getTileAtWorld, spawnPlayerProjectile } from './projectiles';
 import { CombatContext, showBanner } from './types';
@@ -417,8 +420,23 @@ export function checkRoomClear(ctx: CombatContext): void {
     }
   }
 
+  // High-Score Monocle (Arcade Relic): flawless room clears stack +4% Ocular Power (up to +32%) & award +2 Gold Teeth!
+  if (ctx.player.stats.highscoreMonocle && !ctx.player.tookDamageInRoom && ctx.room.type !== 'start') {
+    const prev = ctx.player.highscoreStacks ?? 0;
+    if (prev < 8) {
+      ctx.player.highscoreStacks = prev + 1;
+    }
+    ctx.player.teeth += 2;
+    progression.recordEvent({ type: 'teeth_updated', teeth: ctx.player.teeth });
+    ctx.particles.spawnText(ctx.player.x, ctx.player.y - 44, `HI-SCORE +2T (X${ctx.player.highscoreStacks})!`, '#6ef0d4', 1.0);
+  }
+
   if (ctx.room.type === 'hero_party') {
     progression.recordEvent({ type: 'hero_party_slain', variantId: ctx.player.variantId });
+    ctx.player.guildSeals = (ctx.player.guildSeals ?? 0) + 1;
+    ctx.player.runPartiesSlain = (ctx.player.runPartiesSlain ?? 0) + 1;
+    ctx.player.lastSlainCompanyName = ctx.room.heroPartyName ?? 'GUILD SQUAD';
+
     const cx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
     const cy = ROOM_OFFSET_Y + ROOM_INNER_H / 2;
     ctx.sound.playPickup(true);
@@ -431,9 +449,9 @@ export function checkRoomClear(ctx: CombatContext): void {
         makePedestal(cx, cy - 6, 'relic', pickRelicFromPool(ctx.rng, ctx.lootPool, false), undefined, undefined, ctx.rng),
       );
     }
-    for (let t = 0; t < 3; t++) {
+    for (let t = 0; t < 2; t++) {
       ctx.room.pickups.push(
-        makePickup('tooth', cx - 34 + t * 14, cy + 32, ctx.rng.range(-12, 12), 8, undefined, undefined, ctx.rng),
+        makePickup('tooth', cx - 22 + t * 24, cy + 32, ctx.rng.range(-12, 12), 8, undefined, undefined, ctx.rng),
       );
     }
     if (ctx.rng.chance(0.5)) {
@@ -445,30 +463,29 @@ export function checkRoomClear(ctx: CombatContext): void {
     }
     ctx.particles.spawnShockwave(cx, cy, 85, '#ffe066', 0.4);
     ctx.particles.spawnBurst(cx, cy, 28, '#ffd54f', 35, 130, 0.25, 0.65, 3);
-    showBanner(
-      ctx,
-      'HERO PARTY VANQUISHED!',
-      `${ctx.room.heroPartyName ?? 'ADVENTURERS'} SLAIN - CLAIM THEIR SPOILS!`,
-      '#ffe066',
-      3.2,
-    );
+    ctx.particles.spawnText(cx, cy - 26, `+1 GUILD SEAL (${ctx.player.guildSeals}/2)!`, '#ffe066', 1.5);
+    const sealSub =
+      ctx.player.guildSeals >= 2
+        ? `${ctx.room.heroPartyName ?? 'SQUAD'} SLAIN · 2+ SEALS READY FOR GUILDHALL!`
+        : `${ctx.room.heroPartyName ?? 'SQUAD'} SLAIN · GUILD SEAL #${ctx.player.guildSeals} CLAIMED (NEED 2)`;
+    showBanner(ctx, 'HERO PARTY VANQUISHED!', sealSub, '#ffe066', 3.4);
   } else if (ctx.room.type === 'combat') {
-    const dropChance = Math.min(0.54, 0.36 + ctx.player.stats.luck * 0.015);
+    const dropChance = Math.min(0.46, 0.3 + ctx.player.stats.luck * 0.014);
     if (ctx.rng.chance(dropChance)) {
       const cx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
       const cy = ROOM_OFFSET_Y + ROOM_INNER_H / 2;
       const roll = ctx.rng.next();
-      if (roll < 0.38) {
+      if (roll < 0.28) {
         ctx.room.pickups.push(makePickup('tooth', cx, cy, 0, 0, undefined, undefined, ctx.rng));
-      } else if (roll < 0.6) {
+      } else if (roll < 0.54) {
         ctx.room.pickups.push(
           makePickup(ctx.rng.chance(0.25) ? 'red_heart' : 'half_heart', cx, cy, 0, 0, undefined, undefined, ctx.rng),
         );
-      } else if (roll < 0.76) {
+      } else if (roll < 0.72) {
         ctx.room.pickups.push(makePickup('key', cx, cy, 0, 0, undefined, undefined, ctx.rng));
-      } else if (roll < 0.88) {
+      } else if (roll < 0.86) {
         ctx.room.pickups.push(makePickup('bomb', cx, cy, 0, 0, undefined, undefined, ctx.rng));
-      } else if (roll < 0.96) {
+      } else if (roll < 0.95) {
         ctx.room.pickups.push(makePickup('scroll', cx, cy, 0, 0, undefined, pickScrollFromPool(ctx.rng), ctx.rng));
       } else {
         ctx.room.pickups.push(
@@ -750,11 +767,11 @@ export function interactRoomFeature(ctx: CombatContext): boolean {
     );
 
     if (ch.tier === 'gilded') {
-      if (ctx.rng.chance(0.45)) {
+      if (ctx.rng.chance(0.28)) {
         const unseenLenses = ALL_CENTRAL_LENS_IDS.filter(
           (l) => progression.isLensUnlocked(l) && !ctx.lootPool.seenLenses.has(l),
         );
-        if (unseenLenses.length > 0 && ctx.rng.chance(0.15)) {
+        if (unseenLenses.length > 0 && ctx.rng.chance(0.18)) {
           const lensId = ctx.rng.pick(unseenLenses);
           ctx.lootPool.seenLenses.add(lensId);
           ctx.room.pedestals.push(makePedestal(ch.x, pedY, 'lens', lensId, undefined, undefined, ctx.rng));
@@ -782,7 +799,7 @@ export function interactRoomFeature(ctx: CombatContext): boolean {
       }
     } else {
       const roll = ctx.rng.next();
-      if (roll < 0.18) {
+      if (roll < 0.1) {
         if (ctx.rng.chance(0.45)) {
           const eyeId = pickEyeFromPool(ctx.rng, ctx.lootPool, true);
           ctx.room.pedestals.push(makePedestal(ch.x, pedY, 'eye', eyeId, undefined, undefined, ctx.rng));
@@ -841,10 +858,124 @@ export function interactRoomFeature(ctx: CombatContext): boolean {
     }
   }
 
-  // 2. Altar of Grafting Interactive Machines
+  // 2. Altar of Grafting, Casino, Arcade & Treasury Interactive Machines
   for (const m of ctx.room.machines) {
     if (m.usesLeft <= 0 || m.cooldown > 0) continue;
-    if (dist(p.x, p.y, m.x, m.y) > 34) continue;
+    if (dist(p.x, p.y, m.x, m.y) > 38) continue;
+
+    if (m.kind === 'slot_machine') {
+      spinOcularSlot(ctx, m);
+      return true;
+    }
+
+    if (m.kind === 'shell_game') {
+      const cost = m.costTeeth ?? 10;
+      if (p.teeth < cost) {
+        ctx.sound.playHit(false);
+        ctx.particles.spawnText(m.x, m.y - 18, `NEED ${cost} TEETH`, '#ff7878', 0.85);
+        return true;
+      }
+      if (ctx.onOpenShellGame) {
+        ctx.onOpenShellGame(m);
+        return true;
+      }
+      return true;
+    }
+
+    if (m.kind === 'fortune_wheel') {
+      const cost = m.costTeeth ?? 18;
+      if (p.teeth < cost) {
+        ctx.sound.playHit(false);
+        ctx.particles.spawnText(m.x, m.y - 18, `NEED ${cost} TEETH`, '#ff7878', 0.85);
+        return true;
+      }
+      if (ctx.onOpenFortuneWheel) {
+        ctx.onOpenFortuneWheel(m);
+        return true;
+      }
+      return true;
+    }
+
+    if (m.kind === 'arcade_cabinet') {
+      const cost = m.costTeeth ?? 8;
+      if (p.teeth < cost) {
+        ctx.sound.playHit(false);
+        ctx.particles.spawnText(m.x, m.y - 18, `NEED ${cost} TEETH`, '#ff7878', 0.85);
+        return true;
+      }
+      if (ctx.onOpenArcadeCabinet) {
+        ctx.onOpenArcadeCabinet(m);
+        return true;
+      }
+      return true;
+    }
+
+    if (m.kind === 'prize_counter') {
+      if (ctx.onOpenPrizeCounter) {
+        ctx.onOpenPrizeCounter(m);
+        return true;
+      }
+      return true;
+    }
+
+    if (m.kind === 'donation_coffer') {
+      if (ctx.onOpenDonationCoffer) {
+        ctx.onOpenDonationCoffer(m);
+        return true;
+      }
+      return true;
+    }
+
+    if (m.kind === 'restock_lever') {
+      const cost = m.costTeeth ?? 10;
+      if (p.teeth < cost) {
+        ctx.sound.playHit(false);
+        ctx.particles.spawnText(m.x, m.y - 18, `NEED ${cost} TEETH`, '#ff7878', 0.85);
+        return true;
+      }
+      p.teeth -= cost;
+      m.usesLeft -= 1;
+      m.cooldown = 0.6;
+      populateShopMerchandise(ctx.room, ctx.rng, ctx.floor.level, ctx.lootPool, ctx.floor.curse);
+      ctx.sound.playAltarUse('reroll');
+      ctx.particles.spawnShockwave(m.x, m.y, 52, '#6ef0d4', 0.32);
+      ctx.particles.spawnText(m.x, m.y - 22, 'MARKET RESTOCKED!', '#6ef0d4', 0.95);
+      showBanner(ctx, "MORGATH'S RESTOCK!", 'FRESH BLACK MARKET STOCK ARRIVED!', '#6ef0d4', 2.2);
+      return true;
+    }
+
+    if (m.kind === 'psionic_shrine') {
+      const toothCost = m.costTeeth ?? 25;
+      if (p.astralHp >= 2) {
+        p.astralHp -= 2;
+        ctx.particles.spawnText(m.x, m.y - 24, 'OFFERED 1 ASTRAL HEART!', '#5cf2de', 1.0);
+      } else if (p.teeth >= toothCost) {
+        p.teeth -= toothCost;
+        ctx.particles.spawnText(m.x, m.y - 24, `OFFERED ${toothCost} GOLD TEETH!`, '#ffd54f', 1.0);
+      } else {
+        ctx.sound.playHit(false);
+        ctx.particles.spawnText(m.x, m.y - 20, `NEED 1 ASTRAL HEART OR ${toothCost}T`, '#ff7878', 1.0);
+        return true;
+      }
+      m.usesLeft = 0;
+      m.cooldown = 1.0;
+      ctx.room.secretPortal = 'mindflayer_deep';
+      const rp = getSecretPortalPos(ctx.room);
+      ctx.sound.playAltarUse('fusion');
+      ctx.sound.playSynergyProc();
+      ctx.shake = Math.max(ctx.shake, 6.5);
+      ctx.particles.spawnShockwave(m.x, m.y, 70, '#e85ce0', 0.42);
+      ctx.particles.spawnShockwave(rp.x, rp.y, 64, '#5cf2de', 0.45);
+      ctx.particles.spawnBurst(rp.x, rp.y, 24, '#e85ce0', 30, 120, 0.25, 0.6, 2);
+      showBanner(
+        ctx,
+        'MIND-FLAYER DEEP RIFT OPENED!',
+        'STEP INTO THE PSIONIC BRINE RIFT TO FACE XYRATH',
+        '#5cf2de',
+        3.2,
+      );
+      return true;
+    }
 
     if (m.kind === 'reroll') {
       const cost = m.costTeeth ?? 7;
@@ -944,6 +1075,29 @@ export function interactRoomFeature(ctx: CombatContext): boolean {
         );
         ctx.particles.spawnText(m.x, m.y - 18, 'BONE BOON!', '#f0e6d2', 0.85);
       }
+      return true;
+    }
+  }
+
+  // 3. Underdark NPCs ([E] Talk for Black Loch Lore, Beholder Banter & Tier Boss Tactical Hints!)
+  const roomNpcs = [
+    ...(ctx.room.npc ? [ctx.room.npc] : []),
+    ...(ctx.room.extraNpcs ?? []),
+  ];
+  if (roomNpcs.length > 0 && ctx.onTalkNpc) {
+    let closestNpc = roomNpcs[0];
+    let closestNpcDist = 48;
+    let foundNpc = false;
+    for (const npc of roomNpcs) {
+      const d = dist(p.x, p.y, npc.x, npc.y);
+      if (d < closestNpcDist) {
+        closestNpcDist = d;
+        closestNpc = npc;
+        foundNpc = true;
+      }
+    }
+    if (foundNpc) {
+      ctx.onTalkNpc(closestNpc);
       return true;
     }
   }
@@ -1060,8 +1214,7 @@ export function useHeldScroll(ctx: CombatContext): boolean {
     case 'scroll_stone': {
       for (const e of ctx.room.enemies) {
         if (e.hp <= 0) continue;
-        e.petrifiedTimer = e.isBoss ? 1.8 : 4.6;
-        e.calcify = 100;
+        applyCalcifyOrPetrify(ctx, e, 100, true);
         ctx.particles.spawnShockwave(e.x, e.y, 26, '#e6dfd0', 0.25);
       }
       break;
@@ -1464,12 +1617,22 @@ export function updatePickupsAndPedestals(ctx: CombatContext, dt: number): void 
         case 'tooth':
           p.teeth += 1;
           progression.recordEvent({ type: 'teeth_updated', teeth: p.teeth });
-          ctx.particles.spawnText(pk.x, pk.y - 10, '+1 TOOTH', '#ffd559', 0.65);
+          if (p.stats.quarterCornea) {
+            p.quarterFrenzyTimer = 3.5;
+            ctx.particles.spawnText(pk.x, pk.y - 10, '+1T · FRENZY!', '#ffd54f', 0.75);
+          } else {
+            ctx.particles.spawnText(pk.x, pk.y - 10, '+1 TOOTH', '#ffd559', 0.65);
+          }
           break;
         case 'tooth_pile':
           p.teeth += 5;
           progression.recordEvent({ type: 'teeth_updated', teeth: p.teeth });
-          ctx.particles.spawnText(pk.x, pk.y - 10, '+5 TEETH', '#ffd559', 0.75);
+          if (p.stats.quarterCornea) {
+            p.quarterFrenzyTimer = 3.5;
+            ctx.particles.spawnText(pk.x, pk.y - 10, '+5T · FRENZY!', '#ffd54f', 0.85);
+          } else {
+            ctx.particles.spawnText(pk.x, pk.y - 10, '+5 TEETH', '#ffd559', 0.75);
+          }
           break;
         case 'key':
           p.keys += 1;
@@ -1615,6 +1778,24 @@ export function updatePickupsAndPedestals(ctx: CombatContext, dt: number): void 
     const py = ROOM_OFFSET_Y + 46;
     if (dist(p.x, p.y, px, py) < 16) {
       ctx.onEnterPactRoom();
+    }
+  }
+
+  // v4.0 Phase 6 Secret Branch Floor Portal (Guildhall 2-Seal Gate OR Mind-Flayer Deep Psionic Rift!)
+  if (ctx.room.secretPortal && ctx.onEnterSecretFloor) {
+    const sp = getSecretPortalPos(ctx.room);
+    if (dist(p.x, p.y, sp.x, sp.y) < 18) {
+      const targetSecret = ctx.room.secretPortal;
+      if (targetSecret === 'guildhall') {
+        if ((p.guildSeals ?? 0) >= 2) {
+          p.guildSeals -= 2;
+          ctx.room.secretPortal = null;
+          ctx.onEnterSecretFloor('guildhall');
+        }
+      } else {
+        ctx.room.secretPortal = null;
+        ctx.onEnterSecretFloor('mindflayer_deep');
+      }
     }
   }
 }

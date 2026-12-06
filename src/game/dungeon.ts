@@ -4,6 +4,7 @@ import { ALL_CENTRAL_LENS_IDS, ALL_EYE_IDS } from '../content/eyes';
 import { HERO_CLASS_META, rollHeroPartyPlan } from '../content/heroParties';
 import { RELICS } from '../content/relics';
 import { ALL_SCROLL_IDS } from '../content/scrolls';
+import { ALL_ARCADE_GAMES, ARCADE_EXCLUSIVE_RELIC_IDS } from '../content/treasury';
 import { SeededRNG } from '../engine/rng';
 import { progression } from './progression';
 import {
@@ -14,6 +15,7 @@ import {
   EyeId,
   FloorCurse,
   FloorData,
+  HeroEnemyKind,
   MAX_FLOOR_LEVEL,
   Pedestal,
   Pickup,
@@ -26,6 +28,7 @@ import {
   RoomData,
   RoomType,
   ScrollId,
+  SecretFloorId,
   TILE_SIZE,
   TileKind,
 } from './types';
@@ -886,12 +889,74 @@ export function pickEyeFromPool(rng: SeededRNG, pool: LootPoolState, preferNew =
 }
 
 export function pickRelicFromPool(rng: SeededRNG, pool: LootPoolState, pactOnly = false): string {
-  const unlocked = RELICS.filter((r) => (pactOnly ? true : !r.pactOnly) && progression.isRelicUnlocked(r.id));
-  const eligible = unlocked.length > 0 ? unlocked : RELICS.filter((r) => (pactOnly ? true : !r.pactOnly));
+  const unlocked = RELICS.filter(
+    (r) => !r.arcadeOnly && (pactOnly ? true : !r.pactOnly) && progression.isRelicUnlocked(r.id),
+  );
+  const eligible =
+    unlocked.length > 0
+      ? unlocked
+      : RELICS.filter((r) => !r.arcadeOnly && !r.secretOnly && (pactOnly ? true : !r.pactOnly));
   const candidates = eligible.filter((r) => !pool.seenRelics.has(r.id));
   const chosen = (candidates.length > 0 ? rng.pick(candidates) : rng.pick(eligible)).id;
   pool.seenRelics.add(chosen);
   return chosen;
+}
+
+export function pickArcadeRelicFromPool(rng: SeededRNG, pool: LootPoolState): string {
+  const unseen = ARCADE_EXCLUSIVE_RELIC_IDS.filter((id) => !pool.seenRelics.has(id));
+  const chosen = unseen.length > 0 ? rng.pick(unseen) : rng.pick(ARCADE_EXCLUSIVE_RELIC_IDS);
+  pool.seenRelics.add(chosen);
+  return chosen;
+}
+
+/** Populates (or restocks!) Morgath's Black Market consumables & pedestals, scaling with Spire Treasury unlocks! */
+export function populateShopMerchandise(
+  room: RoomData,
+  rng: SeededRNG,
+  floorLevel: number,
+  lootPool: LootPoolState,
+  curse: FloorCurse = 'none',
+): void {
+  const cx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
+  const cy = ROOM_OFFSET_Y + ROOM_INNER_H / 2;
+  const taxMult = curse === 'black_tide' ? 1.25 : 1.0;
+  const priceOf = (base: number) => Math.max(1, Math.round(base * taxMult));
+  const expanded = progression.hasTreasuryMilestone(50);
+  const allowShopLens = progression.hasTreasuryMilestone(300);
+
+  room.pickups = [];
+  room.pedestals = [];
+
+  room.pickups.push(makePickup('red_heart', cx - 108, cy + 16, 0, 0, priceOf(5 + Math.floor(floorLevel / 3)), undefined, rng));
+  room.pickups.push(makePickup('astral_heart', cx - 68, cy + 16, 0, 0, priceOf(8 + Math.floor(floorLevel / 2)), undefined, rng));
+  room.pickups.push(makePickup(rng.chance(0.55) ? 'key' : 'bomb', cx - 28, cy + 16, 0, 0, priceOf(6 + Math.floor(floorLevel / 3)), undefined, rng));
+  room.pickups.push(makePickup('scroll', cx + 12, cy + 16, 0, 0, priceOf(8 + floorLevel), pickScrollFromPool(rng), rng));
+
+  const addShopPedestal = (px: number, py: number) => {
+    if (allowShopLens && rng.chance(0.22)) {
+      const lens = pickLensFromPool(rng, lootPool);
+      if (lens) {
+        room.pedestals.push(makePedestal(px, py, 'lens', lens, priceOf(20 + floorLevel * 3), undefined, rng));
+        return;
+      }
+    }
+    if (rng.chance(0.5)) {
+      room.pedestals.push(
+        makePedestal(px, py, 'eye', pickEyeFromPool(rng, lootPool, true), priceOf(16 + floorLevel * 3), undefined, rng),
+      );
+    } else {
+      room.pedestals.push(
+        makePedestal(px, py, 'relic', pickRelicFromPool(rng, lootPool, false), priceOf(18 + floorLevel * 3), undefined, rng),
+      );
+    }
+  };
+
+  if (expanded) {
+    addShopPedestal(cx + 62, cy + 6);
+    addShopPedestal(cx + 114, cy + 6);
+  } else {
+    addShopPedestal(cx + 84, cy + 6);
+  }
 }
 
 export function pickScrollFromPool(rng: SeededRNG): ScrollId {
@@ -1257,6 +1322,7 @@ function populateSpecialRoom(
   floorLevel: number,
   lootPool: LootPoolState,
   hardMode = false,
+  curse: FloorCurse = 'none',
 ): void {
   const cx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
   const cy = ROOM_OFFSET_Y + ROOM_INNER_H / 2;
@@ -1269,6 +1335,9 @@ function populateSpecialRoom(
     room.tiles[5][11] = 'urn';
     room.cleared = true;
     room.visited = true;
+    if (floorLevel === 1) {
+      room.npc = { id: 'barnaby', x: cx + 126, y: cy - 62, spokeCount: 0 };
+    }
     return;
   }
 
@@ -1298,18 +1367,138 @@ function populateSpecialRoom(
     clearDoorClearances(tiles);
     room.tiles = tiles;
     room.cleared = true;
+    room.npc = { id: 'morgath', x: cx - 12, y: cy - 58, spokeCount: 0 };
 
-    // Shop stock: scarce, pricier commodities tuned for an 8-floor economy!
-    room.pickups.push(makePickup('red_heart', cx - 102, cy + 16, 0, 0, 5, undefined, rng));
-    room.pickups.push(makePickup('astral_heart', cx - 60, cy + 16, 0, 0, 8, undefined, rng));
-    room.pickups.push(makePickup(rng.chance(0.55) ? 'key' : 'bomb', cx - 18, cy + 16, 0, 0, 6, undefined, rng));
-    room.pickups.push(makePickup('scroll', cx + 26, cy + 16, 0, 0, 8, pickScrollFromPool(rng), rng));
+    // Persistent Spire Donation Coffer in upper-left alcove + Restock Lever (150T Treasury Milestone!) in upper-right!
+    room.machines.push({
+      id: nextMachineId++,
+      kind: 'donation_coffer',
+      x: cx - 124,
+      y: cy - 54,
+      usesLeft: 999,
+      cooldown: 0,
+      costTeeth: 5,
+      jammed: false,
+      depositsThisFloor: 0,
+    });
+    if (progression.hasTreasuryMilestone(150)) {
+      room.machines.push({
+        id: nextMachineId++,
+        kind: 'restock_lever',
+        x: cx + 124,
+        y: cy - 54,
+        usesLeft: 3,
+        cooldown: 0,
+        costTeeth: 10,
+      });
+    }
 
-    const sellEye = rng.chance(0.5);
-    if (sellEye) {
-      room.pedestals.push(makePedestal(cx + 84, cy + 6, 'eye', pickEyeFromPool(rng, lootPool, true), 18, undefined, rng));
-    } else {
-      room.pedestals.push(makePedestal(cx + 84, cy + 6, 'relic', pickRelicFromPool(rng, lootPool, false), 20, undefined, rng));
+    populateShopMerchandise(room, rng, floorLevel, lootPool, curse);
+    return;
+  }
+
+  if (room.type === 'casino') {
+    // THE GILDED GULLET (Underdark Casino) — hosted by Sly-Tooth Grisk!
+    const tiles = emptyTiles();
+    clearDoorClearances(tiles);
+    room.tiles = tiles;
+    room.cleared = true;
+    room.npc = { id: 'grisk', x: cx, y: cy - 66, spokeCount: 0 };
+
+    room.machines.push(
+      {
+        id: nextMachineId++,
+        kind: 'slot_machine',
+        x: cx - 92,
+        y: cy + 4,
+        usesLeft: 12,
+        cooldown: 0,
+        costTeeth: 5,
+        lastReels: ['tooth', 'eye', 'crown'],
+        spinTimer: 0,
+      },
+      {
+        id: nextMachineId++,
+        kind: 'shell_game',
+        x: cx,
+        y: cy + 6,
+        usesLeft: 5,
+        cooldown: 0,
+        costTeeth: 10,
+      },
+      {
+        id: nextMachineId++,
+        kind: 'fortune_wheel',
+        x: cx + 92,
+        y: cy + 4,
+        usesLeft: 3,
+        cooldown: 0,
+        costTeeth: 18,
+      },
+    );
+    return;
+  }
+
+  if (room.type === 'arcade') {
+    // THE SUNKEN ARCADE (Svirfneblin Minigame Parlor) — hosted by Old Tink-Spindle!
+    // Randomly selects 3 distinct cabinets from the 6 classic Underdark retro minigames!
+    const tiles = emptyTiles();
+    clearDoorClearances(tiles);
+    room.tiles = tiles;
+    room.cleared = true;
+    room.npc = { id: 'tink', x: cx - 118, y: cy - 58, spokeCount: 0 };
+
+    const pickedGames = rng.shuffle([...ALL_ARCADE_GAMES]).slice(0, 3);
+    const cabXs = [cx - 88, cx, cx + 88];
+    for (let i = 0; i < 3; i++) {
+      room.machines.push({
+        id: nextMachineId++,
+        kind: 'arcade_cabinet',
+        cabinetGame: pickedGames[i],
+        x: cabXs[i],
+        y: cy + 12,
+        usesLeft: 99,
+        cooldown: 0,
+        costTeeth: 8,
+      });
+    }
+    room.machines.push({
+      id: nextMachineId++,
+      kind: 'prize_counter',
+      x: cx + 114,
+      y: cy - 56,
+      usesLeft: 99,
+      cooldown: 0,
+    });
+    return;
+  }
+
+  if (room.type === 'treasury') {
+    // THE SPIRE TREASURY (Grand Donation Vault & Tooth Hoard)
+    const tiles = emptyTiles();
+    clearDoorClearances(tiles);
+    room.tiles = tiles;
+    room.cleared = true;
+    room.npc = { id: floorLevel % 2 === 0 ? 'barnaby' : 'morgath', x: cx - 116, y: cy - 54, spokeCount: 0 };
+
+    room.machines.push({
+      id: nextMachineId++,
+      kind: 'donation_coffer',
+      x: cx,
+      y: cy - 10,
+      usesLeft: 999,
+      cooldown: 0,
+      costTeeth: 5,
+      jammed: false,
+      depositsThisFloor: 0,
+    });
+    // Gleaming tooth piles & vault bonus!
+    room.pickups.push(
+      makePickup('tooth_pile', cx - 64, cy + 30, 0, 0, undefined, undefined, rng),
+      makePickup('tooth_pile', cx + 64, cy + 30, 0, 0, undefined, undefined, rng),
+    );
+    if (rng.chance(0.55)) {
+      room.pickups.push(makePickup('key', cx, cy + 42, 0, 0, undefined, undefined, rng));
     }
     return;
   }
@@ -1326,6 +1515,7 @@ function populateSpecialRoom(
     clearDoorClearances(tiles);
     room.tiles = tiles;
     room.cleared = true;
+    room.npc = { id: 'tink', x: cx, y: cy - 66, spokeCount: 0 };
 
     room.machines.push(
       { id: nextMachineId++, kind: 'reroll', x: cx - 82, y: cy - 4, usesLeft: 2, cooldown: 0, costTeeth: 7 },
@@ -1368,9 +1558,22 @@ function populateSpecialRoom(
     clearDoorClearances(tiles);
     room.tiles = tiles;
     room.cleared = true;
+    room.npc = { id: floorLevel % 2 === 1 ? 'grisk' : 'barnaby', x: cx - 96, y: cy - 48, spokeCount: 0 };
 
     // Secret Chambers guard a Gilded Locked Chest (requires a real Key — no free Key refund!) + occasional small pickup
     room.chests.push(makeChest(cx, cy - 6, 'gilded', rng.chance(0.22), rng));
+    // v4.0 Phase 6: On Tiers IV–VI, Secret Chambers house a pulsing Psionic Brain-Jar Shrine opening The Mind-Flayer Deep!
+    if (floorLevel >= 4 && floorLevel <= 6) {
+      room.machines.push({
+        id: nextMachineId++,
+        kind: 'psionic_shrine',
+        x: cx + 96,
+        y: cy - 48,
+        usesLeft: 1,
+        cooldown: 0,
+        costTeeth: 25,
+      });
+    }
     if (rng.chance(0.55)) {
       const bonusRoll = rng.next();
       if (bonusRoll < 0.45) {
@@ -1522,8 +1725,10 @@ function populateSpecialRoom(
     ];
     room.heroPartyName = plan.companyName;
     room.heroPartyLevel = plan.level;
+    room.heroPartyRankTitle = plan.rank.title;
+    room.heroPartyRankColor = plan.rank.color;
     room.bossName = `LV.${plan.level} ${plan.companyName}`;
-    room.bossSubtitle = '4-HERO ADVENTURING PARTY';
+    room.bossSubtitle = `${plan.rank.title} · ${plan.rank.tacticNote}`;
     room.bossIntroShown = false;
     room.heroPartyRoster = [];
 
@@ -1541,6 +1746,12 @@ function populateSpecialRoom(
         maxHp: hero.maxHp,
       });
     }
+
+    // Rank 4 (Tiers VII–VIII Mythril Paragons): plant a central Guild Oath Banner Totem buffing all Heroes until smashed!
+    if (plan.rank.rank >= 4) {
+      const banner = spawnEnemy('guild_banner', cx, cy, plan.level, 'none', rng, hardMode);
+      room.enemies.push(banner);
+    }
     return;
   }
 
@@ -1553,11 +1764,13 @@ function populateSpecialRoom(
     clearDoorClearances(tiles);
     room.tiles = tiles;
     room.cleared = true;
+    room.npc = { id: 'vaelora', x: cx, y: cy - 58, spokeCount: 0 };
 
     const corruptEye = rng.pick<EyeId>(['void', 'cinder', 'tempest', 'ossuary']);
     const pactRelic = pickRelicFromPool(rng, lootPool, true);
-    room.pedestals.push(makePedestal(cx - 52, cy, 'eye', corruptEye, undefined, 2, rng));
-    room.pedestals.push(makePedestal(cx + 52, cy, 'relic', pactRelic, undefined, 2, rng));
+    // High-stakes Pact Deals: 2 Blood Heart containers (4 half-hearts) for top-tier corrupted power!
+    room.pedestals.push(makePedestal(cx - 52, cy, 'eye', corruptEye, undefined, 4, rng));
+    room.pedestals.push(makePedestal(cx + 52, cy, 'relic', pactRelic, undefined, 4, rng));
   }
 }
 
@@ -1569,13 +1782,13 @@ export function generateFloor(
 ): FloorData {
   const rng = baseRng.fork(floorLevel * 7919);
 
-  // Occasional atmospheric Floor Curse on Floors 2..4!
+  // Occasional atmospheric Tier Curse on Tiers II..VIII!
   let curse: FloorCurse = 'none';
-  if (floorLevel >= 2 && rng.chance(0.45)) {
-    curse = rng.pick<FloorCurse>(['blindfolded', 'twin_vaults', 'powder_kegs']);
+  if (floorLevel >= 2 && rng.chance(0.42)) {
+    curse = rng.pick<FloorCurse>(['blindfolded', 'black_tide', 'powder_kegs']);
   }
 
-  const targetRooms = (curse === 'twin_vaults' ? 12 : 11) + floorLevel * 2 + rng.int(0, 1);
+  const targetRooms = 11 + floorLevel * 2 + rng.int(0, 1);
   const startGx = 5;
   const startGy = 5;
 
@@ -1642,10 +1855,29 @@ export function generateFloor(
   const shopCell = takeSpecialCell();
   if (shopCell) typeMap.set(roomKey(shopCell.gx, shopCell.gy), 'shop');
 
-  // Rotate optional utility & challenge rooms across the 8-floor run (Floor 1 stays clean; max 1 challenge room per floor on Floors 2-8!)
-  if (floorLevel >= 2 && (floorLevel === 3 || floorLevel === 6 || rng.chance(0.25))) {
+  // Rotate quirky Underdark Special Rooms cleanly across Tiers II–VII so every climb surprises the player!
+  // Tier II: Casino (Gilded Gullet), Tier III: Tink's Altar, Tier IV: Sunken Arcade, Tier V: Casino/Arcade, Tier VI: Altar, Tier VII: Arcade/Casino
+  if (floorLevel === 2) {
+    const cCell = takeSpecialCell();
+    if (cCell) typeMap.set(roomKey(cCell.gx, cCell.gy), 'casino');
+  } else if (floorLevel === 3 || floorLevel === 6) {
     const altarCell = takeSpecialCell();
     if (altarCell) typeMap.set(roomKey(altarCell.gx, altarCell.gy), 'altar');
+  } else if (floorLevel === 4) {
+    const arcCell = takeSpecialCell();
+    if (arcCell) typeMap.set(roomKey(arcCell.gx, arcCell.gy), 'arcade');
+  } else if (floorLevel === 5 || floorLevel === 7) {
+    const quirkCell = takeSpecialCell();
+    if (quirkCell) {
+      const pickQuirk: RoomType = floorLevel === 5 ? (rng.chance(0.55) ? 'casino' : 'arcade') : rng.chance(0.55) ? 'arcade' : 'casino';
+      typeMap.set(roomKey(quirkCell.gx, quirkCell.gy), pickQuirk);
+    }
+  }
+
+  // Occasional Grand Spire Treasury Vault on Tiers IV–VII (guaranteed on Tier V so players see the dedicated Vault!)
+  if (floorLevel === 5 || (floorLevel >= 3 && floorLevel <= 7 && rng.chance(0.28))) {
+    const tCell = takeSpecialCell();
+    if (tCell) typeMap.set(roomKey(tCell.gx, tCell.gy), 'treasury');
   }
 
   if (floorLevel === 2 || floorLevel === 5 || floorLevel === 8) {
@@ -1662,11 +1894,7 @@ export function generateFloor(
     }
   }
 
-  // Curse of Twin Vaults spawns a bonus 2nd Ocular Reliquary!
-  if (curse === 'twin_vaults') {
-    const bonusReliq = takeSpecialCell();
-    if (bonusReliq) typeMap.set(roomKey(bonusReliq.gx, bonusReliq.gy), 'reliquary');
-  }
+  // Strictly 1 Ocular Reliquary per tier so builds grow steadily across Tiers I -> VIII instead of snowballing by Tier II!
 
   // Place Secret Room adjacent to >= 2 rooms (never touching Boss)
   let secretCell: { gx: number; gy: number } | null = null;
@@ -1740,7 +1968,7 @@ export function generateFloor(
     rooms.set(k, room);
   }
 
-  const chestBudget = { remaining: floorLevel <= 2 ? 1 : 2 };
+  const chestBudget = { remaining: floorLevel <= 3 ? 1 : 2 };
   const directorState: { lastArchetype?: EncounterArchetype } = {};
   for (const room of rooms.values()) {
     for (const dir of ALL_DIRS) {
@@ -1771,7 +1999,7 @@ export function generateFloor(
     if (room.type === 'combat') {
       populateCombatRoom(room, rng, floorLevel, curse, chestBudget, directorState, hardMode);
     } else {
-      populateSpecialRoom(room, rng, floorLevel, lootPool, hardMode);
+      populateSpecialRoom(room, rng, floorLevel, lootPool, hardMode, curse);
     }
   }
 
@@ -1786,6 +2014,355 @@ export function generateFloor(
     currentGy: startGy,
     bossGx: bossCell.gx,
     bossGy: bossCell.gy,
+  };
+}
+
+export function unlockGuildhallBossDoor(floor: FloorData): void {
+  const startRoom = floor.rooms.get(roomKey(5, 5));
+  const bossRoom = floor.rooms.get(roomKey(floor.bossGx, floor.bossGy));
+  if (startRoom) {
+    for (const d of Object.values(startRoom.doors)) {
+      if (d && d.targetType === 'boss') {
+        d.locked = false;
+        d.open = startRoom.cleared && !d.secretHidden;
+      }
+    }
+  }
+  if (bossRoom) {
+    for (const d of Object.values(bossRoom.doors)) {
+      if (d) {
+        d.locked = false;
+        d.open = bossRoom.cleared && !d.secretHidden;
+      }
+    }
+  }
+}
+
+/**
+ * Generates either of v4.0 Phase 6's 2 curated Secret Branch Floors:
+ *  - 'guildhall': The Adventurers' Guildhall (7 rooms, 2 War-Banner halls gating Grand Hall Boss High Commander Aldric)
+ *  - 'mindflayer_deep': The Mind-Flayer Deep (7 rooms, 3 Illithid archetypes + Elder Brain Xyrath & 3 Orbiting Synapse Nodes)
+ */
+export function generateSecretFloor(
+  secretId: SecretFloorId,
+  returnToTier: number,
+  baseRng: SeededRNG,
+  lootPool: LootPoolState,
+  hardMode = false,
+): FloorData {
+  const rng = baseRng.fork(SeededRNG.hashString(`secret_${secretId}_t${returnToTier}`));
+  const effectiveLevel = secretId === 'guildhall' ? Math.max(4, Math.min(7, returnToTier)) : Math.max(5, Math.min(7, returnToTier));
+  const cx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
+  const cy = ROOM_OFFSET_Y + ROOM_INNER_H / 2;
+
+  const makeBlankRoom = (gx: number, gy: number, type: RoomType): RoomData => ({
+    gx,
+    gy,
+    type,
+    visited: type === 'start',
+    cleared: type === 'start' || type === 'shop' || type === 'reliquary',
+    tiles: emptyTiles(),
+    doors: {},
+    enemies: [],
+    pickups: [],
+    pedestals: [],
+    machines: [],
+    chests: [],
+    hazardClock: rng.range(0, 2),
+    turretTimer: 2.0,
+    sarcophagusTimer: 99,
+    slimeVentTimer: 99,
+    lavaVentTimer: 99,
+    decals: [],
+    trapdoorOpen: false,
+    pactPortalOpen: false,
+    secretPortal: null,
+    roomSeed: rng.int(1, 999999),
+  });
+
+  const rooms = new Map<string, RoomData>();
+  let bossGx = 5;
+  let bossGy = 4;
+
+  const linkAllAdjacent = (lockBossDoor: boolean) => {
+    for (const room of rooms.values()) {
+      for (const dir of ALL_DIRS) {
+        const off = DIR_OFFSETS[dir];
+        const neighbor = rooms.get(roomKey(room.gx + off.dx, room.gy + off.dy));
+        if (!neighbor) continue;
+        const locked = lockBossDoor && (neighbor.type === 'boss' || room.type === 'boss');
+        room.doors[dir] = {
+          dir,
+          targetGx: neighbor.gx,
+          targetGy: neighbor.gy,
+          targetType: neighbor.type,
+          locked,
+          secretHidden: false,
+          open: room.cleared && !locked,
+        };
+      }
+    }
+  };
+
+  if (secretId === 'guildhall') {
+    // 7-Room Symmetrical Guildhall:
+    //        (5,4) Grand Hall [BOSS: ALDRIC, locked until 2 War-Banners shattered!]
+    // (3,5) [Banner W] - (4,5) [Barracks W] - (5,5) [Start] - (6,5) [Barracks E] - (7,5) [Banner E]
+    //                                          (5,6) [Armory Shop]
+    bossGx = 5;
+    bossGy = 4;
+    const start = makeBlankRoom(5, 5, 'start');
+    start.tiles[1][2] = 'pillar';
+    start.tiles[1][10] = 'pillar';
+    start.tiles[5][2] = 'pillar';
+    start.tiles[5][10] = 'pillar';
+    start.npc = { id: 'barnaby', x: cx - 92, y: cy - 34, spokeCount: 0 };
+    clearDoorClearances(start.tiles);
+    rooms.set(roomKey(5, 5), start);
+
+    const armory = makeBlankRoom(5, 6, 'shop');
+    populateSpecialRoom(armory, rng, effectiveLevel, lootPool, hardMode, 'none');
+    rooms.set(roomKey(5, 6), armory);
+
+    // West & East Barracks Patrols (2-Hero skirmish rooms)
+    const westPatrol = makeBlankRoom(4, 5, 'combat');
+    westPatrol.tiles[1][3] = 'pillar';
+    westPatrol.tiles[5][3] = 'pillar';
+    westPatrol.tiles[1][9] = 'pillar';
+    westPatrol.tiles[5][9] = 'pillar';
+    westPatrol.tiles[2][1] = 'urn';
+    westPatrol.tiles[4][11] = 'urn';
+    clearDoorClearances(westPatrol.tiles);
+    westPatrol.enemies.push(
+      spawnEnemy('hero_fighter', cx - 34, cy - 26, effectiveLevel, 'none', rng, hardMode),
+      spawnEnemy('hero_ranger', cx + 44, cy + 24, effectiveLevel, 'none', rng, hardMode),
+      spawnEnemy('hero_rogue', cx + 36, cy - 30, effectiveLevel, 'none', rng, hardMode),
+    );
+    rooms.set(roomKey(4, 5), westPatrol);
+
+    const eastPatrol = makeBlankRoom(6, 5, 'combat');
+    eastPatrol.tiles[1][2] = 'barrel';
+    eastPatrol.tiles[5][10] = 'barrel';
+    eastPatrol.tiles[2][4] = 'pillar';
+    eastPatrol.tiles[4][8] = 'pillar';
+    clearDoorClearances(eastPatrol.tiles);
+    eastPatrol.enemies.push(
+      spawnEnemy('hero_barbarian', cx - 36, cy + 24, effectiveLevel, 'none', rng, hardMode),
+      spawnEnemy('hero_wizard', cx + 46, cy - 26, effectiveLevel, 'none', rng, hardMode),
+      spawnEnemy('hero_cleric', cx + 42, cy + 28, effectiveLevel, 'none', rng, hardMode),
+    );
+    rooms.set(roomKey(6, 5), eastPatrol);
+
+    // West & East War-Banner Halls (shattering BOTH Guild Oath Banners unlocks the Grand Hall!)
+    const makeBannerHall = (gx: number, gy: number, company: string, heroes: [HeroEnemyKind, HeroEnemyKind, HeroEnemyKind]): RoomData => {
+      const hall = makeBlankRoom(gx, gy, 'hero_party');
+      hall.isBannerRoom = true;
+      hall.tiles[1][2] = 'pillar';
+      hall.tiles[1][10] = 'pillar';
+      hall.tiles[5][2] = 'pillar';
+      hall.tiles[5][10] = 'pillar';
+      hall.tiles[2][1] = 'urn';
+      hall.tiles[4][11] = 'urn';
+      clearDoorClearances(hall.tiles);
+      hall.heroPartyName = company;
+      hall.heroPartyLevel = effectiveLevel;
+      hall.heroPartyRankTitle = 'GUILD GARRISON';
+      hall.heroPartyRankColor = '#ffe066';
+      hall.bossName = company;
+      hall.bossSubtitle = 'SHATTER THE WAR-BANNER TO UNSEAL THE GRAND HALL';
+      hall.bossIntroShown = false;
+      hall.heroPartyRoster = [];
+      const spots: [number, number][] = [
+        [cx - 48, cy - 32],
+        [cx + 48, cy - 32],
+        [cx, cy + 44],
+      ];
+      for (let i = 0; i < heroes.length; i++) {
+        const hKind = heroes[i];
+        const h = spawnEnemy(hKind, spots[i][0], spots[i][1], effectiveLevel, 'none', rng, hardMode);
+        hall.enemies.push(h);
+        const meta = HERO_CLASS_META[hKind];
+        hall.heroPartyRoster.push({
+          id: h.id,
+          kind: hKind,
+          shortTag: meta.shortTag,
+          accentColor: meta.accentColor,
+          maxHp: h.maxHp,
+        });
+      }
+      hall.enemies.push(spawnEnemy('guild_banner', cx, cy, effectiveLevel, 'none', rng, hardMode));
+      return hall;
+    };
+
+    rooms.set(roomKey(3, 5), makeBannerHall(3, 5, 'WEST WING GARRISON', ['hero_fighter', 'hero_cleric', 'hero_ranger']));
+    rooms.set(roomKey(7, 5), makeBannerHall(7, 5, 'EAST WING GARRISON', ['hero_barbarian', 'hero_wizard', 'hero_rogue']));
+
+    // Grand Hall Boss Room: High Commander Aldric, The Eye-Slayer!
+    const grandHall = makeBlankRoom(5, 4, 'boss');
+    grandHall.tiles[1][2] = 'pillar';
+    grandHall.tiles[1][10] = 'pillar';
+    grandHall.tiles[5][2] = 'pillar';
+    grandHall.tiles[5][10] = 'pillar';
+    grandHall.tiles[2][1] = 'urn';
+    grandHall.tiles[4][1] = 'urn';
+    grandHall.tiles[2][11] = 'urn';
+    grandHall.tiles[4][11] = 'urn';
+    clearDoorClearances(grandHall.tiles);
+    const aldric = spawnEnemy('boss_aldric', cx, cy - 18, effectiveLevel, 'none', rng, hardMode);
+    grandHall.enemies.push(aldric);
+    grandHall.bossName = aldric.name;
+    grandHall.bossSubtitle = 'THE EYE-SLAYER · GRAND MASTER OF THE GUILD';
+    grandHall.bossIntroShown = false;
+    rooms.set(roomKey(5, 4), grandHall);
+
+    linkAllAdjacent(true);
+
+    return {
+      level: effectiveLevel,
+      biomeName: getBiome(effectiveLevel, undefined, 'guildhall').name,
+      curse: 'none',
+      hardMode,
+      mapRevealed: true,
+      rooms,
+      currentGx: 5,
+      currentGy: 5,
+      bossGx,
+      bossGy,
+      secretFloorId: 'guildhall',
+      returnToTier,
+      guildBannersRemaining: 2,
+    };
+  }
+
+  // SECRET FLOOR B: THE MIND-FLAYER DEEP (7-Room Submerged Illithid Grotto!)
+  //                  (5,3) [BOSS: XYRATH, ELDER BRAIN]
+  // (4,4) [Reliquary] - (5,4) [Synapse Hall] - (6,4) [Brood Cavern]
+  // (4,5) [Brine W]   - (5,5) [Arrival Start] - (6,5) [Brine E]
+  bossGx = 5;
+  bossGy = 3;
+  const start = makeBlankRoom(5, 5, 'start');
+  start.tiles[0][0] = 'pit';
+  start.tiles[0][12] = 'pit';
+  start.tiles[6][0] = 'pit';
+  start.tiles[6][12] = 'pit';
+  start.npc = { id: 'barnaby', x: cx - 94, y: cy - 36, spokeCount: 0 };
+  clearDoorClearances(start.tiles);
+  rooms.set(roomKey(5, 5), start);
+
+  const makeDeepCombat = (gx: number, gy: number, template: 'trenches' | 'islands' | 'pillars' | 'ring', kinds: EnemyKind[]): RoomData => {
+    const r = makeBlankRoom(gx, gy, 'combat');
+    if (template === 'trenches') {
+      r.tiles[1][2] = 'pit';
+      r.tiles[1][3] = 'pit';
+      r.tiles[5][2] = 'pit';
+      r.tiles[5][3] = 'pit';
+      r.tiles[1][9] = 'pit';
+      r.tiles[1][10] = 'pit';
+      r.tiles[5][9] = 'pit';
+      r.tiles[5][10] = 'pit';
+      r.tiles[3][4] = 'pillar';
+      r.tiles[3][8] = 'pillar';
+    } else if (template === 'islands') {
+      r.tiles[1][3] = 'pillar';
+      r.tiles[5][3] = 'pillar';
+      r.tiles[1][9] = 'pillar';
+      r.tiles[5][9] = 'pillar';
+      r.tiles[2][5] = 'pit';
+      r.tiles[4][7] = 'pit';
+    } else if (template === 'pillars') {
+      r.tiles[1][2] = 'pillar';
+      r.tiles[1][10] = 'pillar';
+      r.tiles[5][2] = 'pillar';
+      r.tiles[5][10] = 'pillar';
+      r.tiles[2][1] = 'urn';
+      r.tiles[4][11] = 'urn';
+    } else {
+      r.tiles[0][0] = 'pit';
+      r.tiles[0][12] = 'pit';
+      r.tiles[6][0] = 'pit';
+      r.tiles[6][12] = 'pit';
+      r.tiles[2][3] = 'pillar';
+      r.tiles[4][9] = 'pillar';
+    }
+    clearDoorClearances(r.tiles);
+    const spawnSpots: [number, number][] = [
+      [cx - 86, cy - 42],
+      [cx + 86, cy - 42],
+      [cx - 72, cy + 44],
+      [cx + 72, cy + 44],
+      [cx, cy - 18],
+    ];
+    kinds.forEach((k, idx) => {
+      const [sx, sy] = spawnSpots[idx % spawnSpots.length];
+      r.enemies.push(spawnEnemy(k, sx, sy, effectiveLevel, undefined, rng, hardMode));
+    });
+    return r;
+  };
+
+  rooms.set(
+    roomKey(4, 5),
+    makeDeepCombat(4, 5, 'trenches', ['intellect_devourer', 'intellect_devourer', 'mind_thrall', 'mind_thrall', 'illithid_arcanist']),
+  );
+  rooms.set(
+    roomKey(6, 5),
+    makeDeepCombat(6, 5, 'islands', ['intellect_devourer', 'mind_thrall', 'mind_thrall', 'illithid_arcanist', 'illithid_arcanist']),
+  );
+  rooms.set(
+    roomKey(5, 4),
+    makeDeepCombat(5, 4, 'pillars', ['intellect_devourer', 'mind_thrall', 'mind_thrall', 'illithid_arcanist']),
+  );
+  rooms.set(
+    roomKey(6, 4),
+    makeDeepCombat(6, 4, 'ring', ['intellect_devourer', 'intellect_devourer', 'intellect_devourer', 'illithid_arcanist', 'mind_thrall']),
+  );
+
+  // Submerged Psionic Reliquary (free Eye/Relic + Astral Heart to prep for Xyrath!)
+  const deepReliq = makeBlankRoom(4, 4, 'reliquary');
+  populateSpecialRoom(deepReliq, rng, effectiveLevel, lootPool, hardMode, 'none');
+  deepReliq.pickups.push(makePickup('astral_heart', cx, cy + 42, 0, 0, undefined, undefined, rng));
+  rooms.set(roomKey(4, 4), deepReliq);
+
+  // Elder Brain Brine Sanctum: Xyrath + 3 Orbiting Psionic Synapse Nodes!
+  const xyrathRoom = makeBlankRoom(5, 3, 'boss');
+  xyrathRoom.tiles[0][0] = 'pit';
+  xyrathRoom.tiles[0][1] = 'pit';
+  xyrathRoom.tiles[0][11] = 'pit';
+  xyrathRoom.tiles[0][12] = 'pit';
+  xyrathRoom.tiles[6][0] = 'pit';
+  xyrathRoom.tiles[6][12] = 'pit';
+  xyrathRoom.tiles[1][2] = 'pillar';
+  xyrathRoom.tiles[1][10] = 'pillar';
+  xyrathRoom.tiles[5][2] = 'pillar';
+  xyrathRoom.tiles[5][10] = 'pillar';
+  clearDoorClearances(xyrathRoom.tiles);
+  const xyrath = spawnEnemy('boss_xyrath', cx, cy, effectiveLevel, 'none', rng, hardMode);
+  xyrathRoom.enemies.push(xyrath);
+  for (let n = 0; n < 3; n++) {
+    const a = (n / 3) * Math.PI * 2;
+    const node = spawnEnemy('synapse_node', cx + Math.cos(a) * 66, cy + Math.sin(a) * 52, effectiveLevel, 'none', rng, hardMode);
+    node.orbitAngle = a;
+    xyrathRoom.enemies.push(node);
+  }
+  xyrathRoom.bossName = xyrath.name;
+  xyrathRoom.bossSubtitle = 'ELDER BRAIN OF BLACK LOCH · SHATTER THE SYNAPSE NODES';
+  xyrathRoom.bossIntroShown = false;
+  rooms.set(roomKey(5, 3), xyrathRoom);
+
+  linkAllAdjacent(false);
+
+  return {
+    level: effectiveLevel,
+    biomeName: getBiome(effectiveLevel, undefined, 'mindflayer_deep').name,
+    curse: 'none',
+    hardMode,
+    mapRevealed: true,
+    rooms,
+    currentGx: 5,
+    currentGy: 5,
+    bossGx,
+    bossGy,
+    secretFloorId: 'mindflayer_deep',
+    returnToTier,
   };
 }
 

@@ -1,9 +1,17 @@
 import { BeholderArtBank, drawBeholderFaceAndMutations, getBeholderArt } from '../art/beholderArt';
-import { drawOrnateDoor, drawTrapdoorAndPact } from '../art/doors';
+import { drawOrnateDoor, drawSecretPortal, drawTrapdoorAndPact, getSecretPortalPos } from '../art/doors';
 import { EnemySpriteAtlas, getEnemyAtlas } from '../art/enemiesArt';
 import { getHeroSpriteBank, HeroSpriteBank } from '../art/heroesArt';
 import { getItemAtlas, ItemSpriteAtlas } from '../art/items';
 import { getMinionFrame } from '../art/minionsArt';
+import { getNpcAtlas, NpcSpriteSet } from '../art/npcsArt';
+import { getSpecialRoomsArt, SpecialRoomsArtAtlas } from '../art/specialRoomsArt';
+import {
+  drawSecretFloorInteriorDecor,
+  drawSpecialRoomFloorInterior,
+  drawSpecialRoomWallDecor,
+  hasCustomSpecialInterior,
+} from '../art/specialRoomInteriors';
 import { BiomePalette, getBiome } from '../art/palette';
 import { drawPixelText, measurePixelText } from '../art/pixelFont';
 import { bayerThreshold, BiomeTileset, getBiomeTileset } from '../art/tileset';
@@ -19,8 +27,10 @@ import {
 import { CHAMPION_COLORS } from '../content/enemies';
 import { CENTRAL_LENSES, EYE_DEFINITIONS, SYNERGY_RULES } from '../content/eyes';
 import { isHeroKind } from '../content/heroParties';
+import { UNDERDARK_NPCS } from '../content/npcs';
 import { RELIC_BY_ID } from '../content/relics';
 import { SCROLL_DEFINITIONS } from '../content/scrolls';
+import { ARCADE_CABINETS } from '../content/treasury';
 import { UnlockDefinition } from '../content/unlocks';
 import { VARIANT_BY_ID } from '../content/variants';
 import { clamp, dist } from '../engine/math';
@@ -39,6 +49,7 @@ import {
 } from './beholder';
 import { CombatBanner } from './combat';
 import { roomKey } from './dungeon';
+import { progression } from './progression';
 import { renderTentaclesLayer, SLOT_ANGLES } from './tentacles';
 import {
   BeamEffect,
@@ -50,6 +61,7 @@ import {
   FriendlyMinion,
   GroundPool,
   LiveBomb,
+  NpcId,
   PlayerState,
   Projectile,
   ROOM_COLS,
@@ -59,6 +71,7 @@ import {
   ROOM_OFFSET_Y,
   ROOM_ROWS,
   RoomData,
+  RoomNpc,
   RoomType,
   TILE_SIZE,
   TentacleRig,
@@ -67,6 +80,21 @@ import {
   WALL_THICK_X,
   WALL_THICK_Y,
 } from './types';
+
+export interface ActiveNpcSpeech {
+  npcId: NpcId;
+  x: number;
+  y: number;
+  name: string;
+  tag: string;
+  text: string;
+  accentColor: string;
+  page: number;
+  totalPages: number;
+  timer: number;
+  maxTimer: number;
+  elapsed: number;
+}
 
 export interface RenderState {
   player: PlayerState;
@@ -80,6 +108,7 @@ export interface RenderState {
   minions: FriendlyMinion[];
   particles: ParticleSystem;
   banner: CombatBanner | null;
+  activeSpeech?: ActiveNpcSpeech | null;
   unlockToast?: { def: UnlockDefinition; timer: number; maxTimer: number } | null;
   bossIntroTimer: number;
   bossIntroName: string;
@@ -107,6 +136,8 @@ export class GameRenderer {
   private enemyArt: EnemySpriteAtlas;
   private heroArt: HeroSpriteBank;
   private beholderArt: BeholderArtBank;
+  private npcs: Record<NpcId, NpcSpriteSet>;
+  private specialArt: SpecialRoomsArtAtlas;
   private minimapIcons: Partial<Record<RoomType, HTMLCanvasElement>>;
   private tintCanvas: HTMLCanvasElement;
   private tintCtx: CanvasRenderingContext2D;
@@ -116,6 +147,8 @@ export class GameRenderer {
     this.enemyArt = getEnemyAtlas();
     this.heroArt = getHeroSpriteBank();
     this.beholderArt = getBeholderArt();
+    this.npcs = getNpcAtlas();
+    this.specialArt = getSpecialRoomsArt();
     this.minimapIcons = this.bakeMinimapIcons();
     this.tintCanvas = document.createElement('canvas');
     this.tintCanvas.width = 72;
@@ -257,6 +290,45 @@ export class GameRenderer {
         ],
         { K, D: '#c9ab6b', H: '#fff3cc' },
       ),
+      // The Gilded Gullet Casino: 9x7 Golden Pip Die
+      casino: bake(
+        [
+          '.KKKKKKK.',
+          'KYYYYYYYK',
+          'KYRYRYRYK',
+          'KYYYRYRYK',
+          'KYRYRYYYK',
+          'KYYYYYYYK',
+          '.KKKKKKK.',
+        ],
+        { K, Y: '#ffd54f', R: '#b51e37' },
+      ),
+      // The Sunken Arcade: 9x7 Neon Retro Joystick
+      arcade: bake(
+        [
+          '...KKK...',
+          '..KPPPK..',
+          '...KCK...',
+          '.KKCCCKK.',
+          'KTTTTTTTK',
+          'KTBTTBTTK',
+          '.KKKKKKK.',
+        ],
+        { K, P: '#ff6ec7', C: '#6ef0d4', T: '#27546e', B: '#ffe066' },
+      ),
+      // The Spire Treasury: 9x7 Gilded Vault Crown
+      treasury: bake(
+        [
+          'KK.KKK.KK',
+          'KYKKYKKYK',
+          'KYYYYYYYK',
+          'KYYRWRYYK',
+          'KYYYYYYYK',
+          'KGGGGGGGK',
+          '.KKKKKKK.',
+        ],
+        { K, Y: '#ffe066', G: '#c98e2a', R: '#ff5247', W: '#ffffff' },
+      ),
     };
   }
 
@@ -285,8 +357,8 @@ export class GameRenderer {
   }
 
   render(ctx: CanvasRenderingContext2D, state: RenderState): void {
-    const biome = getBiome(state.floor.level, state.player.variantId);
-    const tileset = getBiomeTileset(state.floor.level, state.player.variantId);
+    const biome = getBiome(state.floor.level, state.player.variantId, state.floor.secretFloorId);
+    const tileset = getBiomeTileset(state.floor.level, state.player.variantId, state.floor.secretFloorId);
     ctx.imageSmoothingEnabled = false;
 
     // Outer dungeon void backdrop
@@ -302,8 +374,12 @@ export class GameRenderer {
       Math.round(shakeY + state.roomSlideOffsetY),
     );
 
-    // 1. Floor masonry tiles + corner cobwebs/moss + non-blocking clutter
-    this.drawFloorAndClutter(ctx, state.room, tileset, biome);
+    // 1. Floor masonry tiles (or bespoke Special Room themed floor/carpets/furnishings!)
+    if (hasCustomSpecialInterior(state.room.type)) {
+      drawSpecialRoomFloorInterior(ctx, state.room, state.time);
+    } else {
+      this.drawFloorAndClutter(ctx, state.room, tileset, biome);
+    }
     // 2. Floor-clipped battle scars, ground tiles & liquid pools (strictly behind walls, doors & structures!)
     ctx.save();
     ctx.beginPath();
@@ -313,13 +389,23 @@ export class GameRenderer {
     this.drawGroundTiles(ctx, state.room, tileset, biome, state.time);
     this.drawPools(ctx, state.pools, state.player, state.time, state.hostileOutlines);
     ctx.restore();
-    // 3. Pre-baked 1:1 perspective stone wall frame + Bayer-dithered inner wall AO + doors + sconces (always ON TOP of floor pools & decals!)
+    // 3. Pre-baked 1:1 perspective stone wall frame + Bayer-dithered inner wall AO + doors + sconces + Special Room Wall Decor!
     this.drawRoomFrame(ctx, state.room, tileset, biome, state.player, state.time);
-    // 4. Floor controls & special chamber overlays (Trapdoor, Pact Portal, room titles)
-    if (state.room.type === 'start' && state.floor.level === 1 && state.room.pedestals.length === 0 && state.room.chests.length === 0) {
+    drawSpecialRoomWallDecor(ctx, state.room, state.time);
+    if (state.floor.secretFloorId) {
+      drawSecretFloorInteriorDecor(ctx, state.room, state.floor.secretFloorId, state.time);
+    }
+    // 4. Floor controls & special chamber overlays (Trapdoor, Pact Portal, Secret Floor Portals)
+    if (
+      state.room.type === 'start' &&
+      state.floor.level === 1 &&
+      !state.floor.secretFloorId &&
+      state.room.pedestals.length === 0 &&
+      state.room.chests.length === 0
+    ) {
       this.drawStartFloorGlyphs(ctx, biome);
     }
-    this.drawSpecialFloorFeatures(ctx, state.room, biome, state.time);
+    this.drawSpecialFloorFeatures(ctx, state.room, state.floor, biome, state.time);
 
     // Central Eye Antimagic / Gorgon Cone underneath elevated props & entities (clipped to room interior)
     if (state.player.centralActiveTimer > 0 && state.player.centralLens !== 'prism') {
@@ -599,6 +685,19 @@ export class GameRenderer {
       drawList.push({ y: m.y + 4, draw: () => this.drawAltarMachine(ctx, m, state.player, state.time) });
     }
 
+    // Quirky Underdark NPCs (Black Loch Denizens)
+    if (state.room.npc) {
+      const npc = state.room.npc;
+      const isTalking = state.activeSpeech?.npcId === npc.id;
+      drawList.push({ y: npc.y + 8, draw: () => this.drawRoomNpc(ctx, npc, state.player, state.time, isTalking) });
+    }
+    if (state.room.extraNpcs && state.room.extraNpcs.length > 0) {
+      for (const npc of state.room.extraNpcs) {
+        const isTalking = state.activeSpeech?.npcId === npc.id;
+        drawList.push({ y: npc.y + 8, draw: () => this.drawRoomNpc(ctx, npc, state.player, state.time, isTalking) });
+      }
+    }
+
     // Gaze Challenge Arena Idol
     if (state.room.arena && !state.room.arena.active) {
       const cx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
@@ -621,8 +720,32 @@ export class GameRenderer {
     for (const b of state.bombs) {
       drawList.push({ y: b.y + 2, draw: () => this.drawBomb(ctx, b, state.player, state.time, state.hostileOutlines) });
     }
+    const liveClericInRoom = state.room.enemies.some((o) => o.kind === 'hero_cleric' && o.hp > 0);
     for (const e of state.room.enemies) {
-      if (e.hp <= 0) continue;
+      if (e.hp <= 0) {
+        // Tier V–VIII Revivable Fallen Hero Spirit Marker while Sun Cleric still lives!
+        if (e.isHero && e.floorLevel >= 5 && !e.heroState?.revivedOnce && liveClericInRoom) {
+          const fx = Math.round(e.x);
+          const fy = Math.round(e.y);
+          drawList.push({
+            y: fy - 12,
+            draw: () => {
+              ctx.save();
+              ctx.globalAlpha = 0.45 + 0.2 * Math.sin(state.time * 6 + e.id);
+              ctx.fillStyle = 'rgba(255, 224, 102, 0.22)';
+              ctx.beginPath();
+              ctx.arc(fx, fy + 2, 10, 0, Math.PI * 2);
+              ctx.fill();
+              ctx.fillStyle = '#fff5b8';
+              ctx.fillRect(fx - 1, fy - 6, 2, 11);
+              ctx.fillRect(fx - 4, fy - 3, 8, 2);
+              drawPixelText(ctx, 'FALLEN', fx, fy + 8, '#ffe073', 1, 'center');
+              ctx.restore();
+            },
+          });
+        }
+        continue;
+      }
       drawList.push({ y: e.y, draw: () => this.drawEnemy(ctx, e, state.time, state.room) });
     }
     for (const m of state.minions) {
@@ -663,8 +786,13 @@ export class GameRenderer {
 
     ctx.restore();
 
-    // In-Dungeon Proximity RPG Tooltip Card (Pedestals, Scrolls, Altar Machines!)
-    if (state.showItemTooltips && state.bossIntroTimer <= 0) {
+    // In-World Pixel-Art NPC Speech Bubble (replaces heavy dialogue modal!)
+    if (state.activeSpeech && state.bossIntroTimer <= 0) {
+      this.drawActiveNpcSpeechBubble(ctx, state.activeSpeech, state.time);
+    }
+
+    // In-Dungeon Proximity RPG Tooltip Card (Pedestals, Scrolls, Special Room Machines!)
+    if (state.showItemTooltips && state.bossIntroTimer <= 0 && !state.activeSpeech) {
       this.drawProximityTooltip(ctx, state.room, state.player);
     }
 
@@ -731,7 +859,10 @@ export class GameRenderer {
       room.type === 'shop' ||
       room.type === 'pact' ||
       room.type === 'altar' ||
-      room.type === 'arena'
+      room.type === 'arena' ||
+      room.type === 'casino' ||
+      room.type === 'arcade' ||
+      room.type === 'treasury'
     ) {
       const cx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
       const cy = ROOM_OFFSET_Y + ROOM_INNER_H / 2;
@@ -744,7 +875,13 @@ export class GameRenderer {
               ? '#183638'
               : room.type === 'arena'
                 ? '#3d1c19'
-                : '#3a144d';
+                : room.type === 'casino'
+                  ? '#4a1324'
+                  : room.type === 'arcade'
+                    ? '#112536'
+                    : room.type === 'treasury'
+                      ? '#382a12'
+                      : '#3a144d';
       const trim =
         room.type === 'reliquary'
           ? biome.accentMid
@@ -754,7 +891,13 @@ export class GameRenderer {
               ? '#4cb5a3'
               : room.type === 'arena'
                 ? '#c76838'
-                : '#8e3bc4';
+                : room.type === 'casino'
+                  ? '#e8b948'
+                  : room.type === 'arcade'
+                    ? '#40d6cf'
+                    : room.type === 'treasury'
+                      ? '#ffd54f'
+                      : '#8e3bc4';
       ctx.save();
       ctx.globalAlpha = 0.72;
       ctx.fillStyle = col;
@@ -831,7 +974,7 @@ export class GameRenderer {
     drawPixelText(ctx, 'WASD: FLOAT   MOUSE: AIM & FIRE', cx, cy - 60, biome.accentBright, 1, 'center', biome.ink);
     drawPixelText(ctx, 'SHIFT: DASH   SPACE / RMB: CENTRAL EYE', cx, cy - 46, '#f2c864', 1, 'center', biome.ink);
     drawPixelText(ctx, 'Q: BOMB   F: SCROLL   TAB: WHEEL', cx, cy + 50, biome.accentBright, 1, 'center', biome.ink);
-    drawPixelText(ctx, 'E: CHEST / ALTAR / ARENA   HOLD R: NEW SEED', cx, cy + 64, biome.wallTrim, 1, 'center', biome.ink);
+    drawPixelText(ctx, 'E: TALK / CHEST / ALTAR   HOLD R: NEW SEED', cx, cy + 64, biome.wallTrim, 1, 'center', biome.ink);
     ctx.restore();
   }
 
@@ -852,34 +995,29 @@ export class GameRenderer {
     }
   }
 
-  private drawSpecialFloorFeatures(ctx: CanvasRenderingContext2D, room: RoomData, biome: BiomePalette, time: number): void {
+  private drawSpecialFloorFeatures(
+    ctx: CanvasRenderingContext2D,
+    room: RoomData,
+    floor: FloorData,
+    biome: BiomePalette,
+    time: number,
+  ): void {
     drawTrapdoorAndPact(ctx, room.trapdoorOpen, room.pactPortalOpen, biome, time);
 
     const cx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
     if (room.trapdoorOpen) {
-      drawPixelText(ctx, 'DESCEND', cx, ROOM_OFFSET_Y + 71, '#ffe082', 1, 'center');
+      const liftLabel = floor.secretFloorId ? `RETURN TIER ${floor.returnToTier ?? floor.level + 1}` : 'ASCEND RIFT';
+      drawPixelText(ctx, liftLabel, cx, ROOM_OFFSET_Y + 71, '#8cf5ff', 1, 'center');
     }
     if (room.pactPortalOpen) {
       drawPixelText(ctx, 'PACT', cx + 78, ROOM_OFFSET_Y + 71, '#dfa6ff', 1, 'center');
     }
-
-    if (room.type === 'shop') {
-      drawPixelText(ctx, 'THE BLIND PEDDLER', cx, ROOM_OFFSET_Y + 12, '#7cd9eb', 1, 'center');
-    } else if (room.type === 'reliquary') {
-      drawPixelText(ctx, 'OCULAR RELIQUARY', cx, ROOM_OFFSET_Y + 12, '#ffd966', 1, 'center');
-    } else if (room.type === 'altar') {
-      drawPixelText(ctx, 'ALTAR OF GRAFTING', cx, ROOM_OFFSET_Y + 12, '#6ef0d4', 1, 'center');
-      drawPixelText(ctx, 'APPROACH A SHRINE & PRESS [E]', cx, ROOM_OFFSET_Y + ROOM_INNER_H - 14, '#92b8b3', 1, 'center');
-    } else if (room.type === 'arena') {
-      const label = room.arena?.active
-        ? `GAZE CHALLENGE - WAVE ${room.arena.wave}/${room.arena.maxWaves}`
-        : room.arena?.completed
-          ? 'GAZE ARENA - CONQUERED'
-          : 'GAZE CHALLENGE ARENA';
-      drawPixelText(ctx, label, cx, ROOM_OFFSET_Y + 12, '#ff9c4d', 1, 'center');
-    } else if (room.type === 'pact') {
-      drawPixelText(ctx, 'SHRINE OF BLOOD & SIGHT', cx, ROOM_OFFSET_Y + 12, '#e07aff', 1, 'center');
-      drawPixelText(ctx, 'WALK SOUTH TO RETURN', cx, ROOM_OFFSET_Y + ROOM_INNER_H - 14, '#a896ba', 1, 'center');
+    if (room.secretPortal) {
+      drawSecretPortal(ctx, room, room.secretPortal, biome, time);
+      const sp = getSecretPortalPos(room);
+      const label = room.secretPortal === 'guildhall' ? 'GUILDHALL' : 'DEEP RIFT';
+      const col = room.secretPortal === 'guildhall' ? '#ffe066' : '#5cf2de';
+      drawPixelText(ctx, label, sp.x, sp.y + 23, col, 1, 'center');
     }
   }
 
@@ -972,6 +1110,44 @@ export class GameRenderer {
         ctx.moveTo(px, py);
         ctx.lineTo(Math.round(px + Math.cos(handA) * (r * 0.62)), Math.round(py + Math.sin(handA) * (r * 0.62)));
         ctx.stroke();
+        ctx.restore();
+        continue;
+      }
+
+      if (pool.kind === 'caltrop') {
+        // Rank 3+ Guild Ranger Caltrop Snare Field: glinting iron 4-point spikes that snare non-flying Beholders!
+        ctx.save();
+        ctx.globalAlpha = hurtsPlayer ? alpha * 0.42 : alpha * 0.22;
+        ctx.fillStyle = '#2b2436';
+        ctx.beginPath();
+        ctx.arc(px, py, r, 0, Math.PI * 2);
+        ctx.fill();
+        if (hurtsPlayer && hostileOutlines) {
+          ctx.globalAlpha = alpha * 0.9;
+          ctx.strokeStyle = dangerRim;
+          ctx.lineWidth = 1.25;
+          ctx.setLineDash([4, 3]);
+          ctx.lineDashOffset = -time * 12;
+          ctx.beginPath();
+          ctx.arc(px, py, r, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+        ctx.globalAlpha = hurtsPlayer ? alpha * 0.96 : alpha * 0.52;
+        for (let sp = 0; sp < 6; sp++) {
+          const sa = sp * 1.047 + (px % 7) * 0.2;
+          const sr = sp === 0 ? 2 : r * (0.36 + (sp % 2) * 0.28);
+          const sx = Math.round(px + Math.cos(sa) * sr);
+          const sy = Math.round(py + Math.sin(sa) * sr);
+          ctx.fillStyle = '#0b0812';
+          ctx.fillRect(sx - 2, sy - 1, 5, 3);
+          ctx.fillRect(sx - 1, sy - 3, 3, 5);
+          ctx.fillStyle = '#a3b4cc';
+          ctx.fillRect(sx - 1, sy, 3, 1);
+          ctx.fillRect(sx, sy - 2, 1, 3);
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(sx, sy - 2, 1, 1);
+        }
         ctx.restore();
         continue;
       }
@@ -1519,33 +1695,114 @@ export class GameRenderer {
   ): void {
     const mx = Math.round(m.x);
     const my = Math.round(m.y);
-    const spr =
-      m.kind === 'reroll'
-        ? this.items.machines.reroll
-        : m.kind === 'fusion'
-          ? this.items.machines.fusion
-          : this.items.machines.blood_bowl;
+    const animIdx = Math.floor(time * 3.2 + m.id) % 2;
+
+    let spr: HTMLCanvasElement;
+    let title = '';
+    let col = '#ffe066';
+    let costText = '';
+    let promptLabel = '[E] USE';
+
+    if (m.kind === 'slot_machine') {
+      const spinIdx = (m.spinTimer ?? 0) > 0 ? Math.floor(time * 18) % 2 : animIdx;
+      spr = this.specialArt.slotMachine[spinIdx];
+      title = 'OCULAR SLOTS';
+      col = '#ff6b8b';
+      costText = m.usesLeft > 0 ? `${m.costTeeth ?? 5}T / SPIN` : 'EMPTY';
+      promptLabel = '[E] SPIN 5T';
+    } else if (m.kind === 'shell_game') {
+      spr = this.specialArt.shellTable[animIdx];
+      title = 'SKULL SHELLS';
+      col = '#6ef0d4';
+      costText = m.usesLeft > 0 ? `${m.costTeeth ?? 10}T WAGER` : 'CLOSED';
+      promptLabel = '[E] PLAY 10T';
+    } else if (m.kind === 'fortune_wheel') {
+      spr = this.specialArt.fortuneWheel[animIdx];
+      title = 'LOCH WHEEL';
+      col = '#ffd54f';
+      costText = m.usesLeft > 0 ? `${m.costTeeth ?? 18}T (${m.usesLeft}X)` : 'SPENT';
+      promptLabel = '[E] SPIN 18T';
+    } else if (m.kind === 'arcade_cabinet' && m.cabinetGame) {
+      const info = ARCADE_CABINETS[m.cabinetGame];
+      spr = this.specialArt.arcadeCabinets[m.cabinetGame][animIdx];
+      title = info.title;
+      col = info.accentColor;
+      costText = `${m.costTeeth ?? 8}T PLAY`;
+      promptLabel = `[E] INSERT ${m.costTeeth ?? 8}T`;
+    } else if (m.kind === 'prize_counter') {
+      spr = this.specialArt.prizeCounter;
+      title = 'PRIZE COUNTER';
+      col = '#ffe066';
+      costText = `TIX: ${player.arcadeTickets ?? 0}`;
+      promptLabel = '[E] REDEEM';
+    } else if (m.kind === 'donation_coffer') {
+      const banked = progression.getTreasuryDonated();
+      spr = m.jammed ? this.specialArt.donationCoffer.jammed : this.specialArt.donationCoffer.active;
+      title = 'TREASURY BANK';
+      col = m.jammed ? '#9c8ea8' : '#ffe066';
+      costText = banked >= 999 ? '999/999 MAX' : `${String(banked).padStart(3, '0')}/999T`;
+      promptLabel = banked >= 999 ? '[E] BLESSING' : m.jammed ? 'JAMMED!' : '[E] DEPOSIT';
+    } else if (m.kind === 'restock_lever') {
+      spr = this.specialArt.restockLever;
+      title = 'RESTOCK';
+      col = '#6ef0d4';
+      costText = m.usesLeft > 0 ? `${m.costTeeth ?? 10}T (${m.usesLeft}X)` : 'SPENT';
+      promptLabel = '[E] RESTOCK';
+    } else if (m.kind === 'psionic_shrine') {
+      spr = this.specialArt.psionicShrine[animIdx];
+      title = 'PSIONIC SHRINE';
+      col = '#5cf2de';
+      costText = m.usesLeft > 0 ? '1 ASTRAL / 25T' : 'RIFT OPEN';
+      promptLabel = '[E] AWAKEN DEEP';
+    } else {
+      spr =
+        m.kind === 'reroll'
+          ? this.items.machines.reroll
+          : m.kind === 'fusion'
+            ? this.items.machines.fusion
+            : this.items.machines.blood_bowl;
+      title = m.kind === 'reroll' ? 'REROLL EYE' : m.kind === 'fusion' ? 'FUSE TIER' : 'BLOOD BOWL';
+      col = m.kind === 'reroll' ? '#d699ff' : m.kind === 'fusion' ? '#ffe066' : '#ff6373';
+      costText =
+        m.usesLeft <= 0
+          ? 'SPENT'
+          : m.kind === 'blood_bowl'
+            ? '1/2 HEART'
+            : `${m.costTeeth}T (${m.usesLeft}X)`;
+    }
 
     ctx.save();
     if (m.usesLeft <= 0) ctx.globalAlpha = 0.45;
-    ctx.drawImage(spr, mx - 14, my - 18);
+    ctx.drawImage(spr, mx - Math.floor(spr.width / 2), my - Math.floor(spr.height * 0.65));
     ctx.restore();
 
-    const title = m.kind === 'reroll' ? 'REROLL EYE' : m.kind === 'fusion' ? 'FUSE TIER' : 'BLOOD BOWL';
-    const col = m.kind === 'reroll' ? '#d699ff' : m.kind === 'fusion' ? '#ffe066' : '#ff6373';
-    const costText =
-      m.usesLeft <= 0
-        ? 'SPENT'
-        : m.kind === 'blood_bowl'
-          ? '1/2 HEART'
-          : `${m.costTeeth}T (${m.usesLeft}X)`;
-
-    drawPixelText(ctx, title, mx, my - 26, m.usesLeft > 0 ? col : '#706880', 1, 'center');
+    // Live 3-Reel Visual Strip floating above Ocular Slot Machine!
+    if (m.kind === 'slot_machine') {
+      const syms: ('tooth' | 'heart' | 'key' | 'skull' | 'eye' | 'crown')[] = ['tooth', 'heart', 'key', 'skull', 'eye', 'crown'];
+      const spinning = (m.spinTimer ?? 0) > 0;
+      const reels = m.lastReels ?? ['tooth', 'eye', 'crown'];
+      const rw = 36;
+      const rx = mx - 18;
+      const ry = my - 37;
+      ctx.fillStyle = '#0b0812';
+      ctx.fillRect(rx - 1, ry - 1, rw + 2, 14);
+      ctx.strokeStyle = spinning ? '#ff6b8b' : '#e8b948';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(rx - 0.5, ry - 0.5, rw + 1, 13);
+      for (let r = 0; r < 3; r++) {
+        const s = spinning ? syms[Math.floor(time * 24 + r * 2) % syms.length] : reels[r];
+        ctx.drawImage(this.specialArt.slotSymbols[s], rx + 2 + r * 11, ry + 1);
+      }
+      drawPixelText(ctx, title, mx, my - 46, m.usesLeft > 0 ? col : '#706880', 1, 'center');
+    } else {
+      drawPixelText(ctx, title, mx, my - 26, m.usesLeft > 0 ? col : '#706880', 1, 'center');
+    }
     drawPixelText(ctx, costText, mx, my + 14, m.usesLeft > 0 ? '#e8dcc4' : '#635b73', 1, 'center');
 
-    if (m.usesLeft > 0 && dist(player.x, player.y, m.x, m.y) <= 38) {
+    if (m.usesLeft > 0 && dist(player.x, player.y, m.x, m.y) <= 42) {
       const bob = Math.round(Math.sin(time * 7) * 1.5);
-      drawPixelText(ctx, '[E] USE', mx, my - 36 + bob, '#ffffff', 1, 'center');
+      const pyPrompt = m.kind === 'slot_machine' ? my - 56 + bob : my - 36 + bob;
+      drawPixelText(ctx, promptLabel, mx, pyPrompt, '#ffffff', 1, 'center');
     }
   }
 
@@ -2317,6 +2574,14 @@ export class GameRenderer {
       const frames = e.phase === 3 ? this.enemyArt.bosses.boss_xanathos_skull : this.enemyArt.bosses.boss_xanathos_flesh;
       return frames[Math.floor(time * 4) % frames.length];
     }
+    if (e.kind === 'boss_aldric') {
+      const frames = this.enemyArt.bosses.boss_aldric;
+      return frames[Math.floor(time * 4.2) % frames.length];
+    }
+    if (e.kind === 'boss_xyrath') {
+      const frames = this.enemyArt.bosses.boss_xyrath;
+      return frames[Math.floor(time * 3.6) % frames.length];
+    }
     if (isHeroKind(e.kind)) {
       const frames =
         e.kind === 'hero_fighter' && !e.shieldActive
@@ -2835,6 +3100,8 @@ export class GameRenderer {
       spriteTint = 'rgba(255, 255, 255, 0.62)';
     } else if (e.petrifiedTimer > 0) {
       spriteTint = 'rgba(205, 198, 184, 0.66)';
+    } else if ((e.brittleTimer ?? 0) > 0) {
+      spriteTint = 'rgba(232, 214, 178, 0.44)';
     } else if (e.charmedTimer > 0) {
       spriteTint = 'rgba(255, 110, 199, 0.42)';
     } else if (e.chillTimer > 0) {
@@ -2890,6 +3157,25 @@ export class GameRenderer {
       const hx = ex + Math.round(Math.sin(time * 8 + e.id) * 4);
       ctx.fillStyle = '#ff8ad8';
       ctx.fillRect(hx - 1, drawY - 6, 3, 2);
+    }
+
+    if ((e.brittleTimer ?? 0) > 0) {
+      // Cracked pale-ochre Brittle Stone fracture indicator on Bosses / Heroes (+25% dmg, -30% speed)
+      ctx.save();
+      ctx.strokeStyle = Math.floor(time * 14) % 2 === 0 ? '#fff2cc' : '#d6c5a3';
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.arc(ex, ey, e.radius + 4, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+      ctx.fillStyle = '#0b0812';
+      ctx.fillRect(ex - 6, drawY - 8, 12, 4);
+      ctx.fillStyle = '#f0e2c4';
+      ctx.fillRect(ex - 5, drawY - 7, 10, 2);
+      ctx.fillStyle = '#5c4d3c';
+      ctx.fillRect(ex - 2, drawY - 7, 1, 2);
+      ctx.fillRect(ex + 2, drawY - 7, 1, 2);
     }
 
     if (e.nullifiedTimer > 0) {
@@ -3185,9 +3471,9 @@ export class GameRenderer {
       }
     }
 
-    // 3. Check Altar of Grafting Machines
+    // 3. Check Interactive Special Room Machines (Altar, Casino, Arcade & Treasury!)
     for (const m of room.machines) {
-      if (m.usesLeft <= 0) continue;
+      if (m.usesLeft <= 0 && m.kind !== 'donation_coffer') continue;
       const d = dist(player.x, player.y, m.x, m.y);
       if (d < bestDist) {
         bestDist = d;
@@ -3209,7 +3495,7 @@ export class GameRenderer {
             meta: `[E] ${m.costTeeth ?? 14} TEETH (${m.usesLeft} USES LEFT)`,
             desc: 'EVOLVES YOUR LOWEST-TIER EYE RAY UP BY +1 TIER.',
           };
-        } else {
+        } else if (m.kind === 'blood_bowl') {
           best = {
             x: m.x,
             y: m.y - 34,
@@ -3217,6 +3503,83 @@ export class GameRenderer {
             color: '#ff6373',
             meta: `[E] SACRIFICE 1/2 HEART (${m.usesLeft} LEFT)`,
             desc: 'OFFER VITALITY FOR TEETH, SCROLLS, OR BONE ARMOR.',
+          };
+        } else if (m.kind === 'arcade_cabinet' && m.cabinetGame) {
+          const info = ARCADE_CABINETS[m.cabinetGame];
+          best = {
+            x: m.x,
+            y: m.y - 34,
+            title: `${info.title} CABINET`,
+            color: info.accentColor,
+            meta: `[E] INSERT ${m.costTeeth ?? 8} TEETH | ${info.genre.toUpperCase()}`,
+            callout: { text: info.maxTicketsHint.toUpperCase(), color: '#ffe066' },
+            desc: info.howToPlay.toUpperCase(),
+          };
+        } else if (m.kind === 'prize_counter') {
+          best = {
+            x: m.x,
+            y: m.y - 34,
+            title: "TINK'S PRIZE COUNTER",
+            color: '#ffe066',
+            meta: `[E] REDEEM TICKETS (YOU HAVE ${player.arcadeTickets ?? 0} TIX)`,
+            desc: 'TRADE ARCADE TICKETS FOR SUPPLIES, GUILD SEALS & EXCLUSIVE RELICS.',
+          };
+        } else if (m.kind === 'slot_machine') {
+          best = {
+            x: m.x,
+            y: m.y - 44,
+            title: 'OCULAR SLOT MACHINE',
+            color: '#ff6b8b',
+            meta: `[E] SPIN - ${m.costTeeth ?? 5} TEETH (${m.usesLeft} LEFT)`,
+            desc: 'MATCH 3 REELS FOR TEETH JACKPOTS, HEARTS, KEYS, OR FREE EYE STALKS!',
+          };
+        } else if (m.kind === 'shell_game') {
+          best = {
+            x: m.x,
+            y: m.y - 34,
+            title: 'THREE-SKULL SHELL GAME',
+            color: '#6ef0d4',
+            meta: `[E] WAGER ${m.costTeeth ?? 10} TEETH (${m.usesLeft} LEFT)`,
+            desc: 'TRACK THE GLOWING PEARL EYE BENEATH SHUFFLING SKULLS TO WIN 2.5X!',
+          };
+        } else if (m.kind === 'fortune_wheel') {
+          best = {
+            x: m.x,
+            y: m.y - 34,
+            title: 'WHEEL OF BLACK LOCH',
+            color: '#ffd54f',
+            meta: `[E] SPIN - ${m.costTeeth ?? 18} TEETH (${m.usesLeft} LEFT)`,
+            desc: '8-WEDGE HIGH-STAKES WHEEL: RELICS, JACKPOT TEETH, HEARTS OR CURSES!',
+          };
+        } else if (m.kind === 'donation_coffer') {
+          const banked = progression.getTreasuryDonated();
+          best = {
+            x: m.x,
+            y: m.y - 34,
+            title: 'SPIRE TREASURY COFFER',
+            color: '#ffe066',
+            meta: m.jammed
+              ? `JAMMED THIS FLOOR (${banked}/999T BANKED)`
+              : `[E] DEPOSIT TEETH (${banked}/999T BANKED)`,
+            desc: 'PERSISTENT CROSS-RUN VAULT UNLOCKING PERMANENT SHOP UPGRADES & RELICS!',
+          };
+        } else if (m.kind === 'restock_lever') {
+          best = {
+            x: m.x,
+            y: m.y - 34,
+            title: "MORGATH'S RESTOCK LEVER",
+            color: '#6ef0d4',
+            meta: `[E] PULL - ${m.costTeeth ?? 10} TEETH (${m.usesLeft} LEFT)`,
+            desc: 'REFILLS THE BLACK MARKET WITH FRESH EYES, RELICS & SUPPLIES.',
+          };
+        } else if (m.kind === 'psionic_shrine') {
+          best = {
+            x: m.x,
+            y: m.y - 36,
+            title: 'PSIONIC BRAIN-JAR SHRINE',
+            color: '#5cf2de',
+            meta: `[E] OFFER 1 ASTRAL HEART OR ${m.costTeeth ?? 25} TEETH`,
+            desc: 'TEARS OPEN A SECRET BRINE RIFT INTO THE MIND-FLAYER DEEP & ELDER BRAIN XYRATH!',
           };
         }
       }
@@ -3619,7 +3982,34 @@ export class GameRenderer {
     ctx.drawImage(pks.bomb[pulseIdx], boxX + 5, boxY + 30);
     drawPixelText(ctx, `${p.bombs}`, boxX + 20, boxY + 32, '#ffb86c', 1);
 
-    const seedLabel = `FL ${state.floor.level} ${state.seedCode}`;
+    // Compact Arcade Tickets & Guild Seals badges stacked cleanly above the Resource Box when held!
+    let extraBadgeY = boxY - 15;
+    if ((p.arcadeTickets ?? 0) > 0) {
+      this.drawRpgFrame(ctx, boxX, extraBadgeY, boxW, 13, '#6ef0d4', '#d4a64a');
+      drawPixelText(ctx, `TIX ${p.arcadeTickets}`, boxX + Math.floor(boxW / 2), extraBadgeY + 3, '#6ef0d4', 1, 'center');
+      extraBadgeY -= 15;
+    }
+    if ((p.guildSeals ?? 0) > 0) {
+      const readyGuild = (p.guildSeals ?? 0) >= 2;
+      this.drawRpgFrame(ctx, boxX, extraBadgeY, boxW, 13, readyGuild ? '#ffe066' : '#78b4ff', '#f2c249');
+      drawPixelText(
+        ctx,
+        readyGuild ? `SEAL ${p.guildSeals}*` : `SEAL ${p.guildSeals}`,
+        boxX + Math.floor(boxW / 2),
+        extraBadgeY + 3,
+        readyGuild ? '#ffe066' : '#78b4ff',
+        1,
+        'center',
+      );
+    }
+
+    const floorTag =
+      state.floor.secretFloorId === 'guildhall'
+        ? 'GUILDHALL'
+        : state.floor.secretFloorId === 'mindflayer_deep'
+          ? 'DEEP'
+          : `TIER ${state.floor.level}`;
+    const seedLabel = `${floorTag} ${state.seedCode}`;
     drawPixelText(ctx, seedLabel, VIRTUAL_W - 8, VIRTUAL_H - 11, '#948ba8', 1, 'right');
     if (state.floor.hardMode) {
       const hardTag = 'HARD';
@@ -3674,24 +4064,58 @@ export class GameRenderer {
       }
     }
 
-    // --- GOTHIC BOSS HEALTH BAR ---
+    // --- GOTHIC BOSS HEALTH BAR (with v4.0 Tactical Stance & Vulnerability Window Indicators!) ---
     const activeBoss = state.room.enemies.find((e) => e.isBoss && e.hp > 0);
     if (activeBoss) {
       const bw = 224;
       const bx = Math.floor((VIRTUAL_W - bw) / 2);
       const byBoss = VIRTUAL_H - 20;
-      drawPixelText(ctx, activeBoss.name, VIRTUAL_W / 2, byBoss - 11, '#ffd1bd', 1, 'center');
-      this.drawRpgFrame(ctx, bx - 3, byBoss - 3, bw + 6, 12, '#9e333e', '#f2c249');
+      const bs = activeBoss.bossState;
+      const isVuln = (bs?.vulnerableTimer ?? 0) > 0;
+      const isGuarded = !isVuln && Boolean(bs?.guardKind && bs.guardKind !== 'none');
+      const blink = Math.floor(state.time * 16) % 2 === 0;
+
+      if (isVuln && bs) {
+        const mStr = (bs.vulnerableMult ?? 1.65).toFixed(2).replace(/0$/, '');
+        const label = `* ${bs.vulnerableLabel ?? 'EXPOSED!'} ${mStr}X *`;
+        drawPixelText(ctx, label, VIRTUAL_W / 2, byBoss - 12, blink ? '#ffffff' : '#ffe866', 1, 'center');
+      } else if (isGuarded && bs) {
+        const gLabel = `${activeBoss.name} [${bs.guardLabel ?? 'GUARDED'}]`;
+        drawPixelText(ctx, gLabel, VIRTUAL_W / 2, byBoss - 11, bs.guardColor ?? '#ffd1bd', 1, 'center');
+      } else {
+        drawPixelText(ctx, activeBoss.name, VIRTUAL_W / 2, byBoss - 11, '#ffd1bd', 1, 'center');
+      }
+
+      const borderCol = isVuln ? (blink ? '#ffffff' : '#ffe066') : isGuarded ? (bs?.guardColor ?? '#9e333e') : '#9e333e';
+      this.drawRpgFrame(ctx, bx - 3, byBoss - 3, bw + 6, 12, borderCol, '#f2c249');
       ctx.fillStyle = '#290d16';
       ctx.fillRect(bx, byBoss, bw, 6);
       const fillW = Math.max(0, Math.round(bw * (activeBoss.hp / activeBoss.maxHp)));
-      ctx.fillStyle = '#cf2738';
+      ctx.fillStyle = isVuln ? '#f09b24' : '#cf2738';
       ctx.fillRect(bx, byBoss, fillW, 6);
-      ctx.fillStyle = '#ff7d87';
+      ctx.fillStyle = isVuln ? '#fff4ad' : isGuarded ? (bs?.guardColor ?? '#ff7d87') : '#ff7d87';
       ctx.fillRect(bx, byBoss, fillW, 2);
 
-      // Phase threshold brass ticks on Boss Health Bar (55% for Bosses 1-3; 70% & 35% for Xanathos!)
-      const phaseTicks = activeBoss.kind === 'boss_xanathos' ? [0.35, 0.7] : [0.55];
+      // Vulnerability countdown meter tucked crisply beneath the HP bar!
+      if (isVuln && bs && bs.maxVulnerableTimer && bs.maxVulnerableTimer > 0) {
+        const vRatio = clamp((bs.vulnerableTimer ?? 0) / bs.maxVulnerableTimer, 0, 1);
+        const vW = Math.round(bw * vRatio);
+        ctx.fillStyle = '#1c1208';
+        ctx.fillRect(bx, byBoss + 7, bw, 2);
+        ctx.fillStyle = '#ffe866';
+        ctx.fillRect(bx, byBoss + 7, vW, 2);
+      }
+
+      // Phase threshold brass ticks on Boss Health Bar (55% / 50% / 70%+35% for Xanathos!)
+      const phaseTicks =
+        activeBoss.kind === 'boss_xanathos'
+          ? [0.35, 0.7]
+          : activeBoss.kind === 'boss_ignis' ||
+              activeBoss.kind === 'boss_velora' ||
+              activeBoss.kind === 'boss_xylos' ||
+              activeBoss.kind === 'boss_astraeos'
+            ? [0.5]
+            : [0.55];
       ctx.fillStyle = '#ffe89c';
       for (const ratio of phaseTicks) {
         const tx = bx + Math.round(bw * ratio);
@@ -3718,22 +4142,51 @@ export class GameRenderer {
       const totalW = roster.length * cardW + (roster.length - 1) * gap;
       const startX = Math.floor((VIRTUAL_W - totalW) / 2);
       const cardY = VIRTUAL_H - 22;
+      const bannerAlive = state.room.enemies.some((e) => e.kind === 'guild_banner' && e.hp > 0);
+      const revivingTargetId = state.room.enemies.find(
+        (e) => e.kind === 'hero_cleric' && e.hp > 0 && e.heroState?.action === 'revive_channel',
+      )?.heroState?.reviveTargetId;
+
+      if (bannerAlive) {
+        const flash = Math.floor(state.time * 8) % 2 === 0;
+        drawPixelText(
+          ctx,
+          '* SMASH GUILD OATH BANNER! (-25% DMG / +20% SPD) *',
+          VIRTUAL_W / 2,
+          cardY - 20,
+          flash ? '#fff4b0' : '#ff8c69',
+          1,
+          'center',
+        );
+      }
+
+      const rankPrefix = state.room.heroPartyRankTitle ? `[${state.room.heroPartyRankTitle}] ` : '';
       drawPixelText(
         ctx,
-        `LV.${state.room.heroPartyLevel ?? state.floor.level} ${state.room.heroPartyName ?? 'ADVENTURING PARTY'}`,
+        `${rankPrefix}LV.${state.room.heroPartyLevel ?? state.floor.level} ${state.room.heroPartyName ?? 'ADVENTURING PARTY'}`,
         VIRTUAL_W / 2,
         cardY - 10,
-        '#ffe89c',
+        state.room.heroPartyRankColor ?? '#ffe89c',
         1,
         'center',
       );
       for (let i = 0; i < roster.length; i++) {
         const slot = roster[i];
         const live = state.room.enemies.find((e) => e.id === slot.id && e.hp > 0);
+        const beingRevived = !live && revivingTargetId === slot.id;
         const cx = startX + i * (cardW + gap);
         const ratio = live ? clamp(live.hp / live.maxHp, 0, 1) : 0;
-        this.drawRpgFrame(ctx, cx, cardY, cardW, 14, live ? slot.accentColor : '#3d364d', live ? '#f2c249' : '#574f66');
-        drawPixelText(ctx, slot.shortTag, cx + 4, cardY + 3, live ? slot.accentColor : '#665e78', 1);
+        const frameCol = live ? slot.accentColor : beingRevived ? '#ffe066' : '#3d364d';
+        const rimCol = live || beingRevived ? '#f2c249' : '#574f66';
+        this.drawRpgFrame(ctx, cx, cardY, cardW, 14, frameCol, rimCol);
+        drawPixelText(
+          ctx,
+          beingRevived ? 'REVIV' : slot.shortTag,
+          cx + 4,
+          cardY + 3,
+          live ? slot.accentColor : beingRevived ? '#fff4b0' : '#665e78',
+          1,
+        );
         const barX = cx + 24;
         const barW = cardW - 28;
         ctx.fillStyle = '#14101f';
@@ -3743,6 +4196,10 @@ export class GameRenderer {
           ctx.fillRect(barX, cardY + 4, Math.max(1, Math.round(barW * ratio)), 5);
           ctx.fillStyle = 'rgba(255,255,255,0.4)';
           ctx.fillRect(barX, cardY + 4, Math.max(1, Math.round(barW * ratio)), 2);
+        } else if (beingRevived) {
+          const pulseW = Math.max(2, Math.round(barW * (0.4 + 0.4 * Math.sin(state.time * 16))));
+          ctx.fillStyle = '#ffe066';
+          ctx.fillRect(barX, cardY + 4, pulseW, 5);
         }
       }
     }
@@ -3842,20 +4299,25 @@ export class GameRenderer {
     // --- GOTHIC BOSS / HERO PARTY INTRO PORTRAIT SPLASH CARD ---
     if (state.bossIntroTimer > 0) {
       const isHeroIntro = state.room.type === 'hero_party' && Boolean(state.room.heroPartyRoster?.length);
+      const cardTop = isHeroIntro ? 96 : 108;
+      const cardH = isHeroIntro ? 148 : 124;
       ctx.save();
-      ctx.fillStyle = 'rgba(8, 5, 12, 0.88)';
-      ctx.fillRect(0, 108, VIRTUAL_W, 124);
+      ctx.fillStyle = 'rgba(8, 5, 12, 0.9)';
+      ctx.fillRect(0, cardTop, VIRTUAL_W, cardH);
       ctx.fillStyle = isHeroIntro ? '#2d63c4' : '#9e262e';
-      ctx.fillRect(0, 108, VIRTUAL_W, 2);
-      ctx.fillRect(0, 230, VIRTUAL_W, 2);
+      ctx.fillRect(0, cardTop, VIRTUAL_W, 2);
+      ctx.fillRect(0, cardTop + cardH - 2, VIRTUAL_W, 2);
       ctx.fillStyle = '#e8b948';
-      ctx.fillRect(0, 111, VIRTUAL_W, 1);
-      ctx.fillRect(0, 228, VIRTUAL_W, 1);
+      ctx.fillRect(0, cardTop + 3, VIRTUAL_W, 1);
+      ctx.fillRect(0, cardTop + cardH - 4, VIRTUAL_W, 1);
 
       if (isHeroIntro && state.room.heroPartyRoster) {
-        // 4-Hero Adventuring Party Portrait Lineup!
-        drawPixelText(ctx, 'ADVENTURERS APPROACH!', VIRTUAL_W / 2, 118, '#ffe89c', 2, 'center');
-        drawPixelText(ctx, state.bossIntroName, VIRTUAL_W / 2, 141, '#8ac6ff', 1, 'center');
+        // 4-Hero Adventuring Party Portrait Lineup + Guild Rank + Reactive Banter Quip!
+        drawPixelText(ctx, 'ADVENTURERS APPROACH!', VIRTUAL_W / 2, cardTop + 8, '#ffe89c', 2, 'center');
+        const rankLabel = state.room.heroPartyRankTitle
+          ? `${state.room.heroPartyRankTitle} - ${state.bossIntroName}`
+          : state.bossIntroName;
+        drawPixelText(ctx, rankLabel, VIRTUAL_W / 2, cardTop + 29, state.room.heroPartyRankColor ?? '#8ac6ff', 1, 'center');
         const roster = state.room.heroPartyRoster;
         const medW = 46;
         const medGap = 14;
@@ -3864,11 +4326,34 @@ export class GameRenderer {
         for (let i = 0; i < roster.length; i++) {
           const member = roster[i];
           const mx = rowX + i * (medW + medGap);
-          const my = 156;
+          const my = cardTop + 42;
           this.drawRpgFrame(ctx, mx, my, medW, 44, member.accentColor, '#f2c249');
           const spr = this.heroArt.heroes[member.kind][Math.floor(state.time * 4) % 2];
           ctx.drawImage(spr, mx + Math.floor((medW - spr.width) / 2), my + Math.floor((38 - spr.height) / 2));
-          drawPixelText(ctx, member.shortTag, mx + medW / 2, my + 48, member.accentColor, 1, 'center');
+          drawPixelText(ctx, member.shortTag, mx + medW / 2, my + 47, member.accentColor, 1, 'center');
+        }
+        // Reactive Party Leader Quip wrapped cleanly into 1-2 lines at bottom of splash card!
+        const quip = state.room.heroPartyQuip ?? state.bossIntroSub;
+        if (quip) {
+          const maxQ = VIRTUAL_W - 60;
+          const words = quip.toUpperCase().split(' ');
+          const qLines: string[] = [];
+          let cur = '';
+          for (const w of words) {
+            const cand = cur ? `${cur} ${w}` : w;
+            if (measurePixelText(cand, 1) <= maxQ) {
+              cur = cand;
+            } else {
+              if (cur) qLines.push(cur);
+              cur = w;
+            }
+          }
+          if (cur) qLines.push(cur);
+          const shown = qLines.slice(0, 2);
+          const startQy = shown.length > 1 ? cardTop + 112 : cardTop + 118;
+          for (let li = 0; li < shown.length; li++) {
+            drawPixelText(ctx, shown[li], VIRTUAL_W / 2, startQy + li * 11, '#f2e8cf', 1, 'center');
+          }
         }
       } else {
         // Boss Portrait Medallion on the left side of the gothic card!
@@ -4041,6 +4526,12 @@ export class GameRenderer {
           return isCurrent ? '#294078' : visited ? '#1e2f59' : '#141f3b';
         case 'secret':
           return isCurrent ? '#502a73' : visited ? '#3c2057' : '#28153b';
+        case 'casino':
+          return isCurrent ? '#781f38' : visited ? '#591629' : '#380e1a';
+        case 'arcade':
+          return isCurrent ? '#1a5a6e' : visited ? '#134252' : '#0c2a36';
+        case 'treasury':
+          return isCurrent ? '#6e521b' : visited ? '#523c13' : '#36270c';
         default:
           return isCurrent ? '#776c91' : visited ? '#59506e' : '#2e273d';
       }
@@ -4150,9 +4641,220 @@ export class GameRenderer {
       hero_party: { label: 'HEROES', color: '#78b4ff' },
       secret: { label: 'SECRET', color: '#d996ff' },
       pact: { label: 'PACT', color: '#ff6b92' },
+      casino: { label: 'CASINO', color: '#ffd54f' },
+      arcade: { label: 'ARCADE', color: '#6ef0d4' },
+      treasury: { label: 'TREASURY', color: '#ffe066' },
     };
     const badge = ROOM_BADGES[currentRoom.type];
-    const footerText = inPactRoom ? 'PACT SHRINE' : `FL${floor.level} ${badge.label}`;
-    drawPixelText(ctx, footerText, mapX + Math.floor(mapW / 2), footY + 2, badge.color, 1, 'center');
+    const footerText = inPactRoom
+      ? 'PACT SHRINE'
+      : floor.secretFloorId === 'guildhall'
+        ? (floor.guildBannersRemaining ?? 0) > 0
+          ? `BANNERS ${2 - (floor.guildBannersRemaining ?? 0)}/2`
+          : `GUILD ${badge.label}`
+        : floor.secretFloorId === 'mindflayer_deep'
+          ? `DEEP ${badge.label}`
+          : `T${floor.level} ${badge.label}`;
+    const footerCol =
+      floor.secretFloorId === 'guildhall'
+        ? '#ffe066'
+        : floor.secretFloorId === 'mindflayer_deep'
+          ? '#5cf2de'
+          : badge.color;
+    drawPixelText(ctx, footerText, mapX + Math.floor(mapW / 2), footY + 2, footerCol, 1, 'center');
+  }
+
+  /** Renders a quirky Underdark NPC with 2-frame animation, ground shadow, nameplate & proximity [E] TALK prompt. */
+  private drawRoomNpc(
+    ctx: CanvasRenderingContext2D,
+    npc: RoomNpc,
+    player: PlayerState,
+    time: number,
+    isTalking = false,
+  ): void {
+    const def = UNDERDARK_NPCS[npc.id];
+    const spriteSet = this.npcs[npc.id];
+    if (!def || !spriteSet) return;
+
+    const nx = Math.round(npc.x);
+    const ny = Math.round(npc.y);
+    const frameIdx = Math.floor(time * (isTalking ? 5.5 : 2.2) + (nx % 7)) % 2;
+    const spr = spriteSet.frames[frameIdx];
+
+    // Subtle ground contact shadow
+    ctx.save();
+    ctx.fillStyle = 'rgba(8, 5, 14, 0.56)';
+    ctx.beginPath();
+    ctx.ellipse(nx, ny + 9, 9, 3.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Subtle warm lantern/arcane glow aura beneath NPC
+    ctx.globalAlpha = (isTalking ? 0.34 : 0.22) + 0.08 * Math.sin(time * 4 + nx);
+    ctx.fillStyle = def.accentColor;
+    ctx.beginPath();
+    ctx.ellipse(nx, ny + 6, 13, 5, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // Crisp 20x24 pixel-art Underdark character
+    ctx.drawImage(spr, nx - 10, ny - 14);
+
+    if (isTalking) return;
+
+    const near = dist(player.x, player.y, npc.x, npc.y) <= 50;
+    const shortName = def.shortName;
+
+    if (near) {
+      const bob = Math.round(Math.sin(time * 7) * 1.5);
+      const bubbleText = def.greetingBubble;
+      const bw = Math.max(measurePixelText(bubbleText, 1) + 10, 52);
+      const bx = clamp(nx - Math.floor(bw / 2), ROOM_OFFSET_X + 4, ROOM_OFFSET_X + ROOM_INNER_W - bw - 4);
+      const by = Math.max(ROOM_OFFSET_Y + 2, ny - 39 + bob);
+
+      // Compact hover teaser bubble
+      ctx.fillStyle = '#0e0a1a';
+      ctx.fillRect(bx, by, bw, 12);
+      ctx.strokeStyle = def.accentColor;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(bx + 0.5, by + 0.5, bw - 1, 11);
+      const tailX = clamp(nx, bx + 6, bx + bw - 6);
+      ctx.fillStyle = '#0e0a1a';
+      ctx.fillRect(tailX - 1, by + 11, 3, 2);
+      ctx.fillStyle = def.accentColor;
+      ctx.fillRect(tailX, by + 13, 1, 1);
+
+      drawPixelText(ctx, bubbleText, bx + Math.floor(bw / 2), by + 3, '#fff6dc', 1, 'center');
+      drawPixelText(ctx, '[E] TALK', nx, ny - 23 + bob, def.accentColor, 1, 'center');
+    } else {
+      drawPixelText(ctx, shortName, nx, ny - 23, def.accentColor, 1, 'center');
+      if (npc.spokeCount === 0) {
+        const pipBob = Math.round(Math.sin(time * 6 + nx) * 1.5);
+        const px = nx + Math.floor(measurePixelText(shortName, 1) / 2) + 5;
+        const py = ny - 23 + pipBob;
+        ctx.fillStyle = '#0b0812';
+        ctx.fillRect(px - 2, py - 1, 5, 9);
+        ctx.fillStyle = '#ffe066';
+        ctx.fillRect(px - 1, py, 3, 4);
+        ctx.fillRect(px - 1, py + 5, 3, 2);
+      }
+    }
+  }
+
+  /** Renders a crisp in-world RPG pixel-art speech bubble directly on the main gameplay screen (zero modal!). */
+  private drawActiveNpcSpeechBubble(
+    ctx: CanvasRenderingContext2D,
+    speech: ActiveNpcSpeech,
+    time: number,
+  ): void {
+    const spriteSet = this.npcs[speech.npcId];
+    const cleanText = speech.text.toUpperCase().replace(/[“”"]/g, "'").replace(/—/g, '-');
+    const visibleChars = Math.min(cleanText.length, Math.max(8, Math.floor(speech.elapsed * 72)));
+    const shownText = cleanText.slice(0, visibleChars);
+
+    const boxW = 268;
+    const textLeftPad = 30;
+    const maxLineW = boxW - textLeftPad - 10;
+
+    // Word-wrap the full text first so the bubble height never jumps while typing!
+    const wrapText = (txt: string): string[] => {
+      const words = txt.split(' ');
+      const lines: string[] = [];
+      let cur = '';
+      for (const w of words) {
+        const cand = cur ? `${cur} ${w}` : w;
+        if (measurePixelText(cand, 1) <= maxLineW) {
+          cur = cand;
+        } else {
+          if (cur) lines.push(cur);
+          cur = w;
+        }
+      }
+      if (cur) lines.push(cur);
+      return lines.slice(0, 4);
+    };
+
+    const fullLines = wrapText(cleanText);
+    const boxH = 18 + fullLines.length * 9 + 14;
+
+    const anchorX = Math.round(speech.x);
+    const anchorY = Math.round(speech.y - 18);
+    let bx = clamp(anchorX - Math.floor(boxW / 2), 68, VIRTUAL_W - boxW - 68);
+    let by = anchorY - boxH - 8;
+    let tailBelow = true;
+    if (by < 44) {
+      by = Math.min(VIRTUAL_H - boxH - 50, Math.round(speech.y + 18));
+      tailBelow = false;
+    }
+
+    const fadeAlpha = clamp(speech.timer / 0.4, 0, 1);
+    ctx.save();
+    ctx.globalAlpha = fadeAlpha;
+
+    // Crisp RPG dark-slate parchment bubble frame with gilded corner rivets
+    this.drawRpgFrame(ctx, bx, by, boxW, boxH, speech.accentColor, '#f2c249');
+
+    // Pixel speech pointer tail aimed directly at the NPC!
+    const tailX = clamp(anchorX, bx + 14, bx + boxW - 14);
+    if (tailBelow) {
+      ctx.fillStyle = '#120d1f';
+      ctx.fillRect(tailX - 4, by + boxH - 2, 8, 4);
+      ctx.fillRect(tailX - 2, by + boxH + 2, 4, 3);
+      ctx.fillStyle = speech.accentColor;
+      ctx.fillRect(tailX - 5, by + boxH, 1, 2);
+      ctx.fillRect(tailX + 4, by + boxH, 1, 2);
+      ctx.fillRect(tailX - 3, by + boxH + 2, 1, 2);
+      ctx.fillRect(tailX + 2, by + boxH + 2, 1, 2);
+      ctx.fillRect(tailX - 1, by + boxH + 4, 2, 2);
+    } else {
+      ctx.fillStyle = '#120d1f';
+      ctx.fillRect(tailX - 4, by - 2, 8, 4);
+      ctx.fillRect(tailX - 2, by - 5, 4, 3);
+      ctx.fillStyle = speech.accentColor;
+      ctx.fillRect(tailX - 1, by - 6, 2, 2);
+    }
+
+    // Mini animated pixel NPC face badge on the left
+    if (spriteSet) {
+      const f = spriteSet.frames[Math.floor(time * 4.5) % 2];
+      ctx.fillStyle = '#090612';
+      ctx.fillRect(bx + 6, by + 6, 20, 20);
+      ctx.strokeStyle = speech.accentColor;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(bx + 6.5, by + 6.5, 19, 19);
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(bx + 7, by + 7, 18, 18);
+      ctx.clip();
+      ctx.drawImage(f, bx + 6, by + 6);
+      ctx.restore();
+    }
+
+    // Header: NPC Name + Topic + Page Pip
+    const tagShort = speech.tag.replace(/[^A-Za-z0-9 &/-]/g, '').slice(0, 18).toUpperCase();
+    drawPixelText(ctx, `${speech.name} - ${tagShort}`, bx + textLeftPad, by + 5, speech.accentColor, 1);
+    drawPixelText(ctx, `${speech.page}/${speech.totalPages}`, bx + boxW - 7, by + 5, '#9d91b5', 1, 'right');
+
+    // Typewriter-revealed wrapped lines
+    let remaining = shownText.length;
+    for (let i = 0; i < fullLines.length; i++) {
+      if (remaining <= 0) break;
+      const slice = fullLines[i].slice(0, remaining);
+      remaining -= fullLines[i].length + 1;
+      drawPixelText(ctx, slice, bx + textLeftPad, by + 16 + i * 9, '#f5ebd6', 1);
+    }
+
+    // Subtle animated footer cue
+    const blink = Math.floor(time * 4) % 2 === 0;
+    drawPixelText(
+      ctx,
+      visibleChars < cleanText.length ? '[E] SKIP' : '[E] MORE   [ESC] CLOSE',
+      bx + boxW - 7,
+      by + boxH - 11,
+      blink ? '#ffe073' : '#bfa86a',
+      1,
+      'right',
+    );
+
+    ctx.restore();
   }
 }

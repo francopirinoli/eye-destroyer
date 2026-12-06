@@ -3,6 +3,7 @@ import {
   BeholderVariantId,
   ROOM_INNER_H,
   ROOM_INNER_W,
+  SecretFloorId,
   TILE_SIZE,
   WALL_THICK_X,
   WALL_THICK_Y,
@@ -259,6 +260,31 @@ function bakeFloorTile(b: BiomePalette, variant: number): HTMLCanvasElement {
         ctx.fillStyle = '#fff5bd';
         ctx.fillRect(sx, sy, 1, 1);
       }
+    } else if (b.id === 'guildhall') {
+      // Secret Floor A Guildhall: Oak floorboards with brass tack inlays & heraldic floor seam!
+      ctx.fillStyle = b.floorCrack;
+      ctx.fillRect(1, 10, TILE_SIZE - 2, 1);
+      ctx.fillRect(1, 21, TILE_SIZE - 2, 1);
+      ctx.fillStyle = b.floorHighlight;
+      ctx.fillRect(2, 11, TILE_SIZE - 4, 1);
+      ctx.fillRect(2, 22, TILE_SIZE - 4, 1);
+      ctx.fillStyle = b.accentBright;
+      ctx.fillRect(4, 4, 2, 2);
+      ctx.fillRect(26, 4, 2, 2);
+      ctx.fillRect(4, 26, 2, 2);
+      ctx.fillRect(26, 26, 2, 2);
+    } else if (b.id === 'mindflayer_deep') {
+      // Secret Floor B Mind-Flayer Deep: Etched Illithid neural veins glowing teal-magenta!
+      ctx.fillStyle = '#183847';
+      ctx.fillRect(3, 15, 26, 2);
+      ctx.fillRect(15, 3, 2, 26);
+      ctx.fillStyle = b.accentBright;
+      ctx.fillRect(14, 14, 4, 4);
+      ctx.fillStyle = b.accentMid;
+      ctx.fillRect(7, 15, 2, 2);
+      ctx.fillRect(23, 15, 2, 2);
+      ctx.fillRect(15, 7, 2, 2);
+      ctx.fillRect(15, 23, 2, 2);
     } else {
       // Depth VIII Throne of the First Eye: Variant-themed royal stone & imperial diamond mosaic!
       ctx.fillStyle = b.clothDark ?? b.wallDark;
@@ -2491,13 +2517,21 @@ function bakeInteractiveHazards(b: BiomePalette): {
 
 const tilesetCache = new Map<string, BiomeTileset>();
 
-export function getBiomeTileset(level: number, variantId?: BeholderVariantId): BiomeTileset {
+export function getBiomeTileset(
+  level: number,
+  variantId?: BeholderVariantId,
+  secretFloorId?: SecretFloorId,
+): BiomeTileset {
   const idx = Math.min(BIOMES.length, Math.max(1, level));
-  const cacheKey = idx === BIOMES.length && variantId ? `${idx}_${variantId}` : String(idx);
+  const cacheKey = secretFloorId
+    ? `secret_${secretFloorId}`
+    : idx === BIOMES.length && variantId
+      ? `${idx}_${variantId}`
+      : String(idx);
   const cached = tilesetCache.get(cacheKey);
   if (cached) return cached;
 
-  const biome = getBiome(idx, variantId);
+  const biome = getBiome(idx, variantId, secretFloorId);
   const floorTiles = [0, 1, 2, 3, 4, 5].map((v) => bakeFloorTile(biome, v));
   const wallFrame = bakeWallFrame(biome);
   const rocks = [0, 1, 2].map((v) => bakeRockVariant(biome, v, false));

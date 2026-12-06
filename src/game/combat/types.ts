@@ -3,6 +3,7 @@ import { ParticleSystem } from '../../engine/particles';
 import { SeededRNG } from '../../engine/rng';
 import { LootPoolState } from '../dungeon';
 import {
+  AltarMachine,
   BeamEffect,
   FloorData,
   FriendlyMinion,
@@ -12,6 +13,8 @@ import {
   PlayerState,
   Projectile,
   RoomData,
+  RoomNpc,
+  SecretFloorId,
   TentacleRig,
 } from '../types';
 
@@ -47,8 +50,15 @@ export interface CombatContext {
   onVictory: () => void;
   onDescendFloor: () => void;
   onEnterPactRoom: () => void;
+  onEnterSecretFloor?: (secretId: SecretFloorId) => void;
   onTeleportBlink: () => void;
   onRequestEyeSwap?: (pedestal: Pedestal) => void;
+  onTalkNpc?: (npc: RoomNpc) => void;
+  onOpenShellGame?: (machine: AltarMachine) => void;
+  onOpenFortuneWheel?: (machine: AltarMachine) => void;
+  onOpenArcadeCabinet?: (machine: AltarMachine) => void;
+  onOpenPrizeCounter?: (machine: AltarMachine) => void;
+  onOpenDonationCoffer?: (machine: AltarMachine) => void;
 }
 
 export function showBanner(

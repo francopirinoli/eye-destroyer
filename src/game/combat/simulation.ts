@@ -1,3 +1,4 @@
+import { ENEMY_ARCHETYPES } from '../../content/enemies';
 import { angleBetween, clamp, dist } from '../../engine/math';
 import { getEffectiveDamageMult, getSynergyPower, getWarpSigilPairs, hasSynergy } from '../beholder';
 import {
@@ -8,6 +9,7 @@ import {
   ROOM_OFFSET_Y,
 } from '../types';
 import {
+  applyCalcifyOrPetrify,
   breakTile,
   damageEnemy,
   detonateBarrel,
@@ -358,23 +360,35 @@ function updateProjectiles(ctx: CombatContext, dt: number, chronoActive: boolean
       }
     }
 
-    // Gravity Well Vortex physics (Umbral Well): continuously pulls monsters inward & chips lightly!
+    // Gravity Well Vortex physics (Umbral Well): mass-weighted tactical herding + light chip!
     if (pr.gravityWell && pr.fromPlayer) {
       const gw = pr.gravityWell;
       gw.pulseTimer -= dt;
       const doPulse = gw.pulseTimer <= 0;
       if (doPulse) {
-        gw.pulseTimer = 0.35;
+        gw.pulseTimer = 0.38;
         ctx.particles.spawnShockwave(pr.x, pr.y, gw.pullRadius * 0.45, '#8c7aff', 0.18);
       }
       for (const e of ctx.room.enemies) {
         if (e.hp <= 0 || e.spawnTimer > 0 || e.submergeTimer > 0) continue;
         const d = dist(pr.x, pr.y, e.x, e.y);
-        if (d <= gw.pullRadius && d > 5) {
+        if (d <= gw.pullRadius && d > 7) {
           const pullAng = angleBetween(e.x, e.y, pr.x, pr.y);
-          const pullForce = (e.isBoss ? 55 : 230) * (1 - (d / gw.pullRadius) * 0.45);
-          e.vx += Math.cos(pullAng) * pullForce * dt * 4.5;
-          e.vy += Math.sin(pullAng) * pullForce * dt * 4.5;
+          const role = ENEMY_ARCHETYPES[e.kind]?.role ?? 'skirmisher';
+          const massResist = e.isBoss
+            ? 0.08
+            : e.isHero
+              ? 0.25
+              : role === 'heavy' || role === 'weird'
+                ? 0.3
+                : role === 'ranged'
+                  ? 0.62
+                  : role === 'skirmisher'
+                    ? 0.72
+                    : 1.0;
+          const pullForce = 135 * massResist * (1 - (d / gw.pullRadius) * 0.45);
+          e.vx += Math.cos(pullAng) * pullForce * dt * 3.0;
+          e.vy += Math.sin(pullAng) * pullForce * dt * 3.0;
         }
         if (doPulse && d <= gw.pullRadius * 0.56 + e.radius) {
           damageEnemy(ctx, e, pr.damage * 0.34, '#9b8aff', angleBetween(e.x, e.y, pr.x, pr.y), 10, 'gravity', pr.tier ?? 1);
@@ -537,7 +551,8 @@ function updateProjectiles(ctx: CombatContext, dt: number, chronoActive: boolean
         pr.vx = -pr.vx;
         pr.x = clamp(pr.x, ROOM_OFFSET_X + pr.radius, ROOM_OFFSET_X + ROOM_INNER_W - pr.radius);
         pr.bouncesLeft--;
-        pr.damage *= pr.bounceDmgScale ?? 1.15;
+        const bScale = Math.max(pr.bounceDmgScale ?? 1.15, p.stats.pinballIris && pr.fromPlayer ? 1.25 : 1.15);
+        pr.damage *= bScale;
         bounced = true;
       } else {
         hitWall = true;
@@ -550,7 +565,8 @@ function updateProjectiles(ctx: CombatContext, dt: number, chronoActive: boolean
         pr.vy = -pr.vy;
         pr.y = clamp(pr.y, ROOM_OFFSET_Y + pr.radius, ROOM_OFFSET_Y + ROOM_INNER_H - pr.radius);
         pr.bouncesLeft--;
-        pr.damage *= pr.bounceDmgScale ?? 1.15;
+        const bScale = Math.max(pr.bounceDmgScale ?? 1.15, p.stats.pinballIris && pr.fromPlayer ? 1.25 : 1.15);
+        pr.damage *= bScale;
         bounced = true;
       } else {
         hitWall = true;
@@ -949,8 +965,10 @@ function updateProjectiles(ctx: CombatContext, dt: number, chronoActive: boolean
               }
             }
           } else if (pr.eyeId === 'enthrall') {
-            if (!e.isBoss) {
-              e.charmedTimer = Math.max(e.charmedTimer, (pr.tier ?? 1) >= 2 ? 5.5 : 4.2);
+            if (!e.isBoss && !e.isHero && (e.charmImmunityTimer ?? 0) <= 0) {
+              const dur = (pr.tier ?? 1) >= 2 ? 4.8 : 3.8;
+              e.charmedTimer = Math.max(e.charmedTimer, dur);
+              e.charmImmunityTimer = dur + 4.0;
               ctx.particles.spawnText(e.x, e.y - 16, 'CHARMED!', '#ff85d4', 0.75);
               ctx.particles.spawnShockwave(e.x, e.y, 20, '#ff6ec7', 0.2);
             }
@@ -967,14 +985,8 @@ function updateProjectiles(ctx: CombatContext, dt: number, chronoActive: boolean
               tickTimer: 0,
             });
           } else if (pr.eyeId === 'ossuary') {
-            const addCalc = pr.tier && pr.tier >= 2 ? 52 : 34;
-            e.calcify = Math.min(100, e.calcify + (e.isBoss ? addCalc * 0.4 : addCalc));
-            if (e.calcify >= 100 && e.petrifiedTimer <= 0) {
-              e.petrifiedTimer = e.isBoss ? 1.2 : 2.8;
-              e.calcify = 0;
-              ctx.particles.spawnText(e.x, e.y - 16, 'PETRIFIED!', '#f0e6d2', 0.8);
-              ctx.particles.spawnShockwave(e.x, e.y, 24, '#e6dfd0', 0.22);
-            }
+            const addCalc = pr.tier && pr.tier >= 2 ? 48 : 34;
+            applyCalcifyOrPetrify(ctx, e, addCalc, false);
           } else if (pr.eyeId === 'amber') {
             if (hasSynergy(ctx.player, 'gilded_flare')) {
               e.igniteTimer = Math.max(e.igniteTimer, 2.5);
@@ -1121,6 +1133,11 @@ function updateBeamsAndPools(ctx: CombatContext, dt: number): void {
             hitPlayer(ctx, 1);
           }
         }
+      } else if (pool.kind === 'caltrop') {
+        if (!p.stats.trueLevitation && dist(pool.x, pool.y, p.x, p.y) <= pool.radius + p.radius - 3) {
+          p.tetherSlowTimer = Math.max(p.tetherSlowTimer ?? 0, 0.65);
+          hitPlayer(ctx, 1);
+        }
       } else if (!p.stats.trueLevitation) {
         if (dist(pool.x, pool.y, p.x, p.y) <= pool.radius + p.radius - 3) {
           hitPlayer(ctx, 1);
@@ -1185,6 +1202,13 @@ function updateBombs(ctx: CombatContext, dt: number): void {
 }
 
 export function updateCombat(ctx: CombatContext, isFiring: boolean, dt: number): void {
+  if ((ctx.player.quarterFrenzyTimer ?? 0) > 0) {
+    ctx.player.quarterFrenzyTimer = Math.max(0, (ctx.player.quarterFrenzyTimer ?? 0) - dt);
+  }
+  for (const m of ctx.room.machines) {
+    if (m.cooldown > 0) m.cooldown = Math.max(0, m.cooldown - dt);
+    if ((m.spinTimer ?? 0) > 0) m.spinTimer = Math.max(0, (m.spinTimer ?? 0) - dt);
+  }
   const chronoActive = ctx.player.centralLens === 'chronostasis' && ctx.player.centralActiveTimer > 0;
   const enemyDt = chronoActive ? dt * 0.2 : dt;
   updatePlayerDashEffects(ctx, dt);

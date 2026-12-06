@@ -81,6 +81,9 @@ export interface SerializedRunSave {
     currentGy: number;
     bossGx: number;
     bossGy: number;
+    secretFloorId?: FloorData['secretFloorId'];
+    returnToTier?: number;
+    guildBannersRemaining?: number;
     rooms: [string, RoomData][];
   };
   inPactRoom: boolean;
@@ -178,6 +181,9 @@ export function serializeActiveRun(state: ActiveRunSnapshot): SerializedRunSave 
       currentGy: floor.currentGy,
       bossGx: floor.bossGx,
       bossGy: floor.bossGy,
+      secretFloorId: floor.secretFloorId,
+      returnToTier: floor.returnToTier,
+      guildBannersRemaining: floor.guildBannersRemaining,
       rooms: Array.from(floor.rooms.entries()).map(([k, rm]) => [k, cloneJson(rm)]),
     },
     inPactRoom: state.inPactRoom,
@@ -259,11 +265,17 @@ export function deserializeActiveRun(raw: SerializedRunSave | null | undefined):
     currentGy: raw.floor.currentGy,
     bossGx: raw.floor.bossGx,
     bossGy: raw.floor.bossGy,
+    secretFloorId: raw.floor.secretFloorId,
+    returnToTier: raw.floor.returnToTier,
+    guildBannersRemaining: raw.floor.guildBannersRemaining,
   };
 
   const pClone = cloneJson(raw.player);
   const player: PlayerState = {
     ...pClone,
+    arcadeTickets: pClone.arcadeTickets ?? 0,
+    guildSeals: pClone.guildSeals ?? 0,
+    runPartiesSlain: pClone.runPartiesSlain ?? 0,
     vx: 0,
     vy: 0,
     invulnTimer: Math.max(0.6, pClone.invulnTimer ?? 0),
