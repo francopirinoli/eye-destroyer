@@ -1768,9 +1768,9 @@ function populateSpecialRoom(
 
     const corruptEye = rng.pick<EyeId>(['void', 'cinder', 'tempest', 'ossuary']);
     const pactRelic = pickRelicFromPool(rng, lootPool, true);
-    // High-stakes Pact Deals: 2 Blood Heart containers (4 half-hearts) for top-tier corrupted power!
-    room.pedestals.push(makePedestal(cx - 52, cy, 'eye', corruptEye, undefined, 4, rng));
-    room.pedestals.push(makePedestal(cx + 52, cy, 'relic', pactRelic, undefined, 4, rng));
+    // Pact Deals cost 1 Blood Heart container (2 half-hearts) for corrupted power!
+    room.pedestals.push(makePedestal(cx - 52, cy, 'eye', corruptEye, undefined, 2, rng));
+    room.pedestals.push(makePedestal(cx + 52, cy, 'relic', pactRelic, undefined, 2, rng));
   }
 }
 

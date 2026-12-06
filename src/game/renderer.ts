@@ -1977,9 +1977,10 @@ export class GameRenderer {
       ctx.strokeRect(px - 21.5, py + 12.5, 43, 10);
       drawPixelText(ctx, `${effPedPrice}T`, px, py + 14, player.stats.goldenToothCrown ? '#9effa8' : '#ffe073', 1, 'center');
     } else if (ped.priceHearts) {
+      const heartCost = Math.max(1, Math.round(ped.priceHearts / 2));
       const toothPact = player.greedScale ? ped.priceHearts * 5 : 0;
       const canGoldPact = player.greedScale && player.teeth >= toothPact;
-      const plaqueW = player.greedScale ? 64 : 52;
+      const plaqueW = player.greedScale ? 64 : heartCost > 1 ? 58 : 52;
       ctx.fillStyle = '#14060d';
       ctx.fillRect(px - plaqueW / 2, py + 12, plaqueW, 11);
       ctx.strokeStyle = canGoldPact ? '#e8b948' : '#a8293b';
@@ -1987,7 +1988,7 @@ export class GameRenderer {
       ctx.strokeRect(px - plaqueW / 2 + 0.5, py + 12.5, plaqueW - 1, 10);
       drawPixelText(
         ctx,
-        player.greedScale ? `${toothPact}T / -1H` : '-1 HEART',
+        player.greedScale ? `${toothPact}T / -${heartCost}H` : `-${heartCost} HEART${heartCost > 1 ? 'S' : ''}`,
         px,
         py + 14,
         canGoldPact ? '#ffe073' : '#ff6373',

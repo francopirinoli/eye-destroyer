@@ -3276,6 +3276,22 @@ function auditV4Phase3BlackLochAndNpcs(): AuditAssertionResult[] {
     if (secretRoom?.npc?.id !== 'grisk') failures.push(`secretNpc=${secretRoom?.npc?.id}`);
     if (altarRoom?.npc?.id !== 'tink') failures.push(`altarNpc=${altarRoom?.npc?.id}`);
     if (pactRoom.npc?.id !== 'vaelora') failures.push(`pactNpc=${pactRoom.npc?.id}`);
+    if (pactRoom.pedestals.some((ped) => ped.priceHearts !== 2)) {
+      failures.push(`pactCost=${pactRoom.pedestals.map((ped) => ped.priceHearts).join(',')}`);
+    }
+    // Verify a 1-Red-Heart + Astral-Heart Beholder (e.g. Blind Oracle) can cleanly take a -1 Heart Pact deal!
+    const { ctx: cPact } = createTestContext('oracle', 1, 'PACT-1HEART-TEST');
+    cPact.room = pactRoom;
+    cPact.player.maxRedHp = 2;
+    cPact.player.redHp = 2;
+    cPact.player.astralHp = 6;
+    const targetPed = pactRoom.pedestals[0];
+    cPact.player.x = targetPed.x;
+    cPact.player.y = targetPed.y;
+    updatePickupsAndPedestals(cPact, 0.05);
+    if (!targetPed.taken || cPact.player.maxRedHp !== 0 || cPact.player.astralHp !== 6) {
+      failures.push(`pactOracle1H(taken=${targetPed.taken},maxRed=${cPact.player.maxRedHp})`);
+    }
 
     // Verify [E] interactRoomFeature fires onTalkNpc cleanly when player approaches Barnaby!
     const { ctx } = createTestContext('oculus', 1, 'NPC-TALK-TEST');
