@@ -909,6 +909,17 @@ export function pickArcadeRelicFromPool(rng: SeededRNG, pool: LootPoolState): st
   return chosen;
 }
 
+/** Picks an unseen Isaac-style Underdark Feast (+1 Max Blood Heart) relic; falls back to normal relics once all 6 have been seen. */
+export function pickFoodRelicFromPool(rng: SeededRNG, pool: LootPoolState): string {
+  const unseenFood = RELICS.filter((r) => r.isFood && !pool.seenRelics.has(r.id));
+  if (unseenFood.length > 0) {
+    const chosen = rng.pick(unseenFood).id;
+    pool.seenRelics.add(chosen);
+    return chosen;
+  }
+  return pickRelicFromPool(rng, pool, false);
+}
+
 /** Populates (or restocks!) Morgath's Black Market consumables & pedestals, scaling with Spire Treasury unlocks! */
 export function populateShopMerchandise(
   room: RoomData,

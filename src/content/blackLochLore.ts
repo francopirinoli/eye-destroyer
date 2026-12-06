@@ -105,4 +105,10 @@ export const BLACK_LOCH_RELIC_LORE: Record<string, string> = {
   vault_lord_signet: 'Heavy gold signet forged from five hundred donated Teeth—Morgath bows on sight.',
   bounty_hunters_monocle: "Plucked from High Commander Aldric's helm—every bounty mark in Black Loch gleams gold through its lens.",
   illithid_crown: 'Woven from Xyrath’s telepathic tendrils; its alien whispers guide every fifth gaze straight into trembling minds.',
+  rothe_steak: 'Seared over Tier IV smelter-coals; a staple hearty cut for hungry Spire tyrants.',
+  glowcap_stew: 'Simmered by Svirfneblin cooks with bioluminescent caps—makes your eyestalks hum with vigor.',
+  loch_eel_pie: 'Flaky crust stuffed with smoked lake-eel; Barnaby swears he once traded three teeth for a single slice.',
+  cave_fisher_broth: 'Rich salted marrow prized across Black Loch for mending cracked carapaces and tired stalks.',
+  pickled_tadpole: 'Bobbing gently in glowing salt-brine; mildly psionic and surprisingly crunchy.',
+  duergar_iron_ration: 'Stamped with forge-guild wax—tough enough to chip a goblin’s fang, yet packs enough grit to outlast a siege.',
 };

@@ -11,6 +11,7 @@ import {
   makePedestal,
   makePickup,
   pickEyeFromPool,
+  pickFoodRelicFromPool,
   pickRelicFromPool,
   pickScrollFromPool,
   unlockGuildhallBossDoor,
@@ -2213,7 +2214,10 @@ export function onEnemyKilled(ctx: CombatContext, enemy: Enemy, sourceEye?: EyeI
         const eyeId = pickEyeFromPool(ctx.rng, ctx.lootPool, true);
         ctx.room.pedestals.push(makePedestal(cx - 44, cy + 12, 'eye', eyeId, undefined, undefined, ctx.rng));
       } else {
-        const relicId = pickRelicFromPool(ctx.rng, ctx.lootPool, false);
+        // Isaac-style Boss Pool: 45% chance for a hearty Underdark Feast (+1 Max Blood Heart) to fuel Pact Shrines!
+        const relicId = ctx.rng.chance(0.45)
+          ? pickFoodRelicFromPool(ctx.rng, ctx.lootPool)
+          : pickRelicFromPool(ctx.rng, ctx.lootPool, false);
         ctx.room.pedestals.push(makePedestal(cx - 44, cy + 12, 'relic', relicId, undefined, undefined, ctx.rng));
       }
       ctx.room.pickups.push(makePickup('half_heart', cx + 46, cy + 14, 0, 0, undefined, undefined, ctx.rng));

@@ -1303,6 +1303,144 @@ function buildRelicSprites(): Record<string, HTMLCanvasElement> {
     { K: INK, m: '#8c2485', p: '#e85ce0', c: '#4ff2dc', w: '#ffffff' },
   );
 
+  // 54. Charred Rothé Steak (FEAST) — Bone-in seared crimson steak with grill char & sizzling steam
+  relics.rothe_steak = bake(
+    [
+      '....s....s......',
+      '...s......s.....',
+      '.....KKKKKK.....',
+      '...KKrrrrrrKK...',
+      '..KrrffrrddrrK..',
+      '.KrrfwwfdrddrrK.',
+      'KrrrfwKfdrddrrrK',
+      'KrrrrffrrrddrrrK',
+      'KrrrrrrddrrrrrrK',
+      'KddrrrrddrrrrddK',
+      '.KdddrrrrrrdddK.',
+      '..KddddddddddK..',
+      '...KKddddddKK...',
+      '.....KKKKKK.....',
+      '................',
+      '................',
+    ],
+    { K: INK, r: '#d9483b', d: '#7a221d', f: '#ffb59c', w: '#f5eedc', s: '#d9d4e3' },
+  );
+
+  // 55. Deep-Mushroom Stew (FEAST) — Carved stone bowl filled with glowing emerald-cyan glowcap stew
+  relics.glowcap_stew = bake(
+    [
+      '.....s....s.....',
+      '......s..s......',
+      '....KKccccKK....',
+      '...KcggwwggcK...',
+      '..KggggccggggK..',
+      '.KbbbbbbbbbbbbK.',
+      'KbbggggccggggbbK',
+      'KbbgggwwwwgggbbK',
+      'KbbddddddddddbbK',
+      '.KbbddddddddbbK.',
+      '.KbbbddddddbbbK.',
+      '..KbbbbbbbbbbK..',
+      '...KKbbbbbbKK...',
+      '.....KKKKKK.....',
+      '................',
+      '................',
+    ],
+    { K: INK, c: '#78f5c2', g: '#36c98e', w: '#ebfff6', b: '#6e5c78', d: '#3d3147', s: '#b5ffe0' },
+  );
+
+  // 56. Black Loch Eel Pie (FEAST) — Flaky golden-brown meat pie in a tin with warm crust vents
+  relics.loch_eel_pie = bake(
+    [
+      '.....m....m.....',
+      '....m......m....',
+      '....KKKKKKKK....',
+      '..KKyyyyyyyyKK..',
+      '.KyyggyyyyggyyK.',
+      'KyygddgyygddgyyK',
+      'KyyggggyyggggyyK',
+      'KggggggggggggggK',
+      'KddddddddddddddK',
+      'KttttttttttttttK',
+      '.KttssssssssstK.',
+      '.KttssssssssstK.',
+      '..KttttttttttK..',
+      '...KKKKKKKKKK...',
+      '................',
+      '................',
+    ],
+    { K: INK, y: '#ffe08a', g: '#d99138', d: '#8a4c1a', t: '#8f9eb3', s: '#525f73', m: '#f0e8ff' },
+  );
+
+  // 57. Cave-Fisher Marrow (FEAST) — Cracked ivory marrow bone steeped in a steaming copper mug
+  relics.cave_fisher_broth = bake(
+    [
+      '........s..s....',
+      '....KK.s........',
+      '...KwwK.........',
+      '..KwbbwKKKKK....',
+      '...KwbKccccwK...',
+      '...KwwccccccwKK.',
+      '..KggggggggggKgK',
+      '..KgddccccddgKgK',
+      '..KgddddddddgKgK',
+      '..KgddddddddgKgK',
+      '..KgddddddddKKgK',
+      '..KgddddddddgKK.',
+      '..KggggggggggK..',
+      '...KddddddddK...',
+      '....KKKKKKKK....',
+      '................',
+    ],
+    { K: INK, w: '#f5efe1', b: '#c2b69f', c: '#99e6ff', g: '#d48244', d: '#7d3e1e', s: '#d6f4ff' },
+  );
+
+  // 58. Pickled Brine-Tadpole (FEAST) — Corked apothecary jar of glowing brine with a curled tadpole
+  relics.pickled_tadpole = bake(
+    [
+      '.....KKKKKK.....',
+      '.....KbbbbK.....',
+      '.....KddddK.....',
+      '....KggggggK....',
+      '...KgwwwwwwgK...',
+      '..KgwccccccwgK..',
+      '..KgwcKppKcwgK..',
+      '..KgwcKpwKcwgK..',
+      '..KgwccKKpcwgK..',
+      '..KgwccccpcwgK..',
+      '..KgwcccppcwgK..',
+      '..KgwccccccwgK..',
+      '...KgccccccgK...',
+      '...KggggggggK...',
+      '....KKKKKKKK....',
+      '................',
+    ],
+    { K: INK, b: '#b8834d', d: '#734a22', g: '#9cc2d9', w: '#e8fbff', c: '#5ec9f2', p: '#c77dff' },
+  );
+
+  // 59. Duergar Iron Ration (FEAST) — Riveted iron ration box with spiced jerky & golden hardtack
+  relics.duergar_iron_ration = bake(
+    [
+      '................',
+      '..KKKKKKKKKKKK..',
+      '.KssggggggggssK.',
+      '.KsKyyyyyrrrsKK.',
+      'KssKyybyyrrrrssK',
+      'KssKyyyyyrrrrssK',
+      'KssKyybyyrdrrssK',
+      'KssKyyyyyrrrrssK',
+      'KddKKKKKKKKKKddK',
+      'KddddssddssddddK',
+      'KddddddddddddddK',
+      'KddssddddddssddK',
+      '.KddddddddddddK.',
+      '..KKKKKKKKKKKK..',
+      '................',
+      '................',
+    ],
+    { K: INK, s: '#9aa8bd', d: '#4f596b', g: '#c9b385', y: '#f0d592', b: '#b8944f', r: '#b83b32' },
+  );
+
   return relics;
 }
 

@@ -10,6 +10,7 @@ export interface RelicDefinition {
   pactOnly?: boolean;
   arcadeOnly?: boolean;
   secretOnly?: boolean;
+  isFood?: boolean;
   apply: (player: PlayerState) => void;
 }
 
@@ -486,15 +487,11 @@ export const RELICS: RelicDefinition[] = [
   {
     id: 'vanguard_aegis',
     name: 'Bulwark Shock',
-    subtitle: 'PACT: Ending a dash emits a 38px bullet-vaporizing pulse (-1 Max Blood Heart, +1 Astral Heart)',
+    subtitle: 'PACT: Ending a dash emits a 38px bullet-vaporizing pulse (+1 Astral Heart)',
     color: '#ffd54f',
     pactOnly: true,
     apply: (p) => {
       p.stats.vanguardAegis = true;
-      if (p.maxRedHp > 2) {
-        p.maxRedHp -= 2;
-        p.redHp = Math.min(p.redHp, p.maxRedHp);
-      }
       p.astralHp = Math.min(12, p.astralHp + 2);
     },
   },
@@ -580,6 +577,83 @@ export const RELICS: RelicDefinition[] = [
       p.stats.illithidCrown = true;
       p.stats.damageMult *= 1.18;
       p.stats.fireRateMult *= 1.15;
+    },
+  },
+  // =========================================================================
+  // 6 NEW ISAAC-STYLE UNDERDARK FEAST HP-UP RELICS (59 TOTAL!)
+  // =========================================================================
+  {
+    id: 'rothe_steak',
+    name: 'Charred Rothé Steak',
+    subtitle: 'FEAST: +1 Max Blood Heart, Full Red Heal & +8% Ocular Power',
+    color: '#ff785a',
+    isFood: true,
+    apply: (p) => {
+      p.maxRedHp += 2;
+      p.redHp = p.maxRedHp;
+      p.stats.damageMult *= 1.08;
+    },
+  },
+  {
+    id: 'glowcap_stew',
+    name: 'Deep-Mushroom Stew',
+    subtitle: 'FEAST: +1 Max Blood Heart, Heals 1 Heart & +8% Move Speed',
+    color: '#78f0a8',
+    isFood: true,
+    apply: (p) => {
+      p.maxRedHp += 2;
+      p.redHp = Math.min(p.maxRedHp, p.redHp + 2);
+      p.stats.speed *= 1.08;
+    },
+  },
+  {
+    id: 'loch_eel_pie',
+    name: 'Black Loch Eel Pie',
+    subtitle: 'FEAST: +1 Max Blood Heart, Heals 1 Heart & +10% Blink Rate',
+    color: '#f2b857',
+    isFood: true,
+    apply: (p) => {
+      p.maxRedHp += 2;
+      p.redHp = Math.min(p.maxRedHp, p.redHp + 2);
+      p.stats.fireRateMult *= 1.1;
+    },
+  },
+  {
+    id: 'cave_fisher_broth',
+    name: 'Cave-Fisher Marrow',
+    subtitle: 'FEAST: +1 Max Blood Heart, Heals 1 Heart & +15% Gaze Reach',
+    color: '#99d9ff',
+    isFood: true,
+    apply: (p) => {
+      p.maxRedHp += 2;
+      p.redHp = Math.min(p.maxRedHp, p.redHp + 2);
+      p.stats.rangeMult *= 1.15;
+    },
+  },
+  {
+    id: 'pickled_tadpole',
+    name: 'Pickled Brine-Tadpole',
+    subtitle: 'FEAST: +1 Max Blood Heart, +1 Astral Heart & +1 Luck',
+    color: '#8cd4ff',
+    isFood: true,
+    apply: (p) => {
+      p.maxRedHp += 2;
+      p.redHp = Math.min(p.maxRedHp, p.redHp + 2);
+      p.astralHp = Math.min(12, p.astralHp + 2);
+      p.stats.luck += 1;
+    },
+  },
+  {
+    id: 'duergar_iron_ration',
+    name: 'Duergar Iron Ration',
+    subtitle: 'FEAST: +1 Max Blood Heart, +1 Bone Armor & +1 Bomb',
+    color: '#e6cf9e',
+    isFood: true,
+    apply: (p) => {
+      p.maxRedHp += 2;
+      p.redHp = Math.min(p.maxRedHp, p.redHp + 2);
+      p.boneArmor = Math.min(6, p.boneArmor + 1);
+      p.bombs += 1;
     },
   },
 ];

@@ -247,6 +247,14 @@ export function deserializeActiveRun(raw: SerializedRunSave | null | undefined):
         }
       }
     }
+    // Normalize any legacy saved Pact pedestals back to 1 Red Heart (2 half-hearts)
+    if (Array.isArray(restoredRoom.pedestals)) {
+      for (const ped of restoredRoom.pedestals) {
+        if (ped.priceHearts && ped.priceHearts > 2) {
+          ped.priceHearts = 2;
+        }
+      }
+    }
     rooms.set(key, restoredRoom);
   }
 
@@ -307,13 +315,22 @@ export function deserializeActiveRun(raw: SerializedRunSave | null | undefined):
     seenLenses: new Set<CentralLensId>(Array.isArray(raw.lootPool?.seenLenses) ? raw.lootPool.seenLenses : []),
   };
 
+  const restoredPactRoom = raw.pactRoom ? cloneJson(raw.pactRoom) : null;
+  if (restoredPactRoom && Array.isArray(restoredPactRoom.pedestals)) {
+    for (const ped of restoredPactRoom.pedestals) {
+      if (ped.priceHearts && ped.priceHearts > 2) {
+        ped.priceHearts = 2;
+      }
+    }
+  }
+
   return {
     rng,
     lootPool,
     player,
     floor,
-    inPactRoom: Boolean(raw.inPactRoom && raw.pactRoom),
-    pactRoom: raw.pactRoom ? cloneJson(raw.pactRoom) : null,
+    inPactRoom: Boolean(raw.inPactRoom && restoredPactRoom),
+    pactRoom: restoredPactRoom,
     pactReturnGx: Number.isFinite(raw.pactReturnGx) ? raw.pactReturnGx : floor.currentGx,
     pactReturnGy: Number.isFinite(raw.pactReturnGy) ? raw.pactReturnGy : floor.currentGy,
     kills: Math.max(0, raw.kills ?? 0),

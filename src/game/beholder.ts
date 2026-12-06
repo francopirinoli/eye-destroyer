@@ -497,6 +497,83 @@ export function swapSlots(player: PlayerState, slotA: number, slotB: number): vo
   reportWheelProgression(player);
 }
 
+export interface FusableWheelPair {
+  eyeId: EyeId;
+  slotA: number;
+  slotB: number;
+  tierA: 1 | 2 | 3;
+  tierB: 1 | 2 | 3;
+  nextTier: 2 | 3;
+}
+
+/** Returns true when two distinct sockets on the wheel hold matching Eye Stalks that can fuse (max tier < 3). */
+export function canFuseWheelSlots(player: PlayerState, slotA: number, slotB: number): boolean {
+  if (slotA < 0 || slotA >= 8 || slotB < 0 || slotB >= 8 || slotA === slotB) return false;
+  const a = player.slots[slotA];
+  const b = player.slots[slotB];
+  if (!a || !b || a.id !== b.id) return false;
+  return Math.max(a.tier, b.tier) < 3;
+}
+
+/** Lists all fusable duplicate Eye Stalk pairs currently mounted on the 8-stalk wheel. */
+export function findFusableWheelPairs(player: PlayerState): FusableWheelPair[] {
+  const byEye = new Map<EyeId, Array<{ slot: number; tier: 1 | 2 | 3 }>>();
+  for (let i = 0; i < 8; i++) {
+    const s = player.slots[i];
+    if (!s || s.tier >= 3) continue;
+    const list = byEye.get(s.id) ?? [];
+    list.push({ slot: i, tier: s.tier });
+    byEye.set(s.id, list);
+  }
+  const pairs: FusableWheelPair[] = [];
+  for (const [eyeId, list] of byEye.entries()) {
+    if (list.length < 2) continue;
+    // Prefer higher-tier socket first so fusing preserves the strongest socket slot
+    list.sort((x, y) => y.tier - x.tier || x.slot - y.slot);
+    for (let i = 0; i + 1 < list.length; i += 2) {
+      const a = list[i];
+      const b = list[i + 1];
+      const nextTier = Math.min(3, Math.max(a.tier, b.tier) + 1) as 2 | 3;
+      pairs.push({
+        eyeId,
+        slotA: a.slot,
+        slotB: b.slot,
+        tierA: a.tier,
+        tierB: b.tier,
+        nextTier,
+      });
+    }
+  }
+  return pairs;
+}
+
+/**
+ * Fuses two matching duplicate Eye Stalks directly on the 8-stalk wheel:
+ * promotes `keepSlot` by +1 Tier (up to Tier III), frees `consumeSlot`, and refreshes synergies & unlocks.
+ */
+export function fuseWheelSlots(
+  player: PlayerState,
+  keepSlot: number,
+  consumeSlot: number,
+): { ok: boolean; eyeId?: EyeId; newTier?: 2 | 3; title?: string } {
+  if (!canFuseWheelSlots(player, keepSlot, consumeSlot)) return { ok: false };
+  const keep = player.slots[keepSlot]!;
+  const consume = player.slots[consumeSlot]!;
+  const newTier = Math.min(3, Math.max(keep.tier, consume.tier) + 1) as 2 | 3;
+  keep.tier = newTier;
+  keep.graftFlash = 1.4;
+  player.slots[consumeSlot] = null;
+  player.synergies = evaluateSynergies(player.slots, player.crossWheelSynergies);
+  reportWheelProgression(player);
+  const def = EYE_DEFINITIONS[keep.id];
+  return {
+    ok: true,
+    eyeId: keep.id,
+    newTier,
+    title: `FUSED: ${def.tierNames[newTier - 1]} (T${newTier})`,
+  };
+}
+
 export function acquireRelic(player: PlayerState, relicId: string): string | null {
   const def = RELIC_BY_ID[relicId];
   if (!def) return null;

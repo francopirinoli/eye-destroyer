@@ -1683,16 +1683,20 @@ export function updatePickupsAndPedestals(ctx: CombatContext, dt: number): void 
         const pactToothCost = ped.priceHearts * 5;
         if (p.greedScale && p.teeth >= pactToothCost) {
           p.teeth -= pactToothCost;
+          ped.priceHearts = undefined;
           p.runPactDeals += 1;
           progression.recordEvent({ type: 'pact_deal_taken', runPactDeals: p.runPactDeals, variantId: p.variantId });
           ctx.particles.spawnText(ped.x, ped.y - 26, `PAID ${pactToothCost}T PACT!`, '#ffd54f', 0.9);
         } else {
           if (p.maxRedHp < ped.priceHearts) continue;
           if (p.maxRedHp - ped.priceHearts <= 0 && p.astralHp <= 0) continue;
+          const paidHearts = Math.max(1, Math.round(ped.priceHearts / 2));
           p.maxRedHp -= ped.priceHearts;
           p.redHp = Math.min(p.redHp, p.maxRedHp);
+          ped.priceHearts = undefined;
           p.runPactDeals += 1;
           progression.recordEvent({ type: 'pact_deal_taken', runPactDeals: p.runPactDeals, variantId: p.variantId });
+          ctx.particles.spawnText(ped.x, ped.y - 26, `-${paidHearts} HEART PACT!`, '#ff6373', 0.9);
         }
       }
       if (effPedPrice) {

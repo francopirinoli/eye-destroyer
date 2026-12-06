@@ -1,4 +1,5 @@
 import { getEnemyAtlas } from '../art/enemiesArt';
+import { getItemAtlas } from '../art/items';
 import { getNpcAtlas } from '../art/npcsArt';
 import { getBiome, SECRET_BIOMES } from '../art/palette';
 import { getBiomeTileset } from '../art/tileset';
@@ -26,10 +27,13 @@ import { ParticleSystem } from '../engine/particles';
 import { SeededRNG } from '../engine/rng';
 import {
   acquireRelic,
+  canFuseWheelSlots,
   createEquippedEye,
   createInitialPlayer,
   damagePlayer,
   equipCentralLens,
+  findFusableWheelPairs,
+  fuseWheelSlots,
   getEffectiveDamageMult,
   getEffectiveDashCooldown,
   getEffectiveDashDistance,
@@ -435,6 +439,43 @@ function runCoreRegressionTests(): AuditAssertionResult[] {
     });
   }
 
+  // 2.5. Ocular Wheel Duplicate Eye Fusion (merging duplicate stalks directly inside the [TAB] wheel!)
+  {
+    const { ctx } = createTestContext('cindermaw');
+    // Reproduce exact twin-stalk build: Rime (Slot 0) flanked by twin T1 Cinder Slits (Slots 1 & 7)
+    ctx.player.slots = Array(8).fill(null);
+    ctx.player.slots[0] = createEquippedEye('rime', 1);
+    ctx.player.slots[1] = createEquippedEye('cinder', 1);
+    ctx.player.slots[7] = createEquippedEye('cinder', 1);
+    ctx.player.synergies = evaluateSynergies(ctx.player.slots, ctx.player.crossWheelSynergies);
+
+    const pairsBefore = findFusableWheelPairs(ctx.player);
+    const canFuseInit = pairsBefore.length === 1 && canFuseWheelSlots(ctx.player, 1, 7);
+    const fuseRes = fuseWheelSlots(ctx.player, 1, 7);
+    const afterFuseOk =
+      fuseRes.ok &&
+      fuseRes.newTier === 2 &&
+      ctx.player.slots[1]?.id === 'cinder' &&
+      ctx.player.slots[1]?.tier === 2 &&
+      ctx.player.slots[7] === null &&
+      findFusableWheelPairs(ctx.player).length === 0 &&
+      ctx.player.synergies.some((s) => s.id === 'thermal_shock');
+
+    // Add another T1 Cinder Slit -> fuses T2 + T1 into T3, and T3 cannot fuse further!
+    ctx.player.slots[7] = createEquippedEye('cinder', 1);
+    const fuseT3 = fuseWheelSlots(ctx.player, 1, 7);
+    ctx.player.slots[7] = createEquippedEye('cinder', 1);
+    const blockedAtT3 = !canFuseWheelSlots(ctx.player, 1, 7) && !fuseWheelSlots(ctx.player, 1, 7).ok;
+
+    out.push({
+      id: 'wheel_duplicate_eye_fusion',
+      category: 'core',
+      label: 'Ocular Wheel merges duplicate Eye Stalks (T1+T1→T2, T2+T1→T3) & frees socket',
+      passed: canFuseInit && afterFuseOk && fuseT3.ok && fuseT3.newTier === 3 && blockedAtT3,
+      detail: `initPairs=${pairsBefore.length}, t2Ok=${afterFuseOk}, t3=${fuseT3.newTier}, blockedAtT3=${blockedAtT3}`,
+    });
+  }
+
   // 3. Lit Brazier Touch + Detonation Symmetry
   {
     const { ctx } = createTestContext('oculus');
@@ -818,6 +859,10 @@ function auditRelics(): AuditAssertionResult[] {
       const keysBefore = ctx.player.keys;
       const bombsBefore = ctx.player.bombs;
       const armorBefore = ctx.player.boneArmor;
+      const maxRedBefore = ctx.player.maxRedHp;
+      const astralBefore = ctx.player.astralHp;
+      const speedBefore = ctx.player.stats.speed;
+      const luckBefore = ctx.player.stats.luck;
 
       acquireRelic(ctx.player, relic.id);
       const d = createDummyEnemy(501, ctx.player.x + 84, ctx.player.y - 9, 5000, false);
@@ -995,7 +1040,8 @@ function auditRelics(): AuditAssertionResult[] {
           ctx.player.kineticReloadWindow > 0 &&
           getEffectiveDamageMult(ctx.player) >= 1.34;
       } else if (relic.id === 'vanguard_aegis') {
-        const pactHeartsOk = ctx.player.maxRedHp === 4 && ctx.player.astralHp >= 4;
+        // Pact pedestal itself charges -1 Heart; Bulwark Shock's apply() must NOT double-drain maxRedHp!
+        const pactHeartsOk = ctx.player.maxRedHp === maxRedBefore && ctx.player.astralHp >= astralBefore + 2;
         triggerPlayerDash(ctx, 1, 0);
         const neutral = makeNeutralInput(ctx.player.x + 80, ctx.player.y);
         for (let k = 0; k < 9; k++) {
@@ -1009,6 +1055,19 @@ function auditRelics(): AuditAssertionResult[] {
           updateCombat(ctx, false, 1 / 60);
         }
         behaviorOk = pactHeartsOk && ctx.projectiles.every((pr) => pr.fromPlayer);
+      } else if (relic.isFood) {
+        const hpUpOk = ctx.player.maxRedHp === maxRedBefore + 2;
+        if (relic.id === 'rothe_steak') behaviorOk = hpUpOk && ctx.player.stats.damageMult >= 1.07;
+        else if (relic.id === 'glowcap_stew') behaviorOk = hpUpOk && ctx.player.stats.speed > speedBefore * 1.06;
+        else if (relic.id === 'loch_eel_pie') behaviorOk = hpUpOk && ctx.player.stats.fireRateMult >= 1.09;
+        else if (relic.id === 'cave_fisher_broth') behaviorOk = hpUpOk && ctx.player.stats.rangeMult >= 1.14;
+        else if (relic.id === 'pickled_tadpole') {
+          behaviorOk = hpUpOk && ctx.player.astralHp >= astralBefore + 2 && ctx.player.stats.luck === luckBefore + 1;
+        } else if (relic.id === 'duergar_iron_ration') {
+          behaviorOk = hpUpOk && ctx.player.boneArmor === armorBefore + 1 && ctx.player.bombs === bombsBefore + 1;
+        } else {
+          behaviorOk = hpUpOk;
+        }
       } else {
         stepSimulation(ctx, 1.5, true, [{ enemy: d, x: d.x, y: d.y }], 1 / 60, 0);
       }
@@ -3292,6 +3351,17 @@ function auditV4Phase3BlackLochAndNpcs(): AuditAssertionResult[] {
     if (!targetPed.taken || cPact.player.maxRedHp !== 0 || cPact.player.astralHp !== 6) {
       failures.push(`pactOracle1H(taken=${targetPed.taken},maxRed=${cPact.player.maxRedHp})`);
     }
+    // Verify buying Bulwark Shock (vanguard_aegis) from a -1 Heart Pact pedestal deducts strictly 1 Red Heart (never 2!)
+    const { ctx: cVanguard } = createTestContext('oculus', 1, 'PACT-VANGUARD-1H');
+    cVanguard.player.maxRedHp = 6;
+    cVanguard.player.redHp = 6;
+    cVanguard.player.astralHp = 2;
+    const vPed = makePedestal(cVanguard.player.x, cVanguard.player.y, 'relic', 'vanguard_aegis', undefined, 2, cVanguard.rng);
+    cVanguard.room.pedestals = [vPed];
+    updatePickupsAndPedestals(cVanguard, 0.05);
+    if (!vPed.taken || cVanguard.player.maxRedHp !== 4 || cVanguard.player.astralHp !== 4) {
+      failures.push(`pactVanguard1H(taken=${vPed.taken},maxRed=${cVanguard.player.maxRedHp},ast=${cVanguard.player.astralHp})`);
+    }
 
     // Verify [E] interactRoomFeature fires onTalkNpc cleanly when player approaches Barnaby!
     const { ctx } = createTestContext('oculus', 1, 'NPC-TALK-TEST');
@@ -4272,7 +4342,13 @@ function simulateEightTierEconomyAndDpsTelemetry(): {
 
   // End-to-end v4.0 completeness matrix (all 7 phases accounted for!)
   const matrixFailures: string[] = [];
-  if (RELICS.length !== 53) matrixFailures.push(`relics=${RELICS.length}`);
+  const itemAtlas = getItemAtlas();
+  if (RELICS.length !== 59) matrixFailures.push(`relics=${RELICS.length}`);
+  const foodRelics = RELICS.filter((r) => r.isFood);
+  if (foodRelics.length !== 6) matrixFailures.push(`foodRelics=${foodRelics.length}`);
+  for (const r of RELICS) {
+    if (!itemAtlas.relics[r.id]) matrixFailures.push(`relicArt(${r.id})`);
+  }
   if (UNLOCK_DEFINITIONS.length !== 60) matrixFailures.push(`unlocks=${UNLOCK_DEFINITIONS.length}`);
   if (ALL_NPC_IDS.length !== 5) matrixFailures.push(`npcs=${ALL_NPC_IDS.length}`);
   if (ALL_ARCADE_GAMES.length !== 6) matrixFailures.push(`arcadeGames=${ALL_ARCADE_GAMES.length}`);
@@ -4289,11 +4365,11 @@ function simulateEightTierEconomyAndDpsTelemetry(): {
   assertions.push({
     id: 'v4_end_to_end_feature_matrix',
     category: 'core',
-    label: 'v4.0 Complete Feature Matrix (53 Relics, 60 Secrets, 5 NPCs, 6 Arcade Games, 7 Special Interiors, 2 Secret Bosses)',
+    label: 'v4.0 Complete Feature Matrix (59 Relics incl. 6 Feasts, 60 Secrets, 5 NPCs, 6 Arcade Games, 7 Interiors, 2 Secret Bosses)',
     passed: matrixFailures.length === 0,
     detail:
       matrixFailures.length === 0
-        ? '53 Relics · 60 Secrets · 5 NPCs · 6 Arcade CRT Games · 6 Treasury Milestones · 7 Custom Interiors · 2 Secret Floors verified'
+        ? '59 Relics (6 Feasts) · 60 Secrets · 5 NPCs · 6 Arcade CRT Games · 6 Treasury Milestones · 7 Custom Interiors · 2 Secret Floors verified'
         : `FAILED: ${matrixFailures.join(', ')}`,
   });
 

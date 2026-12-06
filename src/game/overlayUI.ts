@@ -18,6 +18,9 @@ import { SeededRNG } from '../engine/rng';
 import { ArcadeGameResult } from './arcadeMinigames';
 import { ArcadePrizeId } from './casino';
 import {
+  canFuseWheelSlots,
+  findFusableWheelPairs,
+  fuseWheelSlots,
   getEffectiveDamageMult,
   getEffectiveFireRateMult,
   getEffectiveShopPrice,
@@ -1721,6 +1724,26 @@ export class OverlayUI {
       })
       .join('');
 
+    let fuseActionHtml = '';
+    if (p && slotIndex !== undefined && tier < 3) {
+      const partnerSlot = p.slots.findIndex((s, idx) => idx !== slotIndex && canFuseWheelSlots(p, slotIndex, idx));
+      if (partnerSlot !== -1) {
+        const partnerTier = p.slots[partnerSlot]!.tier;
+        const nextTier = Math.min(3, Math.max(tier, partnerTier) + 1) as 2 | 3;
+        fuseActionHtml = `
+          <div class="inspect-fuse-box">
+            <div class="inspect-fuse-text">
+              <strong>&#9889; DUPLICATE STALK DETECTED (STALK ${partnerSlot + 1})</strong>
+              <span>Merge Stalk ${slotIndex + 1} &amp; Stalk ${partnerSlot + 1} into <strong>${def.tierNames[nextTier - 1]} (T${nextTier})</strong> and free 1 socket.</span>
+            </div>
+            <button type="button" class="rpg-btn tiny primary wheel-fuse-btn" data-fuse-keep="${slotIndex}" data-fuse-consume="${partnerSlot}">
+              &#9889; FUSE &rarr; T${nextTier}
+            </button>
+          </div>
+        `;
+      }
+    }
+
     return `
       <div class="inspect-head">
         <img class="pixel-icon-img inspect-icon" src="${getEyeOrbDataUrl(eyeId)}" alt="" width="38" height="38" />
@@ -1729,6 +1752,7 @@ export class OverlayUI {
           <small>${def.archetype.toUpperCase()}${slotIndex !== undefined ? ` &middot; STALK ${slotIndex + 1} (${SLOT_NAMES[slotIndex]})` : ''}</small>
         </div>
       </div>
+      ${fuseActionHtml}
       <p class="inspect-desc">${def.description}</p>
       ${def.lore ? `<p class="item-lore-quote">&ldquo;${def.lore}&rdquo;</p>` : ''}
       <div class="inspect-stat-row">
@@ -1772,7 +1796,17 @@ export class OverlayUI {
         <img class="pixel-icon-img inspect-icon" src="${getRelicDataUrl(relicId)}" alt="" width="38" height="38" />
         <div>
           <strong style="color:${relic.color}">${relic.name}</strong>
-          <small>${relic.pactOnly ? 'ELDRITCH PACT RELIC' : 'PASSIVE OCULAR GRAFT'}</small>
+          <small>${
+            relic.secretOnly
+              ? 'SECRET BOSS RELIC'
+              : relic.arcadeOnly
+                ? 'ARCADE PRIZE RELIC'
+                : relic.isFood
+                  ? 'UNDERDARK FEAST (+1 HEART)'
+                  : relic.pactOnly
+                    ? 'ELDRITCH PACT RELIC'
+                    : 'PASSIVE OCULAR GRAFT'
+          }</small>
         </div>
       </div>
       <p class="inspect-desc">${relic.subtitle}</p>
@@ -1879,10 +1913,11 @@ export class OverlayUI {
       }
     }
 
-    // Find owned pairs that aren't linked yet!
+    // Find owned pairs that aren't linked yet, plus fusable duplicate stalks on the wheel!
     const readyToLink = SYNERGY_RULES.filter(
       (r) => ownedEyeSlots.has(r.eyeA) && ownedEyeSlots.has(r.eyeB) && !activeSynIds.has(r.id),
     );
+    const fusablePairs = findFusableWheelPairs(p);
 
     // Compact 356x356 Astrolabe Wheel Geometry — fits entire screen at 720p+ with ZERO page scroll!
     const size = 356;
@@ -1972,30 +2007,40 @@ export class OverlayUI {
         const top = Math.round(cy + Math.sin(a) * rad - 34);
         const selected = this.selectedSlot === i;
         const isLinkedSlot = activeSynSlotIndices.has(i);
-        const delta = swapDelta.get(i);
+        const canFuseWithSelected =
+          this.selectedSlot !== null && canFuseWheelSlots(p, this.selectedSlot, i);
+        const fuseNextTier =
+          canFuseWithSelected && eq && p.slots[this.selectedSlot!]
+            ? (Math.min(3, Math.max(eq.tier, p.slots[this.selectedSlot!]!.tier) + 1) as 2 | 3)
+            : null;
+        const delta = canFuseWithSelected ? undefined : swapDelta.get(i);
         const def = eq ? EYE_DEFINITIONS[eq.id] : null;
         const shortName = def ? (def.id === 'enthrall' ? 'Enthrall' : def.name.split(' ')[0]) : '';
         const borderCol = selected
           ? '#ffffff'
-          : delta === 'gain'
-            ? '#6bffa3'
-            : def
-              ? def.color
-              : '#4b435e';
+          : canFuseWithSelected
+            ? '#ffd54f'
+            : delta === 'gain'
+              ? '#6bffa3'
+              : def
+                ? def.color
+                : '#4b435e';
 
         const classes = [
           'wheel-slot-btn',
           selected ? 'selected' : '',
           eq ? 'filled' : 'empty',
           isLinkedSlot ? 'linked' : '',
+          canFuseWithSelected ? 'can-fuse' : '',
           delta === 'gain' ? 'synergy-gain' : '',
           delta === 'break' ? 'synergy-break' : '',
         ]
           .filter(Boolean)
           .join(' ');
 
-        const actionBadge =
-          delta === 'gain'
+        const actionBadge = canFuseWithSelected
+          ? `<span class="slot-delta fuse">&#9889; FUSE T${fuseNextTier}!</span>`
+          : delta === 'gain'
             ? `<span class="slot-delta gain">&#9733; LINK!</span>`
             : delta === 'break'
               ? `<span class="slot-delta break">BREAKS</span>`
@@ -2042,10 +2087,49 @@ export class OverlayUI {
       : this.buildLensInspectHtml(p.centralLens, p.centralCharge);
 
     const selectedEq = this.selectedSlot !== null ? p.slots[this.selectedSlot] : null;
+    const selectedCanFuse =
+      this.selectedSlot !== null &&
+      p.slots.some((_, idx) => canFuseWheelSlots(p, this.selectedSlot!, idx));
     const headerPrompt =
       this.selectedSlot !== null
-        ? `<span class="wheel-move-prompt">MOVING STALK ${this.selectedSlot + 1}${selectedEq ? ` (${EYE_DEFINITIONS[selectedEq.id].name})` : ' (Empty)'} &mdash; Click any destination socket to swap${Array.from(swapDelta.values()).includes('gain') ? ' (<strong style="color:#6bffa3">&#9733; LINK!</strong> activates a synergy!)' : ''}.</span>`
-        : `Click any two sockets to rearrange your 8 stalks &middot; Place paired eyes <strong>side-by-side</strong> on the ring to ignite Synaptic Synergies.`;
+        ? `<span class="wheel-move-prompt">STALK ${this.selectedSlot + 1}${selectedEq ? ` (${EYE_DEFINITIONS[selectedEq.id].name})` : ' (Empty)'} &mdash; ${
+            selectedCanFuse
+              ? `Click its matching duplicate to <strong style="color:#ffd54f">&#9889; FUSE</strong> into a higher Tier, or click any other socket to swap.`
+              : `Click any destination socket to swap${Array.from(swapDelta.values()).includes('gain') ? ' (<strong style="color:#6bffa3">&#9733; LINK!</strong> activates a synergy!)' : ''}.`
+          }</span>`
+        : fusablePairs.length > 0
+          ? `Click any two sockets to rearrange, or click matching duplicate eyes together to <strong style="color:#ffd54f">&#9889; FUSE</strong> them into Tier II/III!`
+          : `Click any two sockets to rearrange your 8 stalks &middot; Place paired eyes <strong>side-by-side</strong> on the ring to ignite Synaptic Synergies.`;
+
+    const fuseBannerHtml =
+      fusablePairs.length > 0
+        ? `
+          <div class="wheel-fuse-banner">
+            <div class="ready-banner-head">
+              <strong>&#9889; ${fusablePairs.length} DUPLICATE EYE ${fusablePairs.length === 1 ? 'PAIR' : 'PAIRS'} READY TO FUSE!</strong>
+              <span>Merge matching stalks into a higher Tier and free a socket (or click one onto the other).</span>
+            </div>
+            <div class="ready-pair-list">
+              ${fusablePairs
+                .map((pair) => {
+                  const def = EYE_DEFINITIONS[pair.eyeId];
+                  return `
+                    <div class="ready-pair-row fuse-pair-row" style="border-left-color:${def.color}">
+                      <div class="ready-pair-info">
+                        <img class="pixel-icon-img" src="${getEyeOrbDataUrl(pair.eyeId)}" alt="" width="20" height="20" />
+                        <span style="color:${def.color}">${def.name} (S${pair.slotA + 1} · T${pair.tierA})</span>
+                        <em>+</em>
+                        <span style="color:${def.color}">(S${pair.slotB + 1} · T${pair.tierB})</span>
+                        <em>&rarr;</em>
+                        <strong style="color:#ffe880">${def.tierNames[pair.nextTier - 1]} (T${pair.nextTier})</strong>
+                      </div>
+                      <button type="button" class="rpg-btn tiny primary wheel-fuse-btn" data-fuse-keep="${pair.slotA}" data-fuse-consume="${pair.slotB}">&#9889; FUSE &rarr; T${pair.nextTier}</button>
+                    </div>`;
+                })
+                .join('')}
+            </div>
+          </div>`
+        : '';
 
     const readyBannerHtml =
       readyToLink.length > 0
@@ -2276,6 +2360,7 @@ export class OverlayUI {
                 <div class="wheel-legend">
                   <span><i class="leg-dot active"></i> Active Link</span>
                   <span><i class="leg-dot gain"></i> Swap Forms Synergy</span>
+                  ${fusablePairs.length > 0 ? '<span><i class="leg-dot fuse"></i> Fuse Duplicate</span>' : ''}
                   <span><i class="leg-dot selected"></i> Selected</span>
                 </div>
               </div>
@@ -2295,6 +2380,7 @@ export class OverlayUI {
                 <div><span>FLIGHT</span><strong>${p.stats.trueLevitation ? 'TRUE' : 'HOVER'}</strong></div>
               </div>
 
+              ${fuseBannerHtml}
               ${readyBannerHtml}
 
               <div class="wheel-tabs" role="tablist" aria-label="Ocular Wheel Views">
@@ -2349,6 +2435,33 @@ export class OverlayUI {
       this.renderWheelContents('[data-wheel-tab="recipes"]');
     });
 
+    // One-click FUSE DUPLICATE buttons (both banner rows and dynamically updated inspect card!)
+    const handleFuseClick = (btn: HTMLButtonElement) => {
+      const keep = Number(btn.dataset.fuseKeep);
+      const consume = Number(btn.dataset.fuseConsume);
+      if (!Number.isInteger(keep) || !Number.isInteger(consume)) return;
+      const res = fuseWheelSlots(p, keep, consume);
+      if (res.ok) {
+        this.selectedSlot = null;
+        this.callbacks.onWheelChanged();
+        this.renderWheelContents(`[data-slot="${keep}"]`);
+      }
+    };
+    this.wheelDialog.querySelectorAll<HTMLButtonElement>('.wheel-fuse-banner .wheel-fuse-btn').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        handleFuseClick(btn);
+      });
+    });
+    inspectCard?.addEventListener('click', (e) => {
+      const target = e.target as HTMLElement | null;
+      const fuseBtn = target?.closest<HTMLButtonElement>('.wheel-fuse-btn');
+      if (fuseBtn) {
+        e.stopPropagation();
+        handleFuseClick(fuseBtn);
+      }
+    });
+
     // One-click AUTO-LINK buttons for unlinked owned pairs (stopPropagation prevents bubbling to recipe card)
     this.wheelDialog.querySelectorAll<HTMLButtonElement>('.auto-link-btn').forEach((btn) => {
       btn.addEventListener('click', (e) => {
@@ -2400,6 +2513,11 @@ export class OverlayUI {
         } else if (this.selectedSlot === idx) {
           this.selectedSlot = null;
           this.callbacks.onUiClick();
+          this.renderWheelContents(`[data-slot="${idx}"]`);
+        } else if (canFuseWheelSlots(p, this.selectedSlot, idx)) {
+          fuseWheelSlots(p, idx, this.selectedSlot);
+          this.selectedSlot = null;
+          this.callbacks.onWheelChanged();
           this.renderWheelContents(`[data-slot="${idx}"]`);
         } else {
           swapSlots(p, this.selectedSlot, idx);
@@ -2516,11 +2634,13 @@ export class OverlayUI {
                     ? 'SECRET BOSS RELIC'
                     : r.arcadeOnly
                       ? 'ARCADE PRIZE RELIC'
-                      : r.id === 'vault_lord_signet'
-                        ? 'TREASURY VAULT RELIC'
-                        : r.pactOnly
-                          ? 'ELDRITCH PACT RELIC'
-                          : 'OCULAR RELIC'
+                      : r.isFood
+                        ? 'UNDERDARK FEAST (+1 HEART)'
+                        : r.id === 'vault_lord_signet'
+                          ? 'TREASURY VAULT RELIC'
+                          : r.pactOnly
+                            ? 'ELDRITCH PACT RELIC'
+                            : 'OCULAR RELIC'
                 }</small>
               </div>
             </div>
