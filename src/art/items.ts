@@ -908,6 +908,240 @@ function buildRelicSprites(): Record<string, HTMLCanvasElement> {
     { K: INK, y: '#fff5b8', g: '#e8b338', d: '#8a5514', v: '#6d28b8', w: '#ffffff' },
   );
 
+  // =========================================================================
+  // 10 NEW v3.0 DASH-INTERACTING RELIC SPRITES (16x16)
+  // =========================================================================
+
+  // 37. Quicksilver Gland — Gleaming winged liquid-mercury teardrop ampoule
+  relics.quicksilver_gland = bake(
+    [
+      '.......KK.......',
+      '......KwwK......',
+      'K....KwcwwK....K',
+      'KwK.KwccccwK.KwK',
+      'KccKKwcllcwKKccK',
+      '.KclKwcllcwKlcK.',
+      '..KKKwcwwcwKKK..',
+      '....KwcwwcwK....',
+      '...KwcwllwcwK...',
+      '...KwcllllcmK...',
+      '...KwcclllcmK...',
+      '....KccmmmmK....',
+      '.....KKmmKK.....',
+      '.......KK.......',
+      '................',
+      '................',
+    ],
+    { K: INK, w: '#ffffff', l: '#d6fcff', c: '#7cf0ff', m: '#3b8da8' },
+  );
+
+  // 38. Chronos Escapement — Brass-and-teal toothed clockwork spur wheel
+  relics.chronos_spur = bake(
+    [
+      '......KKKK......',
+      '..KK..KggK..KK..',
+      '.KggKKKyyKKKggK.',
+      '..KgyyggggyygK..',
+      '..KgKccccccKgK..',
+      '.KKgcwwcccwcgKK.',
+      'KgygcwcKKcwcgygK',
+      'KgygcwcKKcwcgygK',
+      '.KKgcwcccwwcgKK.',
+      '..KgKccccccKgK..',
+      '..KgddggggddgK..',
+      '.KddKKKggKKKddK.',
+      '..KK..KddK..KK..',
+      '......KKKK......',
+      '................',
+      '................',
+    ],
+    { K: INK, y: '#fff0a8', g: '#e8b338', d: '#8a5d1c', c: '#4ce0c7', w: '#ffffff' },
+  );
+
+  // 39. Abyssal Strider Tendon — Glowing emerald-sinew winged ankle tendon
+  relics.strider_tendon = bake(
+    [
+      '.........KKKKK..',
+      '.......KKlllllK.',
+      '.....KKllgggggK.',
+      '....KllggwwggK..',
+      '...KlgwwggggK...',
+      '..KlgwggdddKK...',
+      '.KlgwggdKKKK....',
+      'KlgwggdK..KKK...',
+      'KlgggdK..KllgK..',
+      'KggddK..KlgddK..',
+      '.KddK..KggddK...',
+      '..KK...KdddK....',
+      '....KKKKddK.....',
+      '...KllllgK......',
+      '....KKKKK.......',
+      '................',
+    ],
+    { K: INK, w: '#ffffff', l: '#b8ffcf', g: '#4de67c', d: '#1d7540' },
+  );
+
+  // 40. Phantom Membrane (PACT) — Translucent violet-cyan spectral veil with slit eye
+  relics.phantom_membrane = bake(
+    [
+      '....KKKKKKKK....',
+      '..KKvvvvvvvvKK..',
+      '.KvvppppppppvvK.',
+      'KvppccccccccppvK',
+      'KvppcwwKKwwcppvK',
+      'KvppcwKwwKwcwpvK',
+      'KvppcwKwwKwcwpvK',
+      'KvppcwwKKwwcppvK',
+      '.KvppccccccppvK.',
+      '.KvvppppppppvvK.',
+      '..KvvKppppKvvK..',
+      '.KvvK.KppK.KvvK.',
+      '.KvK..KccK..KvK.',
+      '..K....KK....K..',
+      '................',
+      '................',
+    ],
+    { K: INK, v: '#5a1e8f', p: '#d28aff', c: '#78f5e0', w: '#ffffff' },
+  );
+
+  // 41. Brimstone Wake — Twin iron furnace thrusters belching roaring magma jets
+  relics.cinder_thrusters = bake(
+    [
+      '..KKKK....KKKK..',
+      '.KmmmmK..KmmmmK.',
+      '.KmddmK..KmddmK.',
+      '.KddddKKKKddddK.',
+      '..KddmmmmmmddK..',
+      '..KddoooooooodK.',
+      '.KKooyyyyyyooKK.',
+      '.KoyywwKKwwyyoK.',
+      '..KoyyKyyKyyoK..',
+      '..KoooyyoyoooK..',
+      '..KroKyoKyoKrK..',
+      '.KrrK.KoK.KrrK..',
+      '.KrK..KyK..KrK..',
+      '..K....K....K...',
+      '................',
+      '................',
+    ],
+    { K: INK, m: '#7c7080', d: '#3d3340', r: '#b52018', o: '#ff6a24', y: '#ffe066', w: '#ffffff' },
+  );
+
+  // 42. Hoarfrost Slipstream — Swept crystal frost-wing trailing diamond ice needles
+  relics.frost_wake = bake(
+    [
+      '..........KKKK..',
+      '........KKwwwwK.',
+      '......KKwwccccK.',
+      '....KKwwccbbbbK.',
+      '..KKwwccbbbbbK..',
+      '.KwwccbbKKKKK...',
+      'KwccbbKK.KwwcK..',
+      'KcbbKK..KwcbbK..',
+      '.KKK...KccbbK...',
+      '..KwcK.KbbKK....',
+      '.KwcbK..KK......',
+      '.KcbK..KwcK.....',
+      '..KK...KcbK.....',
+      '........KK......',
+      '................',
+      '................',
+    ],
+    { K: INK, w: '#ffffff', c: '#9cf5ff', b: '#38a6e8' },
+  );
+
+  // 43. Voltaic Dash-Coil — Twin copper-and-cobalt Tesla coils arcing white lightning
+  relics.static_capacitor = bake(
+    [
+      '.KKKK......KKKK.',
+      'KccccK....KccccK',
+      'KcwwcK.KK.KcwwcK',
+      'KccccKKwwKKccccK',
+      '.KggK.KwccK.KggK',
+      '.KddKKccwK..KddK',
+      '.KggK.KwccKKKggK',
+      '.KddK..KwwcKKddK',
+      '.KggK...KK..KggK',
+      '.KddK.......KddK',
+      'KddddKKKKKKddddK',
+      'KggggggggggggggK',
+      '.KKKKKKKKKKKKKK.',
+      '................',
+      '................',
+      '................',
+    ],
+    { K: INK, g: '#e09a3e', d: '#7a451c', c: '#4da6ff', w: '#ffffff' },
+  );
+
+  // 44. Mirage Decoy — Split lavender-cyan prism eye casting a translucent ghost echo
+  relics.afterimage_lens = bake(
+    [
+      '......KKKKKK....',
+      '....KKccccccKK..',
+      '..KKvvKwwwwKccK.',
+      '.KvvppKwccwKccK.',
+      'KvvpwwKwcKwKccK.',
+      'KvpwwKKwccwKccK.',
+      'KvpwKccKwwKcccK.',
+      'KvpwwKccccccKK..',
+      'KvvpwwKccccKK...',
+      '.KvvppKvvKK.....',
+      '..KKvvvKK.......',
+      '....KKK.........',
+      '................',
+      '................',
+      '................',
+      '................',
+    ],
+    { K: INK, v: '#7a35ba', p: '#e0a8ff', c: '#78f5ff', w: '#ffffff' },
+  );
+
+  // 45. Kinetic Reload — Radiant golden coiled-spring ocular chamber with glowing trigger iris
+  relics.kinetic_iris = bake(
+    [
+      '.....KKKKKK.....',
+      '...KKyyyyyyKK...',
+      '..KyyggggggyyK..',
+      '.KygKwwwwwwKgyK.',
+      'KygKwyyyyyywKgyK',
+      'KygKwyKKKKywKgyK',
+      'KygKwyKwwKywKgyK',
+      'KygKwyKKKKywKgyK',
+      'KygKwyyyyyywKgyK',
+      '.KygKwwwwwwKgyK.',
+      '..KddggggggddK..',
+      '...KKggddggKK...',
+      '....KyyyyyyK....',
+      '.....KKKKKK.....',
+      '................',
+      '................',
+    ],
+    { K: INK, w: '#ffffff', y: '#fff3a8', g: '#e8a82e', d: '#8a5314' },
+  );
+
+  // 46. Bulwark Shock (PACT) — Forged gold-and-obsidian spiked bulwark radiating shockwave rings
+  relics.vanguard_aegis = bake(
+    [
+      '.......KK.......',
+      '....KKKyyKKK....',
+      '..KKgggwwgggKK..',
+      '.KggddddddddggK.',
+      '.KgdKyyyyyyKdgK.',
+      'KggdKywwwwyKdggK',
+      'KygdKywccwyKdgyK',
+      'KggdKywwwwyKdggK',
+      '.KgdKyyyyyyKdgK.',
+      '.KggddddddddggK.',
+      '..KggddddddggK..',
+      '...KggddddggK...',
+      '....KKggggKK....',
+      '......KyyK......',
+      '.......KK.......',
+      '................',
+    ],
+    { K: INK, y: '#fff099', g: '#d99a26', d: '#2a1f36', c: '#78f5ff', w: '#ffffff' },
+  );
+
   return relics;
 }
 
@@ -1615,26 +1849,26 @@ function buildLenses(): Record<CentralLensId, HTMLCanvasElement> {
       ],
       { K: INK, o: '#d93814', y: '#ff9c29', w: '#fff5b8' },
     ),
-    phase_rift: bake(
+    necrotic_legion: bake(
       [
-        '.....KKKKKK.....',
-        '...KKvvvvvvKK...',
-        '..KvvppppppvvK..',
-        '.KvppwwKKwwppvK.',
-        'KvppwKKccKKwppvK',
-        'KvpwwKccccKwwpvK',
-        'KvpwKcwwwwcKwpvK',
-        'KvpwwKccccKwwpvK',
-        'KvppwKKccKKwppvK',
-        '.KvppwwKKwwppvK.',
-        '..KvvppppppvvK..',
-        '...KKvvKKvvKK...',
-        '.....KK..KK.....',
-        '................',
+        '....KKKKKKKK....',
+        '..KKbbbbbbbbKK..',
+        '.KbbwwwwwwwwbbK.',
+        'KbbwwppppppwwbbK',
+        'KbwppKKccKKppwbK',
+        'KbwppKccccKppwbK',
+        'KbwpKcwwwwcKpwbK',
+        'KbwppKccccKppwbK',
+        '.KbwwppKKppwwbK.',
+        '.KbbssbbbbssbbK.',
+        '..KKsbKbKbKbsK..',
+        '...KssKbKbKssK..',
+        '....KKbKKKbKK...',
+        '......KKKKK.....',
         '................',
         '................',
       ],
-      { K: INK, v: '#5e1f9e', p: '#c77dff', c: '#78f5e0', w: '#ffffff' },
+      { K: INK, w: '#fff8e8', b: '#dfd4bc', s: '#8f8270', p: '#a84dff', c: '#78f5d6' },
     ),
     chronostasis: bake(
       [
@@ -2374,7 +2608,7 @@ function buildScrollSprites(): Record<ScrollId, HTMLCanvasElement> {
     stoneMid: string,
     stoneLight: string,
     runeGlow: string,
-    motif: 'twin' | 'purge' | 'feast' | 'third_eye' | 'dice',
+    motif: 'twin' | 'purge' | 'feast' | 'third_eye' | 'dice' | 'haste',
   ): HTMLCanvasElement => {
     const patterns: Record<typeof motif, string[]> = {
       twin: [
@@ -2457,6 +2691,22 @@ function buildScrollSprites(): Record<ScrollId, HTMLCanvasElement> {
         '..............',
         '..............',
       ],
+      haste: [
+        '.....KKKK.....',
+        '...KKllllKK...',
+        '..KllmmmmddK..',
+        '.KlmgmmmgmmdK.',
+        '.KlmmgmmmgmdK.',
+        '.KlmmmgmmmggK.',
+        '.KlmmgmmmgmdK.',
+        '.KlmgmmmgmmdK.',
+        '.KlmmmmmmmddK.',
+        '..KmmmmmmddK..',
+        '..KdddddddkK..',
+        '...KKKKKKKK...',
+        '..............',
+        '..............',
+      ],
     };
     return bake(patterns[motif], { K: INK, l: stoneLight, m: stoneMid, d: stoneDark, k: stoneDark, g: runeGlow });
   };
@@ -2478,6 +2728,8 @@ function buildScrollSprites(): Record<ScrollId, HTMLCanvasElement> {
     scroll_judgment: makeScroll('#fff7db', '#c9ba89', '#f2b830', '#ffffff'),
     scroll_gamble: makeSpecialRune('#381e54', '#6c3b9e', '#b77ef0', '#ffe382', 'dice'),
     scroll_shadow: makeScroll('#271c38', '#150d21', '#8847cc', '#e0b8ff'),
+    scroll_haste: makeSpecialRune('#19465c', '#3689ad', '#96e8ff', '#ffffff', 'haste'),
+    scroll_necromancy: makeScroll('#dcd3c0', '#8f8474', '#9e38d9', '#78f5d6'),
   };
 }
 

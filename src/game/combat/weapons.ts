@@ -6,7 +6,7 @@ import {
   getSynergyPower,
   hasSynergy,
 } from '../beholder';
-import { getTentacleTip, SLOT_ANGLES, snapTentaclesToPlayer } from '../tentacles';
+import { getTentacleTip, SLOT_ANGLES } from '../tentacles';
 import { makePickup } from '../dungeon';
 import { progression } from '../progression';
 import {
@@ -30,8 +30,8 @@ import {
   scorchMyceliumInRadius,
   triggerPetrifyShatter,
 } from './damage';
+import { spawnFriendlyMinion } from './minions';
 import {
-  getTileAtWorld,
   resolveSafeMuzzle,
   revealNearbySecretDoors,
   spawnPlayerLobProjectile,
@@ -1325,7 +1325,6 @@ export function activateCentralEye(ctx: CombatContext): void {
   const isSustainedLens =
     p.centralLens === 'antimagic' ||
     p.centralLens === 'prism' ||
-    p.centralLens === 'phase_rift' ||
     p.centralLens === 'chronostasis' ||
     p.centralLens === 'mirror_clone';
   const duration = overcharged && isSustainedLens ? lens.duration * 1.6 : lens.duration;
@@ -1457,75 +1456,43 @@ export function activateCentralEye(ctx: CombatContext): void {
         });
       }
     }
-  } else if (p.centralLens === 'phase_rift') {
-    // PALE SPECTER — SPECTRAL PHASE: Departure Hex-Nova + instant safe Blink toward cursor + 2.2s Ghostwalk!
-    const oldX = p.x;
-    const oldY = p.y;
-    p.phaseHitIds.clear();
+  } else if (p.centralLens === 'necrotic_legion') {
+    // PALE SPECTER — GRAVECALLER'S GAZE: Tears open a necromantic circle raising friendly Undead Thralls!
+    const ringR = overcharged ? 90 : 68;
+    ctx.particles.spawnShockwave(p.x, p.y, ringR, '#b87aff', 0.36);
+    ctx.particles.spawnShockwave(p.x, p.y, ringR * 0.6, '#78f5d6', 0.28);
+    ctx.particles.spawnBurst(p.x, p.y - 4, 22, '#c77dff', 32, 120, 0.18, 0.45, 2);
+    ctx.particles.spawnBurst(p.x, p.y - 4, 14, '#e8dec8', 22, 85, 0.16, 0.38, 2);
 
-    // Detonating Phantom Decoy Nova at departure point!
-    const novaR = overcharged ? 95 : 70;
-    ctx.particles.spawnShockwave(oldX, oldY, novaR, '#d28aff', 0.32);
-    ctx.particles.spawnBurst(oldX, oldY, 22, '#d28aff', 35, 130, 0.18, 0.45, 2);
-    ctx.particles.spawnBurst(oldX, oldY, 12, '#78f5d6', 25, 95, 0.15, 0.36, 2);
+    // Hex & knock back point-blank threats when tearing open the summoning circle!
     for (const e of ctx.room.enemies) {
       if (e.hp <= 0 || e.submergeTimer > 0) continue;
-      if (dist(oldX, oldY, e.x, e.y) <= novaR + e.radius) {
-        const a = angleBetween(oldX, oldY, e.x, e.y);
-        e.hexTimer = Math.max(e.hexTimer, 5.0);
-        e.hexTier = Math.max(e.hexTier, 2);
-        damageEnemy(ctx, e, (overcharged ? 64 : 38) * dmgMult, '#df9eff', a, 105, 'wraith');
+      if (dist(p.x, p.y, e.x, e.y) <= ringR + e.radius) {
+        const a = angleBetween(p.x, p.y, e.x, e.y);
+        e.hexTimer = Math.max(e.hexTimer, 4.5);
+        damageEnemy(ctx, e, 16 * dmgMult, '#d28aff', a, 95, 'ossuary');
       }
     }
 
-    // Safe forward blink up to 88px (crosses pits/bullets cleanly, avoids landing inside solid walls/rocks!)
-    const maxBlink = 88;
-    let destX = oldX;
-    let destY = oldY;
-    for (let d = maxBlink; d >= 16; d -= 8) {
-      const cx = clamp(oldX + Math.cos(p.centralAimAngle) * d, ROOM_OFFSET_X + 14, ROOM_OFFSET_X + ROOM_INNER_W - 14);
-      const cy = clamp(oldY + Math.sin(p.centralAimAngle) * d, ROOM_OFFSET_Y + 14, ROOM_OFFSET_Y + ROOM_INNER_H - 14);
-      const tile = getTileAtWorld(ctx.room, cx, cy);
-      const solid =
-        tile &&
-        tile.kind !== 'floor' &&
-        tile.kind !== 'pit' &&
-        tile.kind !== 'spikes' &&
-        tile.kind !== 'toggle_spikes' &&
-        tile.kind !== 'ice_floor' &&
-        tile.kind !== 'mycelium' &&
-        tile.kind !== 'warp_sigil' &&
-        tile.kind !== 'water_n' &&
-        tile.kind !== 'water_s' &&
-        tile.kind !== 'water_e' &&
-        tile.kind !== 'water_w' &&
-        tile.kind !== 'slime_vent' &&
-        tile.kind !== 'conduit_plate' &&
-        tile.kind !== 'lava_vent';
-      if (!solid) {
-        destX = cx;
-        destY = cy;
-        break;
+    const baseAng = p.centralAimAngle;
+    const raiseRevenant = overcharged || p.stats.thirdEyeCrown;
+    for (let castIdx = 0; castIdx < casts; castIdx++) {
+      const spreadOff = castIdx * 0.35;
+      // 2x Risen Skeleton Warriors flanking forward to draw aggro & block incoming bullets!
+      for (const side of [-0.62, 0.62]) {
+        const a = baseAng + side + spreadOff;
+        spawnFriendlyMinion(ctx, 'skeleton_warrior', p.x + Math.cos(a) * 28, p.y + Math.sin(a) * 24, 12.0);
       }
+      // 1x Spectral Bone Archer shadowing Pale Specter and loosing bone arrows!
+      const archA = baseAng + Math.PI + (castIdx === 0 ? 0.45 : -0.45);
+      spawnFriendlyMinion(ctx, 'bone_archer', p.x + Math.cos(archA) * 26, p.y + Math.sin(archA) * 22, 12.0);
     }
 
-    p.x = destX;
-    p.y = destY;
-    snapTentaclesToPlayer(ctx.tentacles, destX, destY);
-
-    ctx.beams.push({
-      x1: oldX,
-      y1: oldY - 6,
-      x2: destX,
-      y2: destY - 6,
-      color: '#c77dff',
-      coreColor: '#ffffff',
-      width: 6,
-      life: 0.24,
-      maxLife: 0.24,
-      jagged: true,
-    });
-    ctx.particles.spawnShockwave(destX, destY, 32, '#78f5d6', 0.24);
+    // Overcharge OR Third-Eye Crown bonus: raises an Armored Revenant Knight champion!
+    if (raiseRevenant) {
+      spawnFriendlyMinion(ctx, 'revenant_knight', p.x + Math.cos(baseAng) * 30, p.y + Math.sin(baseAng) * 26, 13.0);
+      ctx.particles.spawnText(p.x, p.y - 36, 'REVENANT KNIGHT RISEN!', '#78f5d6', 1.0);
+    }
   } else if (p.centralLens === 'chronostasis') {
     // CHRONARCH — CHRONO SINGULARITY: Room-wide 4.0s Time-Dilation + Time-Echo damage accumulation!
     p.chronoEchoDamage.clear();
@@ -1950,22 +1917,6 @@ export function updateCentralEyeActive(ctx: CombatContext, dt: number): void {
       if (!pr.fromPlayer && dist(p.x, p.y, pr.x, pr.y) <= 46) {
         ctx.particles.spawnBurst(pr.x, pr.y, 4, '#ff9c38', 18, 60, 0.1, 0.22, 2);
         ctx.projectiles.splice(i, 1);
-      }
-    }
-  } else if (p.centralLens === 'phase_rift') {
-    // Pale Specter Ghostwalk: phasing through enemies slices them with spectral scythe damage + Hex!
-    const dmgMult = getEffectiveDamageMult(p);
-    if (Math.floor((p.centralActiveTimer + dt) / 0.08) !== Math.floor(p.centralActiveTimer / 0.08)) {
-      ctx.particles.spawnBurst(p.x, p.y - 4, 2, '#d28aff', 8, 30, 0.14, 0.3, 2);
-    }
-    for (const e of ctx.room.enemies) {
-      if (e.hp <= 0 || e.spawnTimer > 0 || e.submergeTimer > 0 || p.phaseHitIds.has(e.id)) continue;
-      if (dist(p.x, p.y, e.x, e.y) <= p.radius + e.radius + 9) {
-        p.phaseHitIds.add(e.id);
-        e.hexTimer = Math.max(e.hexTimer, 4.5);
-        damageEnemy(ctx, e, 30 * dmgMult, '#d28aff', angleBetween(p.x, p.y, e.x, e.y), 95, 'wraith');
-        ctx.particles.spawnShockwave(e.x, e.y, 26, '#78f5d6', 0.22);
-        ctx.particles.spawnText(e.x, e.y - 18, 'PHASE SLICE!', '#dfb0ff', 0.75);
       }
     }
   } else if (p.centralLens === 'avarice_maw') {

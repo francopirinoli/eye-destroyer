@@ -72,4 +72,16 @@ export class SeededRNG {
   fork(salt: number): SeededRNG {
     return new SeededRNG((this.state ^ Math.imul(salt + 1, 0x9e3779b1)) >>> 0);
   }
+
+  /** Returns the internal 32-bit PRNG state for deterministic autosave/restore. */
+  getState(): number {
+    return this.state >>> 0;
+  }
+
+  /** Reconstructs an exact SeededRNG stream from a saved seed code + internal state. */
+  static fromState(seedString: string, state: number): SeededRNG {
+    const rng = new SeededRNG(seedString);
+    rng.state = state >>> 0;
+    return rng;
+  }
 }

@@ -7,6 +7,7 @@ import { clamp, resolveCircleRect } from '../engine/math';
 import { getWaterCurrentVector } from './combat/pathfinding';
 import { progression } from './progression';
 import {
+  ActiveSynergy,
   BeholderVariantId,
   CentralLensId,
   EquippedEye,
@@ -65,6 +66,19 @@ export function createBaseStats(): PlayerStats {
     demonIrisPact: false,
     soulLedgerPact: false,
     crownOfXanathos: false,
+    bonusDashCharges: 0,
+    dashCooldownMult: 1,
+    dashFlatCooldownAdd: 0,
+    dashDistanceMult: 1,
+    chronosSpur: false,
+    striderTendon: false,
+    phantomMembrane: false,
+    cinderThrusters: false,
+    frostWake: false,
+    staticCapacitor: false,
+    afterimageLens: false,
+    kineticIris: false,
+    vanguardAegis: false,
   };
 }
 
@@ -182,6 +196,28 @@ export function createInitialPlayer(variantId: BeholderVariantId = 'oculus'): Pl
     adrenalineStacks: 0,
     sanguineKillCounter: 0,
     twinOrbiterCooldown: 0.25,
+    dashStyle: variant.dashStyle,
+    dashBaseCharges: variant.dashCharges,
+    dashBaseCooldown: variant.dashCooldown,
+    dashBaseDistance: variant.dashDistance,
+    dashCharges: variant.dashCharges,
+    dashRechargeProgress: 0,
+    dashTimer: 0,
+    dashMaxTimer: 0.16,
+    dashDirX: 1,
+    dashDirY: 0,
+    dashSpeed: 0,
+    dashGraceTimer: 0,
+    dashInvulnTimer: 0,
+    dashTrailTick: 0,
+    dashGazerCooldown: 0,
+    dashAfterimages: [],
+    dashStartX: ROOM_OFFSET_X + ROOM_INNER_W / 2,
+    dashStartY: ROOM_OFFSET_Y + ROOM_INNER_H / 2,
+    dashEndTrigger: false,
+    dashHasteBuffTimer: 0,
+    kineticReloadWindow: 0,
+    quicksilverTimer: 0,
   };
 
   for (const relicId of variant.startingRelics) {
@@ -211,9 +247,8 @@ export function getEffectiveFireRateMult(player: PlayerState): number {
     const missingHearts = Math.max(0, (player.maxRedHp - player.redHp) / 2);
     mult *= 1 + missingHearts * 0.2;
   }
-  if (player.centralActiveTimer > 0) {
-    if (player.centralLens === 'chronostasis') mult *= 1.45;
-    else if (player.centralLens === 'phase_rift') mult *= 1.2;
+  if (player.centralActiveTimer > 0 && player.centralLens === 'chronostasis') {
+    mult *= 1.45;
   }
   if ((player.frenzyTimer ?? 0) > 0) {
     mult *= 1.25;
@@ -223,6 +258,9 @@ export function getEffectiveFireRateMult(player: PlayerState): number {
   }
   if (player.fungalColony && player.rootedStance) {
     mult *= 1.35;
+  }
+  if ((player.dashHasteBuffTimer ?? 0) > 0) {
+    mult *= 1.25;
   }
   return mult;
 }
@@ -248,12 +286,30 @@ export function getEffectiveDamageMult(player: PlayerState): number {
   if (player.stats.soulLedgerPact && player.astralHp > 0) {
     mult *= 1.25;
   }
+  if ((player.kineticReloadWindow ?? 0) > 0) {
+    mult *= 1.35;
+  }
   return mult;
 }
 
 export function getEffectiveShopPrice(player: PlayerState, basePrice: number): number {
   if (!player.stats.goldenToothCrown) return basePrice;
   return Math.max(1, Math.round(basePrice * 0.75));
+}
+
+export function getEffectiveDashMaxCharges(player: PlayerState): number {
+  return Math.max(1, player.dashBaseCharges + (player.stats.bonusDashCharges ?? 0));
+}
+
+export function getEffectiveDashCooldown(player: PlayerState): number {
+  return Math.max(
+    0.85,
+    (player.dashBaseCooldown + (player.stats.dashFlatCooldownAdd ?? 0)) * (player.stats.dashCooldownMult ?? 1),
+  );
+}
+
+export function getEffectiveDashDistance(player: PlayerState): number {
+  return Math.max(36, player.dashBaseDistance * (player.stats.dashDistanceMult ?? 1));
 }
 
 export function hasSynergy(player: PlayerState, synergyId: string): boolean {
@@ -286,6 +342,7 @@ export function reportWheelProgression(player: PlayerState): void {
 export function acquireEye(
   player: PlayerState,
   eyeId: EyeId,
+  incomingTier: 1 | 2 | 3 = 1,
 ): { action: 'socketed' | 'fused' | 'replaced'; slotIndex: number; tier: number; title: string } {
   // Check if player already has this eye below Tier 3 -> Fuse for awesome upgrade!
   const existingIdx = player.slots.findIndex((s) => s !== null && s.id === eyeId && s.tier < 3);
@@ -294,7 +351,7 @@ export function acquireEye(
 
   if (existingIdx !== -1 && (emptyIdx === undefined || player.slots.filter(Boolean).length >= 3)) {
     const existing = player.slots[existingIdx]!;
-    existing.tier = Math.min(3, existing.tier + 1) as 1 | 2 | 3;
+    existing.tier = Math.min(3, Math.max(existing.tier + 1, incomingTier)) as 1 | 2 | 3;
     existing.graftFlash = 1.2;
     player.synergies = evaluateSynergies(player.slots, player.crossWheelSynergies);
     reportWheelProgression(player);
@@ -307,14 +364,17 @@ export function acquireEye(
   }
 
   if (emptyIdx !== undefined) {
-    player.slots[emptyIdx] = createEquippedEye(eyeId, 1);
+    player.slots[emptyIdx] = createEquippedEye(eyeId, incomingTier);
     player.synergies = evaluateSynergies(player.slots, player.crossWheelSynergies);
     reportWheelProgression(player);
     return {
       action: 'socketed',
       slotIndex: emptyIdx,
-      tier: 1,
-      title: `GRAFTED: ${EYE_DEFINITIONS[eyeId].name}`,
+      tier: incomingTier,
+      title:
+        incomingTier >= 2
+          ? `GRAFTED: ${EYE_DEFINITIONS[eyeId].tierNames[incomingTier - 1]} (T${incomingTier})`
+          : `GRAFTED: ${EYE_DEFINITIONS[eyeId].name}`,
     };
   }
 
@@ -325,14 +385,72 @@ export function acquireEye(
       replaceIdx = i;
     }
   }
-  player.slots[replaceIdx] = createEquippedEye(eyeId, 1);
+  player.slots[replaceIdx] = createEquippedEye(eyeId, incomingTier);
   player.synergies = evaluateSynergies(player.slots, player.crossWheelSynergies);
   reportWheelProgression(player);
   return {
     action: 'replaced',
     slotIndex: replaceIdx,
-    tier: 1,
+    tier: incomingTier,
     title: `GRAFTED: ${EYE_DEFINITIONS[eyeId].name}`,
+  };
+}
+
+/**
+ * Returns true when all 8 eye sockets are filled AND the incoming eye cannot auto-fuse
+ * into an existing lower-tier duplicate (requiring the explicit [E] Socket Swap Selector!).
+ */
+export function needsEyeSocketSwap(player: PlayerState, eyeId: EyeId): boolean {
+  const hasEmpty = player.slots.some((s) => s === null);
+  if (hasEmpty) return false;
+  const canAutoFuse = player.slots.some((s) => s !== null && s.id === eyeId && s.tier < 3);
+  return !canAutoFuse;
+}
+
+/**
+ * Replaces a specific socket (0..7) with the incoming Eye (preserving incomingTier if swapped from pedestal)
+ * and returns the displaced EquippedEye so it can be placed back onto the pedestal!
+ */
+export function replaceEyeInSlot(
+  player: PlayerState,
+  slotIndex: number,
+  eyeId: EyeId,
+  incomingTier: 1 | 2 | 3 = 1,
+): { replaced: EquippedEye | null; newEye: EquippedEye; title: string } {
+  const idx = clamp(Math.floor(slotIndex), 0, 7);
+  const replaced = player.slots[idx];
+  const newEye = createEquippedEye(eyeId, incomingTier);
+  player.slots[idx] = newEye;
+  player.synergies = evaluateSynergies(player.slots, player.crossWheelSynergies);
+  reportWheelProgression(player);
+  const def = EYE_DEFINITIONS[eyeId];
+  return {
+    replaced,
+    newEye,
+    title:
+      incomingTier >= 2
+        ? `SWAPPED: ${def.tierNames[incomingTier - 1]} (T${incomingTier})`
+        : `SWAPPED: ${def.name}`,
+  };
+}
+
+/** Previews which synergies would be gained, lost, or kept if `incomingEyeId` were grafted into `slotIndex`. */
+export function previewEyeSwapSynergies(
+  player: PlayerState,
+  slotIndex: number,
+  incomingEyeId: EyeId,
+): { gained: ActiveSynergy[]; lost: ActiveSynergy[]; kept: ActiveSynergy[] } {
+  const before = evaluateSynergies(player.slots, player.crossWheelSynergies);
+  const simSlots = player.slots.map((s, idx) =>
+    idx === slotIndex ? createEquippedEye(incomingEyeId, 1) : s,
+  );
+  const after = evaluateSynergies(simSlots, player.crossWheelSynergies);
+  const beforeIds = new Set(before.map((s) => s.id));
+  const afterIds = new Set(after.map((s) => s.id));
+  return {
+    gained: after.filter((s) => !beforeIds.has(s.id)),
+    lost: before.filter((s) => !afterIds.has(s.id)),
+    kept: after.filter((s) => beforeIds.has(s.id)),
   };
 }
 
@@ -418,8 +536,9 @@ export function addCentralMotes(player: PlayerState, amount: number): boolean {
 }
 
 export function damagePlayer(player: PlayerState, halfHearts = 1): { tookDamage: boolean; brokeBone: boolean; died: boolean } {
-  // Spectral Phase Ghostwalk & Scroll of the Veil grant complete phasing invulnerability!
-  if ((player.centralLens === 'phase_rift' && player.centralActiveTimer > 0) || (player.shadowVeilTimer ?? 0) > 0) {
+  // Pale Specter Blink-Dash (dashInvulnTimer) & Scroll of the Veil grant phasing invulnerability!
+  // Standard Dashes NEVER set dashInvulnTimer, preserving normal bullet-dodge hitbox skill!
+  if ((player.shadowVeilTimer ?? 0) > 0 || (player.dashInvulnTimer ?? 0) > 0) {
     return { tookDamage: false, brokeBone: false, died: false };
   }
   if (player.invulnTimer > 0) return { tookDamage: false, brokeBone: false, died: false };
@@ -639,6 +758,39 @@ export function updatePlayerMovement(
   }
   player.shadowAmbushWindow = Math.max(0, (player.shadowAmbushWindow ?? 0) - dt);
   player.capacitorDischargeWindow = Math.max(0, (player.capacitorDischargeWindow ?? 0) - dt);
+
+  // Dash cooldown regeneration, anti-spam timers & afterimage fade
+  player.dashGraceTimer = Math.max(0, (player.dashGraceTimer ?? 0) - dt);
+  player.dashInvulnTimer = Math.max(0, (player.dashInvulnTimer ?? 0) - dt);
+  player.dashGazerCooldown = Math.max(0, (player.dashGazerCooldown ?? 0) - dt);
+  player.dashHasteBuffTimer = Math.max(0, (player.dashHasteBuffTimer ?? 0) - dt);
+  player.kineticReloadWindow = Math.max(0, (player.kineticReloadWindow ?? 0) - dt);
+  player.quicksilverTimer = Math.max(0, (player.quicksilverTimer ?? 0) - dt);
+  if (player.dashAfterimages && player.dashAfterimages.length > 0) {
+    for (let i = player.dashAfterimages.length - 1; i >= 0; i--) {
+      player.dashAfterimages[i].life -= dt;
+      if (player.dashAfterimages[i].life <= 0) {
+        player.dashAfterimages.splice(i, 1);
+      }
+    }
+  }
+  const maxDashCharges = getEffectiveDashMaxCharges(player);
+  const dashCooldown = getEffectiveDashCooldown(player);
+  if (player.quicksilverTimer > 0) {
+    player.dashCharges = maxDashCharges;
+    player.dashRechargeProgress = 0;
+  } else if (player.dashCharges < maxDashCharges) {
+    player.dashRechargeProgress += dt;
+    while (player.dashRechargeProgress >= dashCooldown && player.dashCharges < maxDashCharges) {
+      player.dashRechargeProgress -= dashCooldown;
+      player.dashCharges += 1;
+    }
+    if (player.dashCharges >= maxDashCharges) {
+      player.dashRechargeProgress = 0;
+    }
+  } else {
+    player.dashRechargeProgress = 0;
+  }
   if (player.stats.opticCapacitor) {
     if (!input.firing) {
       player.capacitorIdleTimer = Math.min(1.5, (player.capacitorIdleTimer ?? 0) + dt);
@@ -650,14 +802,15 @@ export function updatePlayerMovement(
     }
   }
   // Mycelia Rooted Stance: standing still 0.6s anchors glowing mycelium roots (+35% Fire Rate + spore puffs)!
+  // Spore Hop primes rootedTimer at 0.30s so stopping after a hop halves the Rooted windup!
   if (player.fungalColony) {
-    if (input.moveX === 0 && input.moveY === 0) {
+    if (input.moveX === 0 && input.moveY === 0 && player.dashTimer <= 0) {
       player.rootedTimer = Math.min(1.0, (player.rootedTimer ?? 0) + dt);
       if (player.rootedTimer >= 0.6) {
         player.rootedStance = true;
       }
     } else {
-      player.rootedTimer = 0;
+      player.rootedTimer = player.dashStyle === 'spore_hop' && (player.dashTimer > 0 || player.dashGraceTimer > 0) ? 0.3 : 0;
       player.rootedStance = false;
     }
   }
@@ -698,47 +851,83 @@ export function updatePlayerMovement(
       : 'floor';
   const onIce = underTile === 'ice_floor';
   const tetherMult = (player.tetherSlowTimer ?? 0) > 0 ? 0.68 : 1.0;
-  const phaseWalk =
-    (player.centralLens === 'phase_rift' && player.centralActiveTimer > 0) || (player.shadowVeilTimer ?? 0) > 0;
+  const phaseWalk = (player.shadowVeilTimer ?? 0) > 0 || (player.dashInvulnTimer ?? 0) > 0;
   const chronoBoost = player.centralLens === 'chronostasis' && player.centralActiveTimer > 0;
-  const lensSpeedMult =
-    player.centralLens === 'phase_rift' && player.centralActiveTimer > 0
-      ? 1.35
-      : chronoBoost || (player.shadowVeilTimer ?? 0) > 0
-        ? 1.25
-        : 1.0;
+  const lensSpeedMult = chronoBoost || (player.shadowVeilTimer ?? 0) > 0 ? 1.25 : 1.0;
 
   const adrenalineSpeedMult =
     player.stats.adrenalineOptic && (player.adrenalineStacks ?? 0) > 0
       ? 1 + Math.min(5, player.adrenalineStacks ?? 0) * 0.04
       : 1.0;
+  const quicksilverSpeedMult = (player.quicksilverTimer ?? 0) > 0 ? 1.25 : 1.0;
 
-  const targetVx =
-    input.moveX * player.stats.speed * (onIce ? 1.12 : 1.0) * tetherMult * lensSpeedMult * adrenalineSpeedMult;
-  const targetVy =
-    input.moveY * player.stats.speed * (onIce ? 1.12 : 1.0) * tetherMult * lensSpeedMult * adrenalineSpeedMult;
-  const moving = input.moveX !== 0 || input.moveY !== 0;
-  const accel = onIce
-    ? player.stats.trueLevitation
-      ? moving
-        ? 6.2
-        : 3.4
+  if (player.dashTimer > 0) {
+    const prevDash = player.dashTimer;
+    player.dashTimer = Math.max(0, player.dashTimer - dt);
+    if (player.dashTimer <= 0) {
+      player.dashEndTrigger = true;
+    }
+    const frac = player.dashMaxTimer > 0 ? prevDash / player.dashMaxTimer : 0;
+    const ease = 0.55 + 0.45 * frac;
+    player.vx = player.dashDirX * player.dashSpeed * ease;
+    player.vy = player.dashDirY * player.dashSpeed * ease;
+
+    // Emit crisp translucent afterimages along the glide path
+    player.dashTrailTick -= dt;
+    if (player.dashTrailTick <= 0) {
+      player.dashTrailTick = 0.032;
+      const vAccent = VARIANT_BY_ID[player.variantId]?.accentColor ?? '#ffe382';
+      player.dashAfterimages.push({
+        x: player.x,
+        y: player.y,
+        life: 0.22,
+        maxLife: 0.22,
+        color: vAccent,
+      });
+      if (player.dashAfterimages.length > 10) {
+        player.dashAfterimages.shift();
+      }
+    }
+  } else {
+    const targetVx =
+      input.moveX *
+      player.stats.speed *
+      (onIce ? 1.12 : 1.0) *
+      tetherMult *
+      lensSpeedMult *
+      adrenalineSpeedMult *
+      quicksilverSpeedMult;
+    const targetVy =
+      input.moveY *
+      player.stats.speed *
+      (onIce ? 1.12 : 1.0) *
+      tetherMult *
+      lensSpeedMult *
+      adrenalineSpeedMult *
+      quicksilverSpeedMult;
+    const moving = input.moveX !== 0 || input.moveY !== 0;
+    const accel = onIce
+      ? player.stats.trueLevitation
+        ? moving
+          ? 6.2
+          : 3.4
+        : moving
+          ? 3.0
+          : 1.35
       : moving
-        ? 3.0
-        : 1.35
-    : moving
-      ? 15
-      : 10.5;
-  player.vx += (targetVx - player.vx) * Math.min(1, dt * accel);
-  player.vy += (targetVy - player.vy) * Math.min(1, dt * accel);
+        ? 15
+        : 10.5;
+    player.vx += (targetVx - player.vx) * Math.min(1, dt * accel);
+    player.vy += (targetVy - player.vy) * Math.min(1, dt * accel);
 
-  // Depth II Flooded Current Channels: gentle directional drift for Low-Hover Beholders
-  // (True Levitation glides cleanly above currents!)
-  if (!player.stats.trueLevitation) {
-    const cur = getWaterCurrentVector(underTile);
-    if (cur) {
-      player.vx += cur.dx * 390 * dt;
-      player.vy += cur.dy * 390 * dt;
+    // Depth II Flooded Current Channels: gentle directional drift for Low-Hover Beholders
+    // (True Levitation glides cleanly above currents!)
+    if (!player.stats.trueLevitation) {
+      const cur = getWaterCurrentVector(underTile);
+      if (cur) {
+        player.vx += cur.dx * 390 * dt;
+        player.vy += cur.dy * 390 * dt;
+      }
     }
   }
 
@@ -804,9 +993,10 @@ export function updatePlayerMovement(
       const rx = ROOM_OFFSET_X + c * TILE_SIZE;
       const ry = ROOM_OFFSET_Y + r * TILE_SIZE;
 
+      const striderDashGlide = player.stats.striderTendon && (player.dashTimer > 0 || player.dashEndTrigger);
       if (tile === 'spikes' || tile === 'toggle_spikes') {
         const lethal = tile === 'spikes' || getToggleSpikePhase(room.hazardClock) === 'extended';
-        if (lethal && !player.stats.trueLevitation && !phaseWalk) {
+        if (lethal && !player.stats.trueLevitation && !phaseWalk && !striderDashGlide) {
           if (
             player.x > rx + 5 &&
             player.x < rx + TILE_SIZE - 5 &&
@@ -819,7 +1009,7 @@ export function updatePlayerMovement(
         continue;
       }
 
-      if (tile === 'pit' && player.stats.trueLevitation) {
+      if (tile === 'pit' && (player.stats.trueLevitation || striderDashGlide)) {
         continue;
       }
 

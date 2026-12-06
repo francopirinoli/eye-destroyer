@@ -32,6 +32,8 @@ export interface LifetimeStats {
   maxSynergiesAtOnce: number;
   tier3Fusions: number;
   maxEyesEquipped: number;
+  totalDashes: number;
+  minionsSummoned: number;
 }
 
 export interface ProgressionProfile {
@@ -49,6 +51,7 @@ export function createEmptyMarks(): CompletionMarks {
     depth4: false,
     depth6: false,
     victory: false,
+    hardVictory: false,
     heroParty: false,
     flawlessBoss: false,
     pactMaster: false,
@@ -78,6 +81,8 @@ function createEmptyStats(): LifetimeStats {
     maxSynergiesAtOnce: 0,
     tier3Fusions: 0,
     maxEyesEquipped: 1,
+    totalDashes: 0,
+    minionsSummoned: 0,
   };
 }
 
@@ -97,7 +102,7 @@ export type ProgressEvent =
   | { type: 'floor_reached'; floor: number; variantId: BeholderVariantId }
   | { type: 'enemy_kill'; kind: EnemyKind; floor: number }
   | { type: 'boss_slain'; kind: EnemyKind; floor: number; variantId: BeholderVariantId; flawless: boolean }
-  | { type: 'victory'; variantId: BeholderVariantId }
+  | { type: 'victory'; variantId: BeholderVariantId; hardMode?: boolean }
   | { type: 'hero_party_slain'; variantId: BeholderVariantId }
   | { type: 'secret_room_opened' }
   | { type: 'pact_room_entered' }
@@ -109,7 +114,9 @@ export type ProgressEvent =
   | { type: 'scroll_cast' }
   | { type: 'central_eye_cast' }
   | { type: 'teeth_updated'; teeth: number }
-  | { type: 'wheel_updated'; equippedCount: number; synergyCount: number; hasTier3: boolean };
+  | { type: 'wheel_updated'; equippedCount: number; synergyCount: number; hasTier3: boolean }
+  | { type: 'dash_used' }
+  | { type: 'minion_summoned' };
 
 class ProgressionManager {
   private profile: ProgressionProfile = createFreshProfile();
@@ -137,10 +144,16 @@ class ProgressionManager {
         return;
       }
       const parsed = JSON.parse(raw) as Partial<ProgressionProfile>;
+      const rawMarks =
+        parsed.completionMarks && typeof parsed.completionMarks === 'object' ? parsed.completionMarks : {};
+      const normalizedMarks: Record<string, CompletionMarks> = {};
+      for (const [k, v] of Object.entries(rawMarks)) {
+        normalizedMarks[k] = { ...createEmptyMarks(), ...(v ?? {}) };
+      }
       this.profile = {
         version: 2,
         unlockedIds: Array.isArray(parsed.unlockedIds) ? parsed.unlockedIds.filter((x) => typeof x === 'string') : [],
-        completionMarks: parsed.completionMarks && typeof parsed.completionMarks === 'object' ? parsed.completionMarks : {},
+        completionMarks: normalizedMarks,
         bossKindsDefeated: Array.isArray(parsed.bossKindsDefeated) ? parsed.bossKindsDefeated : [],
         stats: { ...createEmptyStats(), ...(parsed.stats ?? {}) },
         sandboxUnlockAll: Boolean(parsed.sandboxUnlockAll),
@@ -164,7 +177,13 @@ class ProgressionManager {
   }
 
   getMarksForVariant(variantId: string): CompletionMarks {
-    return this.profile.completionMarks[variantId] ?? createEmptyMarks();
+    const existing = this.profile.completionMarks[variantId];
+    return existing ? { ...createEmptyMarks(), ...existing } : createEmptyMarks();
+  }
+
+  isHardModeUnlocked(variantId: BeholderVariantId | string): boolean {
+    if (this.profile.sandboxUnlockAll) return true;
+    return Boolean(this.getMarksForVariant(variantId).victory);
   }
 
   getTotalCompletionMarksCount(): number {
@@ -174,6 +193,7 @@ class ProgressionManager {
       if (marks.depth4) count++;
       if (marks.depth6) count++;
       if (marks.victory) count++;
+      if (marks.hardVictory) count++;
       if (marks.heroParty) count++;
       if (marks.flawlessBoss) count++;
       if (marks.pactMaster) count++;
@@ -327,6 +347,19 @@ class ProgressionManager {
     if (s.tier3Fusions >= 1) this.grantUnlock('unlock_scroll_forge', newlyGranted);
     if (s.maxEyesEquipped >= 8) this.grantUnlock('unlock_scroll_chaos', newlyGranted);
 
+    // v3.0 Dash & Necromancy milestones
+    if ((s.totalDashes ?? 0) >= 25) this.grantUnlock('unlock_relic_strider_tendon', newlyGranted);
+    if ((s.totalDashes ?? 0) >= 40 && s.deepestFloor >= 3) this.grantUnlock('unlock_relic_static_capacitor', newlyGranted);
+    if ((s.totalDashes ?? 0) >= 60) this.grantUnlock('unlock_relic_frost_wake', newlyGranted);
+    if (defeated.has('boss_ignis') || (s.totalDashes ?? 0) >= 100) this.grantUnlock('unlock_relic_cinder_thrusters', newlyGranted);
+    if ((s.totalDashes ?? 0) >= 150) this.grantUnlock('unlock_relic_afterimage_lens', newlyGranted);
+    if (s.arenasCleared >= 2 || (s.totalDashes ?? 0) >= 200) this.grantUnlock('unlock_relic_kinetic_iris', newlyGranted);
+    if (s.pactDealsTaken >= 5 || this.getMarksForVariant('specter').depth4) {
+      this.grantUnlock('unlock_relic_phantom_membrane', newlyGranted);
+    }
+    if (s.flawlessBosses >= 2) this.grantUnlock('unlock_relic_vanguard_aegis', newlyGranted);
+    if ((s.minionsSummoned ?? 0) >= 12) this.grantUnlock('unlock_scroll_necromancy', newlyGranted);
+
     // Character Victory milestones
     if (this.getMarksForVariant('oculus').victory) this.grantUnlock('unlock_lens_paradox_collapse', newlyGranted);
     if (this.getMarksForVariant('cindermaw').victory) this.grantUnlock('unlock_eye_cinder_mine', newlyGranted);
@@ -356,6 +389,9 @@ class ProgressionManager {
         break;
       case 'floor_reached':
         if (ev.floor > s.deepestFloor) s.deepestFloor = ev.floor;
+        if (ev.variantId === 'specter' && ev.floor >= 4) {
+          this.grantUnlock('unlock_relic_phantom_membrane', newlyGranted);
+        }
         break;
       case 'enemy_kill':
         s.totalKills += 1;
@@ -385,6 +421,9 @@ class ProgressionManager {
         s.runsWon += 1;
         const marks = this.ensureMarks(ev.variantId);
         marks.victory = true;
+        if (ev.hardMode) {
+          marks.hardVictory = true;
+        }
         break;
       }
       case 'hero_party_slain': {
@@ -433,6 +472,12 @@ class ProgressionManager {
         if (ev.equippedCount > s.maxEyesEquipped) s.maxEyesEquipped = ev.equippedCount;
         if (ev.synergyCount > s.maxSynergiesAtOnce) s.maxSynergiesAtOnce = ev.synergyCount;
         if (ev.hasTier3) s.tier3Fusions = Math.max(s.tier3Fusions, 1);
+        break;
+      case 'dash_used':
+        s.totalDashes = (s.totalDashes ?? 0) + 1;
+        break;
+      case 'minion_summoned':
+        s.minionsSummoned = (s.minionsSummoned ?? 0) + 1;
         break;
     }
 

@@ -1,22 +1,35 @@
 import { getVariantPortraitDataUrl } from '../art/beholderArt';
+import { getEnemyAtlas } from '../art/enemiesArt';
+import { getHeroSpriteBank } from '../art/heroesArt';
 import { getEyeOrbDataUrl, getLensDataUrl, getRelicDataUrl, getScrollDataUrl } from '../art/items';
 import { TitleBeholderStage } from '../art/titleBeholder';
 import { FullscreenTitleScene } from '../art/titleScene';
+import { ENEMY_ARCHETYPES, FLOOR_BOSSES } from '../content/enemies';
 import { ALL_EYE_IDS, CENTRAL_LENSES, evaluateSynergies, EYE_DEFINITIONS, SYNERGY_RULES } from '../content/eyes';
+import { isHeroKind } from '../content/heroParties';
 import { RELIC_BY_ID, RELICS } from '../content/relics';
 import { ALL_SCROLL_IDS, CURSE_LABELS, SCROLL_DEFINITIONS } from '../content/scrolls';
 import { COMPLETION_MARK_DEFS, getUnlockForReward, UNLOCK_DEFINITIONS, UnlockCategory } from '../content/unlocks';
 import { BEHOLDER_VARIANTS, VARIANT_BY_ID } from '../content/variants';
 import { ALL_MUSIC_TRACK_IDS, MusicPlaybackInfo, MusicTrackId, TRACK_ROLES, TRACK_TITLES } from '../engine/audio';
-import { getEffectiveDamageMult, getEffectiveFireRateMult, swapSlots } from './beholder';
+import {
+  getEffectiveDamageMult,
+  getEffectiveFireRateMult,
+  getEffectiveShopPrice,
+  previewEyeSwapSynergies,
+  swapSlots,
+} from './beholder';
 import { progression } from './progression';
+import { getSavedRunSummary } from './runSave';
 import { DEFAULT_SETTINGS, GameSettings } from './settings';
 import { SLOT_NAMES } from './tentacles';
-import { BeholderVariantId, CentralLensId, EyeId, FloorData, PlayerState, ScrollId } from './types';
+import { BeholderVariantId, CentralLensId, EnemyKind, EyeId, FloorData, Pedestal, PlayerState, ScrollId } from './types';
 
 export interface OverlayCallbacks {
-  onStartRun: (seed?: string, variantId?: BeholderVariantId, playIntro?: boolean) => void;
+  onStartRun: (seed?: string, variantId?: BeholderVariantId, playIntro?: boolean, hardMode?: boolean) => void;
+  onContinueRun: () => void;
   onWatchIntro: (variantId: BeholderVariantId) => void;
+  onWatchEnding: (variantId: BeholderVariantId, hardMode?: boolean) => void;
   onPreviewVariant: (variantId: BeholderVariantId) => void;
   onResumeFromModal: () => void;
   onWheelChanged: () => void;
@@ -38,7 +51,39 @@ export interface OverlayCallbacks {
   getAudioStatus: () => { muted: boolean; musicEnabled: boolean; trackTitle: string };
 }
 
-type CodexTab = 'eyes' | 'relics' | 'synergies' | 'lenses' | 'secrets';
+type CodexTab = 'eyes' | 'relics' | 'synergies' | 'lenses' | 'bestiary' | 'secrets';
+type BestiaryFilter = 'all' | 'bosses' | 'anchors' | 'depths14' | 'depths58' | 'heroes';
+
+const bestiarySpriteUrlCache = new Map<EnemyKind, string>();
+
+function getBestiarySpriteDataUrl(kind: EnemyKind): string {
+  const cached = bestiarySpriteUrlCache.get(kind);
+  if (cached) return cached;
+  let frame: HTMLCanvasElement | undefined;
+  if (isHeroKind(kind)) {
+    frame = getHeroSpriteBank().heroes[kind]?.[0];
+  } else {
+    const atlas = getEnemyAtlas();
+    if (kind === 'boss_xanathos') {
+      frame = atlas.bosses.boss_xanathos_flesh?.[0];
+    } else if (kind in atlas.bosses) {
+      frame = (atlas.bosses as Record<string, HTMLCanvasElement[]>)[kind]?.[0];
+    } else {
+      frame = atlas.regular[kind]?.[0];
+    }
+  }
+  const url = frame ? frame.toDataURL() : '';
+  bestiarySpriteUrlCache.set(kind, url);
+  return url;
+}
+
+const BESTIARY_ROLE_META: Record<string, { label: string; color: string; tip: string }> = {
+  swarm: { label: 'SWARM', color: '#8cff9e', tip: 'Agile pack threat — sweep with AoE or Dash through gaps.' },
+  skirmisher: { label: 'SKIRMISHER', color: '#7ce8ff', tip: 'Fast flanker & striker — punish recovery windows.' },
+  ranged: { label: 'RANGED', color: '#ffd166', tip: 'Long-range shooter — sidestep telegraphs or Dash cross-angle.' },
+  heavy: { label: 'HEAVY ANCHOR', color: '#ff8552', tip: 'High-vitality bruiser — break armor or kite around pillars.' },
+  weird: { label: 'WEIRD ANCHOR', color: '#d28aff', tip: 'Disruptive specialist — prioritize before it warps the room.' },
+};
 
 // Probe true discrete `display` transition support per animate-to-from-top-layer guide
 let cachedCanTransitionDisplay: boolean | undefined;
@@ -79,6 +124,8 @@ export class OverlayUI {
   private optionsDialog: HTMLDialogElement;
   private pauseDialog: HTMLDialogElement;
   private codexDialog: HTMLDialogElement;
+  private eyeSwapDialog: HTMLDialogElement;
+  private eyeSwapKeyHandler: ((e: KeyboardEvent) => void) | null = null;
 
   private titleBeholder: TitleBeholderStage | null = null;
   private titleScene: FullscreenTitleScene | null = null;
@@ -86,11 +133,13 @@ export class OverlayUI {
   private studioTimer: number | null = null;
   private selectedSlot: number | null = null;
   private selectedVariant: BeholderVariantId = 'oculus';
+  private selectedHardMode = false;
   private activePlayer: PlayerState | null = null;
   private activeFloor: FloorData | null = null;
   private activeKills = 0;
   private activeSeed = '';
   private codexTab: CodexTab = 'eyes';
+  private bestiaryFilter: BestiaryFilter = 'all';
   private secretsFilter: 'all' | UnlockCategory = 'all';
   private resetConfirmArmed = false;
   private onRefreshTitleView: (() => void) | null = null;
@@ -110,6 +159,7 @@ export class OverlayUI {
     this.optionsDialog = this.createRpgDialog('options-dialog', 'options-dialog-title', 'rpg-dialog options-dialog');
     this.pauseDialog = this.createRpgDialog('pause-dialog', 'pause-dialog-title', 'rpg-dialog pause-dialog rpg-scroll');
     this.codexDialog = this.createRpgDialog('codex-dialog', 'codex-dialog-title', 'rpg-dialog codex-dialog');
+    this.eyeSwapDialog = this.createRpgDialog('eye-swap-dialog', 'eye-swap-dialog-title', 'rpg-dialog eye-swap-dialog rpg-scroll');
 
     this.installGlobalTooltipSupport();
   }
@@ -154,6 +204,10 @@ export class OverlayUI {
       }
       if (dlg === this.optionsDialog) {
         this.resetConfirmArmed = false;
+      }
+      if (dlg === this.eyeSwapDialog && this.eyeSwapKeyHandler) {
+        window.removeEventListener('keydown', this.eyeSwapKeyHandler);
+        this.eyeSwapKeyHandler = null;
       }
       if ((dlg === this.optionsDialog || dlg === this.codexDialog) && this.returnToPauseAfterSubdialog) {
         this.returnToPauseAfterSubdialog = false;
@@ -347,7 +401,13 @@ export class OverlayUI {
   }
 
   isAnyModalOpen(): boolean {
-    return this.wheelDialog.open || this.optionsDialog.open || this.pauseDialog.open || this.codexDialog.open;
+    return (
+      this.wheelDialog.open ||
+      this.optionsDialog.open ||
+      this.pauseDialog.open ||
+      this.codexDialog.open ||
+      this.eyeSwapDialog.open
+    );
   }
 
   closeAllModals(): void {
@@ -356,6 +416,7 @@ export class OverlayUI {
     if (this.optionsDialog.open) this.optionsDialog.close();
     if (this.pauseDialog.open) this.pauseDialog.close();
     if (this.codexDialog.open) this.codexDialog.close();
+    if (this.eyeSwapDialog.open) this.eyeSwapDialog.close();
   }
 
   closeWheel(): void {
@@ -445,12 +506,20 @@ export class OverlayUI {
         scrim.className = 'mm-scrim';
         this.titleScene?.setShowHeroBeholder(true);
         const audio = this.callbacks.getAudioStatus();
-        const commands = [
-          { id: 'mm-btn-play', label: 'PLAY', primary: true },
+        const savedRun = getSavedRunSummary();
+        const savedMeta = savedRun
+          ? `${savedRun.variantName} · FL ${savedRun.floorLevel}${savedRun.hardMode ? ' · HARD' : ''} · ${savedRun.equippedEyes}/8 EYES`
+          : '';
+        const commands: { id: string; label: string; sub?: string; primary: boolean; isContinue?: boolean }[] = [
+          ...(savedRun
+            ? [{ id: 'mm-btn-continue', label: 'CONTINUE RUN', sub: savedMeta, primary: true, isContinue: true }]
+            : []),
+          { id: 'mm-btn-play', label: savedRun ? 'NEW RUN' : 'PLAY', primary: !savedRun },
           { id: 'mm-btn-intro', label: 'WATCH INTRO', primary: false },
           { id: 'mm-btn-codex', label: 'GRIMOIRE', primary: false },
           { id: 'mm-btn-options', label: 'OPTIONS', primary: false },
         ];
+        if (menuIndex >= commands.length) menuIndex = 0;
 
         host.innerHTML = `
           <div class="main-menu-stage">
@@ -460,7 +529,7 @@ export class OverlayUI {
                   <span class="mm-logo-line">EYE</span>
                   <span class="mm-logo-line">DESTROYER</span>
                 </h1>
-                <p class="mm-byline">A game by <strong>Beholdr</strong></p>
+                <p class="mm-byline">A game by <strong>Beholdr</strong> <span class="mm-version-pill">v3.0</span></p>
               </header>
 
               <nav class="main-menu-nav" aria-label="Main Menu">
@@ -470,11 +539,14 @@ export class OverlayUI {
                   <button
                     id="${cmd.id}"
                     type="button"
-                    class="menu-cmd-btn ${cmd.primary ? 'primary-cmd' : ''} ${idx === menuIndex ? 'is-focused' : ''}"
+                    class="menu-cmd-btn ${cmd.primary ? 'primary-cmd' : ''} ${cmd.isContinue ? 'continue-cmd' : ''} ${idx === menuIndex ? 'is-focused' : ''}"
                     data-menu-idx="${idx}"
                   >
                     <span class="cmd-cursor" aria-hidden="true">&#9656;</span>
-                    <span>${cmd.label}</span>
+                    <span class="cmd-label-wrap">
+                      <span>${cmd.label}</span>
+                      ${cmd.sub ? `<span class="continue-run-meta">${cmd.sub}</span>` : ''}
+                    </span>
                   </button>`,
                   )
                   .join('')}
@@ -510,6 +582,10 @@ export class OverlayUI {
           b.addEventListener('focus', () => syncFocus(idx, false));
         });
 
+        host.querySelector<HTMLButtonElement>('#mm-btn-continue')?.addEventListener('click', () => {
+          this.callbacks.onUiClick();
+          this.callbacks.onContinueRun();
+        });
         host.querySelector<HTMLButtonElement>('#mm-btn-play')?.addEventListener('click', () => {
           this.callbacks.onUiClick();
           activeView = 'select';
@@ -571,6 +647,10 @@ export class OverlayUI {
 
       const current = VARIANT_BY_ID[this.selectedVariant];
       const currentUnlocked = progression.isVariantUnlocked(current.id);
+      const currentHardUnlocked = progression.isHardModeUnlocked(current.id);
+      if (!currentHardUnlocked) {
+        this.selectedHardMode = false;
+      }
       const currentUnlockReq = getUnlockForReward('character', current.id);
       const currentMarks = progression.getMarksForVariant(current.id);
       const currentMarkCount = COMPLETION_MARK_DEFS.filter((m) => currentMarks[m.key]).length;
@@ -583,14 +663,14 @@ export class OverlayUI {
         return `
           <button
             type="button"
-            class="variant-crest ${v.id === this.selectedVariant ? 'active' : ''} ${unlocked ? '' : 'is-locked'}"
+            class="variant-crest ${v.id === this.selectedVariant ? 'active' : ''} ${unlocked ? '' : 'is-locked'} ${marks.hardVictory ? 'hard-cleared' : ''}"
             data-variant="${v.id}"
             aria-pressed="${v.id === this.selectedVariant ? 'true' : 'false'}"
             style="--crest-col:${v.accentColor}"
           >
             ${
               unlocked
-                ? `<span class="crest-marks-pill ${markCount > 0 ? 'has-marks' : ''}" title="${markCount}/7 Completion Marks">${markCount}/7</span>`
+                ? `<span class="crest-marks-pill ${markCount > 0 ? 'has-marks' : ''} ${marks.hardVictory ? 'hard-crown' : ''}" title="${markCount}/${COMPLETION_MARK_DEFS.length} Completion Marks${marks.hardVictory ? ' · Hard Mode Cleared!' : ''}">${marks.hardVictory ? '&#9819; ' : ''}${markCount}/${COMPLETION_MARK_DEFS.length}</span>`
                 : `<span class="crest-marks-pill locked-pill" title="Locked Beholder">&#128274;</span>`
             }
             <img
@@ -703,6 +783,11 @@ export class OverlayUI {
               <span class="cs-sub" style="color:${current.accentColor}">${current.name} &mdash; ${current.title}</span>
             </div>
             <div class="header-btn-group">
+              ${
+                currentHardUnlocked
+                  ? `<button id="btn-watch-ending" type="button" class="rpg-btn" style="border-color:${current.accentColor};color:${current.accentColor}">&#9733; WATCH ENDING</button>`
+                  : ''
+              }
               <button id="btn-open-codex" type="button" class="rpg-btn">GRIMOIRE</button>
               <button id="btn-open-options" type="button" class="rpg-btn">OPTIONS</button>
             </div>
@@ -773,9 +858,15 @@ export class OverlayUI {
                          </div>`
                   }
                   <p class="dossier-desc">${current.summary}</p>
-                  <div class="dossier-passive" style="border-color:${current.accentColor}">
-                    <span class="passive-badge" style="color:${current.accentColor}">PASSIVE &middot; ${current.passiveName.toUpperCase()}</span>
-                    <span class="passive-text">${current.passiveDesc}</span>
+                  <div class="dossier-traits-row">
+                    <div class="dossier-passive" style="border-color:${current.accentColor}">
+                      <span class="passive-badge" style="color:${current.accentColor}">PASSIVE &middot; ${current.passiveName.toUpperCase()}</span>
+                      <span class="passive-text">${current.passiveDesc}</span>
+                    </div>
+                    <div class="dossier-passive dossier-dash" style="border-color:${current.accentColor}">
+                      <span class="passive-badge" style="color:${current.accentColor}">${current.dashStyle === 'blink' ? 'BLINK [SHIFT]' : 'DASH [SHIFT]'} &middot; ${current.dashName.toUpperCase()}</span>
+                      <span class="passive-text">${current.dashDesc}</span>
+                    </div>
                   </div>
                   <div class="dossier-loadout">
                     <span class="loadout-label">EXCLUSIVE CENTRAL EYE &amp; STARTING ARSENAL (HOVER FOR DETAILS):</span>
@@ -790,8 +881,9 @@ export class OverlayUI {
                 <div class="title-controls-strip">
                   <span><kbd>WASD</kbd> Float</span>
                   <span><kbd>Mouse / Arrows</kbd> Aim &amp; Fire</span>
+                  <span><kbd>Shift</kbd> Dash</span>
                   <span><kbd>Space / RMB</kbd> Central Eye</span>
-                  <span><kbd>Q / Shift</kbd> Bomb</span>
+                  <span><kbd>Q</kbd> Bomb</span>
                   <span><kbd>F</kbd> Scroll</span>
                   <span><kbd>E</kbd> Chest / Altar</span>
                   <span><kbd>Tab</kbd> Wheel</span>
@@ -806,14 +898,47 @@ export class OverlayUI {
               <label for="seed-input">DUNGEON SEED</label>
               <input id="seed-input" type="text" maxlength="12" placeholder="RANDOM" value="${escapeAttr(currentSeed)}" />
             </div>
+            <div class="difficulty-toggle-wrap">
+              <div class="difficulty-toggle" role="group" aria-label="Run Difficulty">
+                <button
+                  id="btn-diff-normal"
+                  type="button"
+                  class="diff-pill ${!this.selectedHardMode ? 'active' : ''}"
+                  aria-pressed="${!this.selectedHardMode}"
+                >NORMAL</button>
+                <button
+                  id="btn-diff-hard"
+                  type="button"
+                  class="diff-pill hard ${this.selectedHardMode ? 'active' : ''} ${currentHardUnlocked ? '' : 'locked'}"
+                  aria-pressed="${this.selectedHardMode}"
+                  ${currentHardUnlocked ? '' : 'disabled'}
+                  title="${escapeAttr(currentHardUnlocked ? 'Hard Mode (NG+): +30% Enemy HP, +35% Boss HP, +32% Threat Budget & Faster Foes' : `Defeat Xanathos as ${current.name} to unlock Hard Mode (NG+)`)}"
+                >${currentHardUnlocked ? '&#9819; HARD (NG+)' : '&#128274; HARD (NG+)'}</button>
+              </div>
+              <span class="diff-hint ${this.selectedHardMode ? 'is-hard' : ''}">
+                ${
+                  this.selectedHardMode
+                    ? 'NG+: Tougher foes, larger packs &amp; deadlier bosses'
+                    : currentHardUnlocked
+                      ? 'Hard Mode unlocked for this Beholder'
+                      : `Clear Depth VIII as ${current.name} to unlock Hard Mode`
+                }
+              </span>
+            </div>
             <div class="btn-row">
               <button
                 id="btn-start-run"
                 type="button"
-                class="rpg-btn primary lg"
+                class="rpg-btn ${this.selectedHardMode ? 'danger' : 'primary'} lg"
                 ${currentUnlocked ? '' : 'disabled'}
               >
-                ${currentUnlocked ? 'BEGIN DESCENT &#9656;' : '&#128274; LOCKED LINEAGE'}
+                ${
+                  !currentUnlocked
+                    ? '&#128274; LOCKED LINEAGE'
+                    : this.selectedHardMode
+                      ? '&#9819; BEGIN HARD DESCENT &#9656;'
+                      : 'BEGIN DESCENT &#9656;'
+                }
               </button>
             </div>
           </footer>
@@ -845,17 +970,41 @@ export class OverlayUI {
         });
       });
 
+      host.querySelector<HTMLButtonElement>('#btn-diff-normal')?.addEventListener('click', () => {
+        if (!this.selectedHardMode) return;
+        this.callbacks.onUiClick();
+        this.selectedHardMode = false;
+        renderView();
+      });
+
+      host.querySelector<HTMLButtonElement>('#btn-diff-hard')?.addEventListener('click', () => {
+        if (!progression.isHardModeUnlocked(this.selectedVariant) || this.selectedHardMode) return;
+        this.callbacks.onUiClick();
+        this.selectedHardMode = true;
+        renderView();
+      });
+
       const startBtn = host.querySelector<HTMLButtonElement>('#btn-start-run');
       if (currentUnlocked) startBtn?.focus();
       startBtn?.addEventListener('click', () => {
         if (!progression.isVariantUnlocked(this.selectedVariant)) return;
-        this.callbacks.onStartRun(seedInput?.value.trim() || undefined, this.selectedVariant, true);
+        this.callbacks.onStartRun(
+          seedInput?.value.trim() || undefined,
+          this.selectedVariant,
+          true,
+          this.selectedHardMode,
+        );
       });
 
       host.querySelector<HTMLButtonElement>('#btn-back-main')?.addEventListener('click', () => {
         this.callbacks.onUiClick();
         activeView = 'main';
         renderView();
+      });
+
+      host.querySelector<HTMLButtonElement>('#btn-watch-ending')?.addEventListener('click', () => {
+        this.callbacks.onUiClick();
+        this.callbacks.onWatchEnding(this.selectedVariant, Boolean(currentMarks.hardVictory));
       });
 
       host.querySelector<HTMLButtonElement>('#btn-open-options')?.addEventListener('click', () => {
@@ -870,7 +1019,12 @@ export class OverlayUI {
 
       seedInput?.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' && progression.isVariantUnlocked(this.selectedVariant)) {
-          this.callbacks.onStartRun(seedInput.value.trim() || undefined, this.selectedVariant, true);
+          this.callbacks.onStartRun(
+            seedInput.value.trim() || undefined,
+            this.selectedVariant,
+            true,
+            this.selectedHardMode,
+          );
         }
       });
 
@@ -1038,7 +1192,7 @@ export class OverlayUI {
             <input id="opt-sandbox-unlock" type="checkbox" ${progression.isSandboxUnlockAll() ? 'checked' : ''} />
             <div>
               <strong>Sandbox Mode: Unlock All Content</strong>
-              <span>Temporarily unlock all v2.0 Beholders, Eyes, Lenses, Scrolls &amp; Relics for runs without altering earned Secrets</span>
+              <span>Temporarily unlock all v3.0 Beholders, Eyes, Lenses, Scrolls, Relics &amp; Hard Mode for runs without altering earned Secrets</span>
             </div>
           </label>
           <div class="progression-actions-row">
@@ -1054,12 +1208,12 @@ export class OverlayUI {
           <div class="controls-grid">
             <div><kbd>WASD</kbd> Float (Low Hover)</div>
             <div><kbd>MOUSE</kbd> / <kbd>ARROWS</kbd> 360&deg; Aim &amp; Fire</div>
+            <div><kbd>SHIFT</kbd> / <kbd>C</kbd> Dash / Spectral Blink</div>
             <div><kbd>SPACE</kbd> / <kbd>RMB</kbd> Central Eye Active</div>
-            <div><kbd>Q</kbd> / <kbd>SHIFT</kbd> Plant Alchemical Bomb</div>
+            <div><kbd>Q</kbd> / <kbd>B</kbd> Plant Alchemical Bomb</div>
             <div><kbd>F</kbd> Cast Held Scroll / Rune</div>
             <div><kbd>E</kbd> Unlock Chest / Scroll / Altar</div>
-            <div><kbd>TAB</kbd> / <kbd>I</kbd> 8-Stalk Ocular Wheel</div>
-            <div><kbd>ESC</kbd> / <kbd>P</kbd> Pause Menu &middot; <kbd>M</kbd>/<kbd>N</kbd> Audio</div>
+            <div><kbd>TAB</kbd> / <kbd>I</kbd> 8-Stalk Ocular Wheel &middot; <kbd>ESC</kbd> Pause &middot; <kbd>M</kbd>/<kbd>N</kbd> Audio</div>
           </div>
         </section>
 
@@ -1304,7 +1458,10 @@ export class OverlayUI {
 
           <header class="pause-header">
             <div class="pause-header-left">
-              <div class="pause-eyebrow">FLOOR ${floor.level} &middot; ${floor.biomeName.toUpperCase()}</div>
+              <div class="pause-eyebrow">
+                FLOOR ${floor.level} &middot; ${floor.biomeName.toUpperCase()}
+                ${floor.hardMode ? '<span class="hard-mode-badge">&#9819; HARD MODE (NG+)</span>' : ''}
+              </div>
               <h1 id="pause-dialog-title">EXPEDITION PAUSED</h1>
               ${
                 curseInfo
@@ -1352,9 +1509,9 @@ export class OverlayUI {
                   <span>RESTART RUN</span>
                   <span class="btn-sub-tag">SAME SEED</span>
                 </button>
-                <button id="pause-btn-title" type="button" class="rpg-btn danger full pause-nav-btn">
-                  <span>RETURN TO MAIN MENU</span>
-                  <span class="btn-sub-tag">ABANDON</span>
+                <button id="pause-btn-title" type="button" class="rpg-btn full pause-nav-btn">
+                  <span>SAVE &amp; MAIN MENU</span>
+                  <span class="btn-sub-tag" style="color:#8cff9e;border-color:#57d96c">AUTOSAVED</span>
                 </button>
               </div>
             </nav>
@@ -1413,11 +1570,12 @@ export class OverlayUI {
           </div>
 
           <footer class="pause-controls-bar">
-            <span><kbd>WASD</kbd> Move</span>
+            <span><kbd>WASD</kbd> Float</span>
             <span><kbd>Mouse / Arrows</kbd> Aim &amp; Fire</span>
+            <span><kbd>Shift / C</kbd> Dash</span>
             <span><kbd>Space / RMB</kbd> Central Eye</span>
-            <span><kbd>Q / Shift</kbd> Plant Bomb</span>
-            <span><kbd>F</kbd> Cast Scroll</span>
+            <span><kbd>Q / B</kbd> Bomb</span>
+            <span><kbd>F</kbd> Scroll</span>
             <span><kbd>E</kbd> Interact</span>
             <span><kbd>Tab / I</kbd> Ocular Wheel</span>
           </footer>
@@ -2265,6 +2423,7 @@ export class OverlayUI {
     let bodyHtml = '';
     const unlockedCount = progression.getUnlockedCount();
     const totalCount = progression.getTotalUnlockCount();
+    const allBestiaryEntries = Object.values(ENEMY_ARCHETYPES);
 
     if (this.codexTab === 'eyes') {
       bodyHtml = `<div class="codex-grid">${ALL_EYE_IDS.map((id) => {
@@ -2274,7 +2433,7 @@ export class OverlayUI {
         return `
           <article class="codex-card ${unlocked ? '' : 'is-locked'}" style="border-color:${unlocked ? d.color : '#473e5c'}">
             <div class="codex-card-head">
-              <img class="pixel-icon-img" src="${getEyeOrbDataUrl(id)}" alt="${d.name}" width="26" height="26" />
+              <img class="pixel-icon-img" src="${getEyeOrbDataUrl(id)}" alt="${d.name}" width="34" height="34" />
               <div>
                 <strong style="color:${unlocked ? d.color : '#9b91b0'}">${unlocked ? d.name : `LOCKED: ${d.name}`}</strong>
                 <small>${d.archetype.toUpperCase()} &middot; DMG ${d.baseDamage} &middot; CD ${d.baseCooldown.toFixed(2)}s</small>
@@ -2294,7 +2453,7 @@ export class OverlayUI {
         return `
           <article class="codex-card ${unlocked ? '' : 'is-locked'}" style="border-color:${unlocked ? r.color : '#473e5c'}">
             <div class="codex-card-head">
-              <img class="pixel-icon-img" src="${getRelicDataUrl(r.id)}" alt="${r.name}" width="26" height="26" />
+              <img class="pixel-icon-img" src="${getRelicDataUrl(r.id)}" alt="${r.name}" width="34" height="34" />
               <div>
                 <strong style="color:${unlocked ? r.color : '#9b91b0'}">${unlocked ? r.name : `LOCKED: ${r.name}`}</strong>
                 <small>${r.pactOnly ? 'ELDRITCH PACT RELIC' : 'OCULAR RELIC'}</small>
@@ -2310,8 +2469,8 @@ export class OverlayUI {
         return `
           <article class="codex-card" style="border-color:${r.color}">
             <div class="codex-card-head">
-              <img class="pixel-icon-img" src="${getEyeOrbDataUrl(r.eyeA)}" alt="" width="22" height="22" />
-              <img class="pixel-icon-img" src="${getEyeOrbDataUrl(r.eyeB)}" alt="" width="22" height="22" />
+              <img class="pixel-icon-img" src="${getEyeOrbDataUrl(r.eyeA)}" alt="" width="28" height="28" />
+              <img class="pixel-icon-img" src="${getEyeOrbDataUrl(r.eyeB)}" alt="" width="28" height="28" />
               <div>
                 <strong style="color:${r.color}">${r.name}</strong>
                 <small>${eA.name} + ${eB.name}</small>
@@ -2329,7 +2488,7 @@ export class OverlayUI {
           return `
             <article class="codex-card ${unlocked ? '' : 'is-locked'}" style="border-color:${unlocked ? l.color : '#473e5c'}">
               <div class="codex-card-head">
-                <img class="pixel-icon-img" src="${getLensDataUrl(id)}" alt="${l.name}" width="26" height="26" />
+                <img class="pixel-icon-img" src="${getLensDataUrl(id)}" alt="${l.name}" width="34" height="34" />
                 <div>
                   <strong style="color:${unlocked ? l.color : '#9b91b0'}">${unlocked ? l.name : `LOCKED: ${l.name}`}</strong>
                   <small>CENTRAL EYE &middot; ${l.maxCharge} PIPS &middot; ${l.duration.toFixed(1)}s</small>
@@ -2346,7 +2505,7 @@ export class OverlayUI {
         return `
           <article class="codex-card ${unlocked ? '' : 'is-locked'}" style="border-color:${unlocked ? sc.color : '#473e5c'}">
             <div class="codex-card-head">
-              <img class="pixel-icon-img" src="${getScrollDataUrl(id)}" alt="${sc.name}" width="26" height="26" />
+              <img class="pixel-icon-img" src="${getScrollDataUrl(id)}" alt="${sc.name}" width="32" height="32" />
               <div>
                 <strong style="color:${unlocked ? sc.color : '#9b91b0'}">${unlocked ? sc.name : `LOCKED: ${sc.name}`}</strong>
                 <small>${sc.isRune ? 'RUNE [F]' : 'SCROLL [F]'}</small>
@@ -2360,6 +2519,109 @@ export class OverlayUI {
         <div class="codex-grid">${lensesHtml}</div>
         <h2 class="codex-subhead">SCROLLS &amp; RUNES [F]</h2>
         <div class="codex-grid">${scrollsHtml}</div>
+      `;
+    } else if (this.codexTab === 'bestiary') {
+      const defeatedBosses = new Set(progression.getProfile().bossKindsDefeated);
+      const roman = ['', 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII'];
+      const sortedAll = [...allBestiaryEntries].sort((a, b) => {
+        const groupOf = (e: typeof a) => (e.isBoss ? 0 : e.isHero ? 2 : e.minFloor >= 99 ? 3 : 1);
+        const ga = groupOf(a);
+        const gb = groupOf(b);
+        if (ga !== gb) return ga - gb;
+        if (a.minFloor !== b.minFloor) return a.minFloor - b.minFloor;
+        return b.threatCost - a.threatCost;
+      });
+      const bossesList = sortedAll.filter((e) => e.isBoss);
+      const anchorsList = sortedAll.filter((e) => !e.isBoss && !e.isHero && (e.role === 'heavy' || e.role === 'weird') && e.minFloor <= 8);
+      const d14List = sortedAll.filter((e) => !e.isBoss && !e.isHero && e.minFloor >= 1 && e.minFloor <= 4);
+      const d58List = sortedAll.filter((e) => !e.isBoss && !e.isHero && e.minFloor >= 5 && e.minFloor <= 8);
+      const heroesList = sortedAll.filter((e) => e.isHero);
+
+      const shown =
+        this.bestiaryFilter === 'bosses'
+          ? bossesList
+          : this.bestiaryFilter === 'anchors'
+            ? anchorsList
+            : this.bestiaryFilter === 'depths14'
+              ? d14List
+              : this.bestiaryFilter === 'depths58'
+                ? d58List
+                : this.bestiaryFilter === 'heroes'
+                  ? heroesList
+                  : sortedAll;
+
+      const filterBtns: { id: BestiaryFilter; label: string }[] = [
+        { id: 'all', label: `ALL (${sortedAll.length})` },
+        { id: 'bosses', label: `FLOOR BOSSES (${bossesList.length})` },
+        { id: 'anchors', label: `GIANT & WEIRD ANCHORS (${anchorsList.length})` },
+        { id: 'depths14', label: `DEPTHS I–IV (${d14List.length})` },
+        { id: 'depths58', label: `DEPTHS V–VIII (${d58List.length})` },
+        { id: 'heroes', label: `HERO PARTIES (${heroesList.length})` },
+      ];
+
+      const bestiaryCardsHtml = shown
+        .map((e) => {
+          const roleMeta = BESTIARY_ROLE_META[e.role] ?? BESTIARY_ROLE_META.skirmisher;
+          const borderCol = e.isBoss ? '#ff596c' : e.isHero ? '#78b8ff' : roleMeta.color;
+          const depthTag = e.isBoss
+            ? `BOSS · DEPTH ${roman[e.minFloor] ?? e.minFloor}`
+            : e.isHero
+              ? 'ADVENTURING PARTY HERO'
+              : e.kind === 'chest_mimic'
+                ? 'SPECIAL · AMBUSH MIMIC'
+                : e.minFloor >= 99
+                  ? 'BOSS CONSTRUCT'
+                  : `DEPTH ${roman[e.minFloor] ?? e.minFloor}+`;
+          const bossMeta = e.isBoss ? FLOOR_BOSSES[e.minFloor] : null;
+          const bossSlain = e.isBoss && defeatedBosses.has(e.kind);
+          const traits = [
+            e.flying ? 'FLYING' : 'GROUNDED',
+            e.armored ? 'ARMORED' : '',
+            !e.isBoss && !e.isHero ? `THREAT ${e.threatCost}` : '',
+          ]
+            .filter(Boolean)
+            .join(' · ');
+          const sprUrl = getBestiarySpriteDataUrl(e.kind);
+          return `
+            <article class="codex-card bestiary-card ${e.isBoss ? 'is-boss' : ''}" style="border-color:${borderCol}">
+              <div class="bestiary-sprite-box" style="border-color:${borderCol}">
+                ${sprUrl ? `<img class="pixel-icon-img bestiary-sprite" src="${sprUrl}" alt="${escapeAttr(e.name)}" />` : ''}
+              </div>
+              <div class="bestiary-meta">
+                <div class="bestiary-head-row">
+                  <strong style="color:${borderCol}">${e.name}</strong>
+                  ${
+                    bossSlain
+                      ? '<span class="bestiary-slain-pill">&#10003; SLAIN</span>'
+                      : `<span class="bestiary-role-pill" style="color:${borderCol};border-color:${borderCol}">${e.isBoss ? 'BOSS' : e.isHero ? 'HERO' : roleMeta.label}</span>`
+                  }
+                </div>
+                <div class="bestiary-sub">${depthTag}${bossMeta ? ` &mdash; ${bossMeta.subtitle}` : ''}</div>
+                <div class="bestiary-stats">
+                  <span>BASE HP <strong>${e.hp}</strong></span>
+                  <span>SPD <strong>${e.speed}</strong></span>
+                  <span>${traits}</span>
+                </div>
+                <p class="bestiary-tip">${e.isBoss ? 'Multi-phase Depth Guardian with arena hazards & Hard Mode overdrive.' : e.isHero ? 'Coordinates in a 4-Hero Adventuring Party miniboss encounter.' : roleMeta.tip}</p>
+              </div>
+            </article>`;
+        })
+        .join('');
+
+      bodyHtml = `
+        <div class="secrets-filter-row" role="group" aria-label="Filter Bestiary">
+          ${filterBtns
+            .map(
+              (f) => `
+            <button
+              type="button"
+              class="secrets-filter-btn ${this.bestiaryFilter === f.id ? 'active' : ''}"
+              data-bestiary-filter="${f.id}"
+            >${f.label}</button>`,
+            )
+            .join('')}
+        </div>
+        <div class="bestiary-grid">${bestiaryCardsHtml}</div>
       `;
     } else {
       const stats = progression.getProfile().stats;
@@ -2408,7 +2670,7 @@ export class OverlayUI {
           <div class="secrets-progress-head">
             <div>
               <strong>COMPENDIUM OF SECRETS</strong>
-              <span class="secrets-progress-sub">Accomplish feats across runs to permanently unlock new v2.0 Beholders, Eyes, Lenses, Scrolls &amp; Relics.</span>
+              <span class="secrets-progress-sub">Accomplish feats across runs to permanently unlock v3.0 Beholders, Eyes, Lenses, Scrolls &amp; Relics.</span>
             </div>
             <div class="secrets-progress-nums">
               ${sandboxOn ? '<span class="sandbox-active-badge">SANDBOX: ALL UNLOCKED</span>' : ''}
@@ -2448,11 +2710,11 @@ export class OverlayUI {
     }
 
     this.codexDialog.innerHTML = `
-      <div class="dialog-shell rpg-scroll">
+      <div class="dialog-shell codex-dialog-shell">
         <header class="dialog-header">
           <div>
             <h1 id="codex-dialog-title">ARCANE GRIMOIRE &amp; COMPENDIUM</h1>
-            <p class="dialog-sub">Complete Tome of Beholder Eye Powers, Ocular Relics, Synergies, Runes &amp; Secrets</p>
+            <p class="dialog-sub">Complete Illustrated Tome of Eyes, Relics, Synergies, Lenses, Bestiary &amp; Secrets</p>
           </div>
           <form method="dialog">
             <button type="submit" class="rpg-btn" autofocus>CLOSE [ESC]</button>
@@ -2464,10 +2726,11 @@ export class OverlayUI {
           <button type="button" role="tab" aria-selected="${this.codexTab === 'relics'}" class="codex-tab ${this.codexTab === 'relics' ? 'active' : ''}" data-tab="relics">RELICS (${RELICS.length})</button>
           <button type="button" role="tab" aria-selected="${this.codexTab === 'synergies'}" class="codex-tab ${this.codexTab === 'synergies' ? 'active' : ''}" data-tab="synergies">SYNERGIES (${SYNERGY_RULES.length})</button>
           <button type="button" role="tab" aria-selected="${this.codexTab === 'lenses'}" class="codex-tab ${this.codexTab === 'lenses' ? 'active' : ''}" data-tab="lenses">LENSES &amp; SCROLLS (${Object.keys(CENTRAL_LENSES).length}/${ALL_SCROLL_IDS.length})</button>
+          <button type="button" role="tab" aria-selected="${this.codexTab === 'bestiary'}" class="codex-tab bestiary-tab-btn ${this.codexTab === 'bestiary' ? 'active' : ''}" data-tab="bestiary">BESTIARY (${allBestiaryEntries.length})</button>
           <button type="button" role="tab" aria-selected="${this.codexTab === 'secrets'}" class="codex-tab secrets-tab-btn ${this.codexTab === 'secrets' ? 'active' : ''}" data-tab="secrets">&#9733; SECRETS (${unlockedCount}/${totalCount})</button>
         </nav>
 
-        <div class="codex-body">${bodyHtml}</div>
+        <div class="codex-body rpg-scroll">${bodyHtml}</div>
       </div>
     `;
 
@@ -2477,6 +2740,17 @@ export class OverlayUI {
         if (next && next !== this.codexTab) {
           this.callbacks.onUiClick();
           this.codexTab = next;
+          this.renderCodexContents();
+        }
+      });
+    });
+
+    this.codexDialog.querySelectorAll<HTMLButtonElement>('[data-bestiary-filter]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const next = btn.dataset.bestiaryFilter as BestiaryFilter;
+        if (next && next !== this.bestiaryFilter) {
+          this.callbacks.onUiClick();
+          this.bestiaryFilter = next;
           this.renderCodexContents();
         }
       });
@@ -2522,13 +2796,22 @@ export class OverlayUI {
 
           <div class="title-eyebrow" style="color:${victory ? '#ffe066' : '#ff6b6b'}">
             ${victory ? 'THE THRONE OF THE FIRST EYE IS YOURS' : 'YOUR GAZE HAS FADED INTO DARKNESS'}
+            ${floor.hardMode ? '<span class="hard-mode-badge">&#9819; HARD MODE (NG+)</span>' : ''}
           </div>
-          <h1 class="game-title" style="color:${victory ? '#fff0a6' : '#ff6b6b'}">
-            ${victory ? 'TYRANT ASCENDED' : 'BEHOLDER SLAIN'}
+          <h1 class="game-title" style="color:${victory ? (floor.hardMode ? '#ff8c99' : '#fff0a6') : '#ff6b6b'}">
+            ${victory ? (floor.hardMode ? 'ASCENDED TYRANT' : 'TYRANT ASCENDED') : 'BEHOLDER SLAIN'}
           </h1>
+          ${
+            victory && !floor.hardMode
+              ? `<div class="end-hard-unlock-callout">&#9819; HARD MODE (NG+) IS NOW UNLOCKED FOR <strong>${variant.name}</strong>!</div>`
+              : victory && floor.hardMode
+                ? `<div class="end-hard-unlock-callout hard">&#9819; ASCENDED CROWN EARNED ON HARD MODE FOR <strong>${variant.name}</strong>!</div>`
+                : ''
+          }
 
           <div class="summary-stats">
             <div><span>BEHOLDER</span><strong style="color:${variant.accentColor}">${variant.name} (${variant.title})</strong></div>
+            <div><span>DIFFICULTY</span><strong style="color:${floor.hardMode ? '#ff6b78' : '#e6dcc5'}">${floor.hardMode ? 'HARD MODE (NG+)' : 'NORMAL'}</strong></div>
             <div><span>DEPTH REACHED</span><strong>Floor ${floor.level} &mdash; ${floor.biomeName}</strong></div>
             <div><span>FOES VANQUISHED</span><strong>${kills}</strong></div>
             <div><span>RUN SEED</span><strong>${seedCode}</strong></div>
@@ -2538,19 +2821,25 @@ export class OverlayUI {
           ${eyesHtml ? `<div class="end-eyes-row">${eyesHtml}</div>` : ''}
 
           <div class="btn-row">
-            <button id="btn-new-run" type="button" class="rpg-btn primary lg">NEW RANDOM RUN</button>
+            ${victory ? `<button id="btn-replay-ending" type="button" class="rpg-btn lg" style="border-color:${variant.accentColor};color:${variant.accentColor}">&#9733; REPLAY ENDING</button>` : ''}
+            <button id="btn-new-run" type="button" class="rpg-btn primary lg">NEW ${floor.hardMode ? 'HARD ' : 'RANDOM '}RUN</button>
             <button id="btn-retry-seed" type="button" class="rpg-btn lg">RETRY ${seedCode}</button>
             <button id="btn-change-variant" type="button" class="rpg-btn lg">MAIN MENU</button>
           </div>
         </section>
       </div>
     `;
+    const replayEndingBtn = this.root.querySelector<HTMLButtonElement>('#btn-replay-ending');
     const newBtn = this.root.querySelector<HTMLButtonElement>('#btn-new-run');
     const retryBtn = this.root.querySelector<HTMLButtonElement>('#btn-retry-seed');
     const changeBtn = this.root.querySelector<HTMLButtonElement>('#btn-change-variant');
     newBtn?.focus();
-    newBtn?.addEventListener('click', () => this.callbacks.onStartRun(undefined, player.variantId, false));
-    retryBtn?.addEventListener('click', () => this.callbacks.onStartRun(seedCode, player.variantId, false));
+    replayEndingBtn?.addEventListener('click', () => {
+      this.callbacks.onUiClick();
+      this.callbacks.onWatchEnding(player.variantId, Boolean(floor.hardMode));
+    });
+    newBtn?.addEventListener('click', () => this.callbacks.onStartRun(undefined, player.variantId, false, Boolean(floor.hardMode)));
+    retryBtn?.addEventListener('click', () => this.callbacks.onStartRun(seedCode, player.variantId, false, Boolean(floor.hardMode)));
     changeBtn?.addEventListener('click', () => {
       this.callbacks.onUiClick();
       this.showTitleScreen(undefined, player.variantId, 'main');
@@ -2792,5 +3081,237 @@ export class OverlayUI {
 
     renderStudio();
     this.studioTimer = window.setInterval(syncLiveReadout, 110);
+  }
+
+  /**
+   * Opens the interactive 8-Socket Eye Swap Selector when all 8 eye sockets are filled
+   * and the player presses [E] on a non-fusing Eye Pedestal.
+   */
+  openEyeSwapModal(
+    player: PlayerState,
+    pedestal: Pedestal,
+    onConfirmSlot: (slotIndex: number) => void,
+  ): void {
+    this.closeAllModals();
+    const incomingEyeId = pedestal.itemId as EyeId;
+    const incomingTier = pedestal.storedTier ?? 1;
+    const incomingDef = EYE_DEFINITIONS[incomingEyeId];
+
+    // Pre-select the lowest-tier socket (and among ties, one that loses the fewest synergies)
+    let selectedSlot = 0;
+    let bestScore = Infinity;
+    for (let i = 0; i < 8; i++) {
+      const eq = player.slots[i];
+      const tier = eq?.tier ?? 1;
+      const preview = previewEyeSwapSynergies(player, i, incomingEyeId);
+      const score = tier * 10 + preview.lost.length * 4 - preview.gained.length * 3;
+      if (score < bestScore) {
+        bestScore = score;
+        selectedSlot = i;
+      }
+    }
+
+    const effPrice = pedestal.priceTeeth ? getEffectiveShopPrice(player, pedestal.priceTeeth) : undefined;
+    const pactToothCost = pedestal.priceHearts ? pedestal.priceHearts * 5 : 0;
+    const costBadge = effPrice
+      ? `<span class="swap-cost-pill gold">SHOP COST: ${effPrice} TEETH</span>`
+      : pedestal.priceHearts
+        ? player.greedScale && player.teeth >= pactToothCost
+          ? `<span class="swap-cost-pill gold">PACT COST: ${pactToothCost} TEETH</span>`
+          : `<span class="swap-cost-pill pact">PACT COST: -${formatHalfHearts(pedestal.priceHearts)} MAX HEART</span>`
+        : `<span class="swap-cost-pill free">PEDESTAL SWAP · REPLACED EYE DROPS HERE</span>`;
+
+    const renderSwapBody = () => {
+      const targetEye = player.slots[selectedSlot];
+      const targetDef = targetEye ? EYE_DEFINITIONS[targetEye.id] : null;
+      const preview = previewEyeSwapSynergies(player, selectedSlot, incomingEyeId);
+
+      const slotsHtml = player.slots
+        .map((eq, idx) => {
+          const def = eq ? EYE_DEFINITIONS[eq.id] : null;
+          const slotPreview = previewEyeSwapSynergies(player, idx, incomingEyeId);
+          const netSyn = slotPreview.gained.length - slotPreview.lost.length;
+          const synBadge =
+            netSyn > 0
+              ? `<span class="swap-syn-delta gain">+${netSyn} SYN</span>`
+              : netSyn < 0
+                ? `<span class="swap-syn-delta loss">${netSyn} SYN</span>`
+                : `<span class="swap-syn-delta flat">0 SYN</span>`;
+          const isSel = idx === selectedSlot;
+          return `
+            <button
+              type="button"
+              class="swap-slot-card ${isSel ? 'selected' : ''}"
+              data-swap-slot="${idx}"
+              style="--slot-col:${def?.color ?? '#8b7fa8'}"
+            >
+              <div class="swap-slot-top">
+                <span class="swap-slot-num">[${idx + 1}] ${SLOT_NAMES[idx]}</span>
+                ${synBadge}
+              </div>
+              <div class="swap-slot-main">
+                ${def ? `<img class="swap-slot-icon" src="${getEyeOrbDataUrl(def.id)}" alt="" />` : ''}
+                <div class="swap-slot-meta">
+                  <div class="swap-slot-name">${def ? (eq!.tier >= 2 ? def.tierNames[eq!.tier - 1] : def.name) : 'Empty'}</div>
+                  <div class="swap-slot-sub">
+                    ${def ? `<strong class="tier-tag t${eq!.tier}">T${eq!.tier}</strong> <span class="swap-slot-arch">${def.archetype}</span>` : 'OPEN'}
+                  </div>
+                </div>
+              </div>
+            </button>
+          `;
+        })
+        .join('');
+
+      const gainedHtml =
+        preview.gained.length > 0
+          ? preview.gained
+              .map(
+                (s) => `
+              <div class="swap-syn-item gain">
+                <strong>+ ${s.name}</strong>
+                <span>${s.description}</span>
+              </div>`,
+              )
+              .join('')
+          : '';
+      const lostHtml =
+        preview.lost.length > 0
+          ? preview.lost
+              .map(
+                (s) => `
+              <div class="swap-syn-item loss">
+                <strong>- ${s.name}</strong>
+                <span>Breaks current adjacency synergy</span>
+              </div>`,
+              )
+              .join('')
+          : '';
+      const noDiffHtml =
+        preview.gained.length === 0 && preview.lost.length === 0
+          ? `<div class="swap-syn-empty">No synergy changes on this socket (${preview.kept.length} active ${preview.kept.length === 1 ? 'synergy' : 'synergies'} preserved).</div>`
+          : '';
+
+      this.eyeSwapDialog.innerHTML = `
+        <div class="rpg-modal-head">
+          <div>
+            <h2 id="eye-swap-dialog-title" class="rpg-modal-title">ALL 8 SOCKETS FULL — CHOOSE AN EYE TO REPLACE</h2>
+            <div class="rpg-modal-sub">CLICK A SOCKET OR PRESS [1–8] · PRESS [ENTER] TO CONFIRM · [ESC] TO CANCEL</div>
+          </div>
+          <button type="button" class="rpg-close-btn" id="eye-swap-close-btn" aria-label="Cancel Swap">&times;</button>
+        </div>
+
+        <div class="swap-incoming-banner" style="--inc-col:${incomingDef.color}">
+          <img class="swap-incoming-icon" src="${getEyeOrbDataUrl(incomingEyeId)}" alt="" />
+          <div class="swap-incoming-info">
+            <div class="swap-incoming-row">
+              <span class="swap-incoming-label">INCOMING EYE</span>
+              <span class="swap-arch-pill">${incomingDef.archetype}</span>
+              <span class="tier-tag t${incomingTier}">TIER ${incomingTier}</span>
+              ${costBadge}
+            </div>
+            <div class="swap-incoming-name">${incomingTier >= 2 ? incomingDef.tierNames[incomingTier - 1] : incomingDef.name}</div>
+            <p class="swap-incoming-desc">${incomingDef.description}</p>
+          </div>
+        </div>
+
+        <div class="swap-workspace">
+          <div class="swap-slots-grid">
+            ${slotsHtml}
+          </div>
+
+          <aside class="swap-preview-panel">
+            <div class="swap-compare-box">
+              <div class="swap-compare-title">REPLACEMENT PREVIEW · SLOT ${selectedSlot + 1} (${SLOT_NAMES[selectedSlot]})</div>
+              <div class="swap-compare-versus">
+                <div class="swap-vs-item old">
+                  ${targetDef ? `<img src="${getEyeOrbDataUrl(targetDef.id)}" alt="" />` : ''}
+                  <div>
+                    <div class="swap-vs-kicker">DROPPED TO PEDESTAL</div>
+                    <div class="swap-vs-name">${targetDef ? (targetEye!.tier >= 2 ? targetDef.tierNames[targetEye!.tier - 1] : targetDef.name) : 'None'}</div>
+                    <div class="swap-vs-tier">${targetEye ? `TIER ${targetEye.tier} PRESERVED` : ''}</div>
+                  </div>
+                </div>
+                <div class="swap-vs-arrow">→</div>
+                <div class="swap-vs-item new" style="--inc-col:${incomingDef.color}">
+                  <img src="${getEyeOrbDataUrl(incomingEyeId)}" alt="" />
+                  <div>
+                    <div class="swap-vs-kicker">GRAFTED INTO SOCKET ${selectedSlot + 1}</div>
+                    <div class="swap-vs-name">${incomingTier >= 2 ? incomingDef.tierNames[incomingTier - 1] : incomingDef.name}</div>
+                    <div class="swap-vs-tier">TIER ${incomingTier} · ${incomingDef.archetype}</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="swap-synergy-box">
+              <div class="swap-compare-title">SYNERGY IMPACT (${preview.kept.length + preview.gained.length} TOTAL AFTER SWAP)</div>
+              ${gainedHtml}
+              ${lostHtml}
+              ${noDiffHtml}
+            </div>
+
+            <div class="swap-actions-row">
+              <button type="button" class="rpg-btn primary swap-confirm-btn" id="eye-swap-confirm-btn">
+                SWAP INTO SLOT ${selectedSlot + 1} [ENTER]
+              </button>
+              <button type="button" class="rpg-btn secondary" id="eye-swap-cancel-btn">
+                CANCEL [ESC]
+              </button>
+            </div>
+          </aside>
+        </div>
+      `;
+
+      this.eyeSwapDialog.querySelectorAll<HTMLButtonElement>('[data-swap-slot]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const idx = Number(btn.dataset.swapSlot);
+          if (!Number.isFinite(idx) || idx < 0 || idx > 7) return;
+          this.callbacks.onUiClick();
+          selectedSlot = idx;
+          renderSwapBody();
+        });
+      });
+
+      this.eyeSwapDialog.querySelector<HTMLButtonElement>('#eye-swap-confirm-btn')?.addEventListener('click', () => {
+        const chosen = selectedSlot;
+        void this.closeTopLayer(this.eyeSwapDialog).then(() => {
+          onConfirmSlot(chosen);
+        });
+      });
+
+      this.eyeSwapDialog.querySelector<HTMLButtonElement>('#eye-swap-cancel-btn')?.addEventListener('click', () => {
+        this.callbacks.onUiClick();
+        void this.closeTopLayer(this.eyeSwapDialog);
+      });
+
+      this.eyeSwapDialog.querySelector<HTMLButtonElement>('#eye-swap-close-btn')?.addEventListener('click', () => {
+        this.callbacks.onUiClick();
+        void this.closeTopLayer(this.eyeSwapDialog);
+      });
+    };
+
+    if (this.eyeSwapKeyHandler) {
+      window.removeEventListener('keydown', this.eyeSwapKeyHandler);
+    }
+    this.eyeSwapKeyHandler = (e: KeyboardEvent) => {
+      if (!this.eyeSwapDialog.open) return;
+      if (e.key >= '1' && e.key <= '8') {
+        e.preventDefault();
+        selectedSlot = Number(e.key) - 1;
+        this.callbacks.onUiClick();
+        renderSwapBody();
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        const chosen = selectedSlot;
+        void this.closeTopLayer(this.eyeSwapDialog).then(() => {
+          onConfirmSlot(chosen);
+        });
+      }
+    };
+    window.addEventListener('keydown', this.eyeSwapKeyHandler);
+
+    renderSwapBody();
+    this.eyeSwapDialog.showModal();
   }
 }

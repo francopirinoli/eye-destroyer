@@ -510,7 +510,7 @@ export class SoundEngine {
       | 'gorgon'
       | 'prism'
       | 'cataclysm'
-      | 'phase_rift'
+      | 'necrotic_legion'
       | 'chronostasis'
       | 'avarice_maw'
       | 'bloom_rift'
@@ -535,11 +535,13 @@ export class SoundEngine {
       this.noise(0.38, 0.3, 460, 'lowpass', 0, 0.85, 0.6);
       this.tone('triangle', 340, 110, 0.26, 0.2, 0.02, 0.5);
       this.noise(0.2, 0.16, 2200, 'bandpass', 0.04, 1.2, 0.45);
-    } else if (lensId === 'phase_rift') {
-      // Spectral Phase: ethereal phantom blink-whoosh + eerie harmonic shimmer!
-      this.tone('sine', 380, 1280, 0.22, 0.22, 0, 0.8);
-      this.tone('triangle', 760, 440, 0.26, 0.16, 0.04, 0.85);
-      this.noise(0.18, 0.14, 2400, 'bandpass', 0, 2.2, 0.75);
+    } else if (lensId === 'necrotic_legion') {
+      // Gravecaller's Gaze: dark necromantic organ swell + eerie rattling bone summons!
+      this.tone('sawtooth', 146.83, 110, 0.44, 0.24, 0, 0.75, 580);
+      this.tone('triangle', 220, 261.63, 0.36, 0.18, 0.04, 0.85);
+      this.tone('sine', 329.63, 440, 0.34, 0.14, 0.08, 0.85);
+      this.noise(0.14, 0.16, 2200, 'bandpass', 0.03, 1.8, 0.55);
+      this.noise(0.1, 0.12, 3100, 'bandpass', 0.11, 2.2, 0.5);
     } else if (lensId === 'chronostasis') {
       // Chrono Singularity: dramatic descending sub-bass Time-Stop warp + brass clock chime!
       this.tone('sawtooth', 280, 42, 0.55, 0.28, 0, 0.8, 720);
@@ -648,6 +650,21 @@ export class SoundEngine {
     if (!this.throttle('syn', 95)) return;
     this.tone('sine', 740, 1320, 0.14, 0.2, 0, 0.65);
     this.tone('triangle', 555, 1110, 0.16, 0.15, 0.035, 0.7);
+  }
+
+  playDash(isBlink = false): void {
+    if (!this.throttle('dash', 70)) return;
+    if (isBlink) {
+      // Spectral Phase Blink-Dash: crisp ethereal warp shimmer + high crystalline snap
+      this.tone('sine', this.jitter(980), 340, 0.14, 0.18, 0, 0.65);
+      this.tone('triangle', this.jitter(420), 1360, 0.13, 0.13, 0.04, 0.7);
+      this.noise(0.11, 0.14, 2800, 'highpass', 0, 1.4, 0.55);
+    } else {
+      // Crisp tactical glide whoosh: pressurized air burst + soft low-hover pitch drop
+      this.noise(0.13, 0.2, this.jitter(1150), 'bandpass', 0, 1.1, 0.35);
+      this.tone('triangle', this.jitter(390), 155, 0.11, 0.15, 0, 0.3);
+      this.noise(0.07, 0.09, 2600, 'highpass', 0.02, 1.2, 0.25);
+    }
   }
 
   playUrnBreak(): void {

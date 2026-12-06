@@ -1,4 +1,5 @@
-import { angleBetween, dist, pointToSegmentDistSq, resolveCircleRect } from '../../engine/math';
+import { spawnEnemy } from '../../content/enemies';
+import { angleBetween, clamp, dist, pointToSegmentDistSq, resolveCircleRect } from '../../engine/math';
 import { getEffectiveDamageMult, hasSynergy } from '../beholder';
 import {
   Enemy,
@@ -13,6 +14,7 @@ import {
 import { updateBossAI } from './bossAI';
 import { damageEnemy, hitPlayer, raycastBeam, triggerPetrifyShatter } from './damage';
 import { updateHeroAI } from './heroAI';
+import { findAggroTargetForEnemy } from './minions';
 import {
   getGroundedChaseAngle,
   getWaterCurrentVector,
@@ -24,6 +26,7 @@ import {
 import {
   fireEnemyAcidLob,
   fireEnemyBolt,
+  fireStarDustMine,
   fireTimeFreezeBolt,
   fireVampiricBolt,
   spawnPlayerProjectile,
@@ -255,7 +258,10 @@ export function updateEnemies(ctx: CombatContext, dt: number): void {
     } else if (e.isHero && e.heroState) {
       updateHeroAI(ctx, e, toPlayerAng, dToPlayer, speedMult, dt);
     } else {
-      updateRegularEnemyAI(ctx, e, toPlayerAng, dToPlayer, speedMult, dt);
+      const aggro = findAggroTargetForEnemy(ctx, e);
+      const toTargetAng = aggro.minion ? angleBetween(e.x, e.y, aggro.x, aggro.y) : toPlayerAng;
+      const dToTarget = aggro.minion ? dist(e.x, e.y, aggro.x, aggro.y) : dToPlayer;
+      updateRegularEnemyAI(ctx, e, toTargetAng, dToTarget, aggro.x, aggro.y, speedMult, dt);
     }
 
     if (e.hp <= 0) {
@@ -281,6 +287,8 @@ function updateRegularEnemyAI(
   e: Enemy,
   toPlayerAng: number,
   dToPlayer: number,
+  targetX: number,
+  targetY: number,
   speedMult: number,
   dt: number,
 ): void {
@@ -288,15 +296,17 @@ function updateRegularEnemyAI(
   const blindWobble = e.blindTimer > 0 ? Math.sin(e.animTimer * 12) * 1.6 : 0;
   const spd = e.speed * speedMult;
   const fl = e.floorLevel;
-  // Smooth capped late-depth cadence & bullet speed ramp so Depths V-VIII stay intense yet skill-dodgeable!
-  const cadenceBoost = (1 + Math.min(6, fl - 1) * 0.08) * (e.champion === 'swift' ? 1.2 : 1);
-  const bulletSpdScale = 1 + Math.min(6, fl - 1) * 0.055;
+  const hard = Boolean(ctx.floor.hardMode);
+  // v3.0 tuned tempo across all 8 depths to reward Dash positioning & crisp Threat-Budget rooms; Hard Mode adds +14% cadence & +10% shot speed!
+  const cadenceBoost =
+    (1.14 + Math.min(7, fl - 1) * 0.085) * (e.champion === 'swift' ? 1.22 : 1) * (hard ? 1.14 : 1);
+  const bulletSpdScale = (1.07 + Math.min(7, fl - 1) * 0.058) * (hard ? 1.1 : 1);
 
   if (e.kind === 'crawler') {
-    const clearDirect = hasClearGroundedPath(ctx.room, e.x, e.y, p.x, p.y, e.radius);
+    const clearDirect = hasClearGroundedPath(ctx.room, e.x, e.y, targetX, targetY, e.radius);
     const chaseAng = clearDirect
       ? toPlayerAng + Math.sin(e.animTimer * 7 + e.id) * 0.24
-      : getGroundedChaseAngle(ctx.room, e, p.x, p.y);
+      : getGroundedChaseAngle(ctx.room, e, targetX, targetY);
     const a = chaseAng + blindWobble;
     e.vx += (Math.cos(a) * spd - e.vx) * Math.min(1, dt * 6.5);
     e.vy += (Math.sin(a) * spd - e.vy) * Math.min(1, dt * 6.5);
@@ -1254,6 +1264,718 @@ function updateRegularEnemyAI(
         fireEnemyBolt(ctx, e.x, e.y, toPlayerAng + blindWobble, 145, '#ffaa38', '#fff4cc', 3.5);
       }
     }
+  } else if (e.kind === 'crypt_scarab') {
+    // Depth I Crypt Scarab: skittering bone-beetle pack rusher that curls into a 1-hit deflecting shell on first strike!
+    if (e.shellTimer > 0) {
+      e.shellTimer = Math.max(0, e.shellTimer - dt);
+      e.vx *= 0.78;
+      e.vy *= 0.78;
+      if (e.shellTimer <= 0) {
+        ctx.particles.spawnBurst(e.x, e.y, 5, '#e8dec8', 22, 60, 0.12, 0.25, 2);
+      }
+    } else {
+      const clearDirect = hasClearGroundedPath(ctx.room, e.x, e.y, targetX, targetY, e.radius);
+      const zig = Math.sin(e.animTimer * 8.5 + e.id * 1.7) * 0.44;
+      const chaseAng = clearDirect ? toPlayerAng + zig : getGroundedChaseAngle(ctx.room, e, targetX, targetY);
+      e.vx += (Math.cos(chaseAng + blindWobble) * spd - e.vx) * Math.min(1, dt * 7.2);
+      e.vy += (Math.sin(chaseAng + blindWobble) * spd - e.vy) * Math.min(1, dt * 7.2);
+      e.attackCooldown -= dt * cadenceBoost;
+      if (e.attackCooldown <= 0 && dToPlayer < 88 && clearDirect) {
+        e.attackCooldown = 2.0;
+        e.vx = Math.cos(toPlayerAng + blindWobble) * (spd * 2.05);
+        e.vy = Math.sin(toPlayerAng + blindWobble) * (spd * 2.05);
+      }
+    }
+  } else if (e.kind === 'ossuary_hulk') {
+    // Depth I Bone Reliquary Hulk: towering rib-cage golem with telegraphed bone-slam shockwave + spills 2 Crawlers on death!
+    if (e.telegraphTimer > 0) {
+      e.vx *= 0.72;
+      e.vy *= 0.72;
+      e.telegraphTimer -= dt;
+      if (e.telegraphTimer <= 0) {
+        ctx.shake = Math.max(ctx.shake, 5.2);
+        ctx.sound.playHit(true);
+        const slamR = 54;
+        ctx.particles.spawnShockwave(e.x, e.y, slamR, '#e8dcc4', 0.3);
+        ctx.particles.spawnBurst(e.x, e.y, 16, '#d9cdb4', 36, 118, 0.18, 0.44, 2);
+        if (dist(e.x, e.y, p.x, p.y) <= slamR + p.radius - 4) {
+          hitPlayer(ctx, 1);
+        }
+        const phaseOffset = ((e.actionPhase ?? 0) % 2) * (Math.PI / 4);
+        e.actionPhase = (e.actionPhase ?? 0) + 1;
+        for (let k = 0; k < 4; k++) {
+          fireEnemyBolt(ctx, e.x, e.y, (k * Math.PI) / 2 + phaseOffset, 102 * bulletSpdScale, '#e8dcc4', '#ffffff', 4.0);
+        }
+        e.attackCooldown = 2.6;
+      }
+    } else {
+      const navAng = getGroundedChaseAngle(ctx.room, e, targetX, targetY) + blindWobble;
+      e.vx += (Math.cos(navAng) * spd - e.vx) * Math.min(1, dt * 3.6);
+      e.vy += (Math.sin(navAng) * spd - e.vy) * Math.min(1, dt * 3.6);
+      e.attackCooldown -= dt * speedMult * cadenceBoost;
+      if (e.attackCooldown <= 0 && dToPlayer < 130) {
+        e.telegraphTimer = 0.78;
+        e.telegraphAngle = toPlayerAng;
+        ctx.particles.spawnText(e.x, e.y - 20, 'SLAM!', '#f0e2c6', 0.55);
+      }
+    }
+  } else if (e.kind === 'leech_tadpole') {
+    // Depth II Cistern Leech: amphibious hopper riding water currents with darting lunges + short acid spit!
+    e.stateTimer -= dt * cadenceBoost;
+    if (e.stateTimer <= 0) {
+      e.stateTimer = Math.max(0.82, 1.18 - (fl - 1) * 0.05);
+      const clearDirect = hasClearGroundedPath(ctx.room, e.x, e.y, targetX, targetY, e.radius);
+      const navAng = clearDirect ? toPlayerAng : getGroundedChaseAngle(ctx.room, e, targetX, targetY);
+      const hopAng = navAng + ctx.rng.range(-0.22, 0.22) + blindWobble;
+      e.vx = Math.cos(hopAng) * spd * 2.15;
+      e.vy = Math.sin(hopAng) * spd * 2.15;
+      ctx.particles.spawnBurst(e.x, e.y + 4, 3, '#6ef5a8', 14, 42, 0.1, 0.22, 1.5);
+    } else {
+      e.vx *= 0.91;
+      e.vy *= 0.91;
+    }
+    e.attackCooldown -= dt * speedMult * cadenceBoost;
+    if (e.attackCooldown <= 0 && dToPlayer < 142 && hasClearProjectileLOS(ctx.room, e.x, e.y, targetX, targetY)) {
+      e.attackCooldown = 2.05;
+      fireEnemyBolt(ctx, e.x, e.y, toPlayerAng + blindWobble, 118 * bulletSpdScale, '#5ee68a', '#e8ffdf', 3.4, undefined, false, 0, 1.25);
+    }
+  } else if (e.kind === 'bloated_toad') {
+    // Depth II Abyssal Gulper: inhales to pull the Beholder inward (Dash counterplay!), then belches splitting slime!
+    if ((e.inhaleTimer ?? 0) > 0) {
+      e.vx *= 0.72;
+      e.vy *= 0.72;
+      e.inhaleTimer = Math.max(0, (e.inhaleTimer ?? 0) - dt);
+      const dPlayerReal = dist(e.x, e.y, p.x, p.y);
+      if (dPlayerReal > e.radius + p.radius + 6 && dPlayerReal < 185 && p.dashTimer <= 0) {
+        const pullAng = angleBetween(p.x, p.y, e.x, e.y);
+        const pullSpeed = (1 - dPlayerReal / 205) * 44 + 28;
+        const stepX = Math.cos(pullAng) * pullSpeed * dt;
+        const stepY = Math.sin(pullAng) * pullSpeed * dt;
+        p.x = Math.max(ROOM_OFFSET_X + p.radius, Math.min(ROOM_OFFSET_X + ROOM_INNER_W - p.radius, p.x + stepX));
+        p.y = Math.max(ROOM_OFFSET_Y + p.radius, Math.min(ROOM_OFFSET_Y + ROOM_INNER_H - p.radius, p.y + stepY));
+        // Keep pulled Beholder cleanly outside solid rock/pillar tiles!
+        for (let r = 0; r < ROOM_ROWS; r++) {
+          for (let c = 0; c < ROOM_COLS; c++) {
+            const tk = ctx.room.tiles[r][c];
+            if (isNonBlockingFloorTile(tk) || tk === 'pit') continue;
+            const res = resolveCircleRect(
+              p.x,
+              p.y,
+              p.radius,
+              ROOM_OFFSET_X + c * TILE_SIZE + 2,
+              ROOM_OFFSET_Y + r * TILE_SIZE + 2,
+              TILE_SIZE - 4,
+              TILE_SIZE - 4,
+            );
+            if (res.collided) {
+              p.x = res.x;
+              p.y = res.y;
+            }
+          }
+        }
+        p.vx += Math.cos(pullAng) * pullSpeed * dt * 2.0;
+        p.vy += Math.sin(pullAng) * pullSpeed * dt * 2.0;
+      }
+      if (Math.random() < dt * 16) {
+        const pa = toPlayerAng + ctx.rng.range(-0.65, 0.65);
+        const pr = ctx.rng.range(32, 85);
+        ctx.particles.spawnBurst(e.x + Math.cos(pa) * pr, e.y + Math.sin(pa) * pr, 1, '#a8ff96', 8, 22, 0.14, 0.28, 2);
+      }
+      if ((e.inhaleTimer ?? 0) <= 0) {
+        ctx.sound.playHit(true);
+        ctx.shake = Math.max(ctx.shake, 3.2);
+        ctx.particles.spawnShockwave(e.x, e.y, 34, '#6ef57e', 0.25);
+        // Giant slow central ooze glob + 4 flanking droplets + 1 lobbed slime puddle!
+        fireEnemyBolt(ctx, e.x, e.y, toPlayerAng + blindWobble, 84 * bulletSpdScale, '#4de05e', '#f2ffe6', 6.2);
+        for (const off of [-0.52, -0.24, 0.24, 0.52]) {
+          fireEnemyBolt(ctx, e.x, e.y, toPlayerAng + off + blindWobble, 108 * bulletSpdScale, '#6ef57e', '#e8ffdf', 3.4);
+        }
+        fireEnemyAcidLob(ctx, e.x, e.y - 4, targetX, targetY, 'slime');
+        e.attackCooldown = 2.75;
+      }
+    } else {
+      const navAng = getGroundedChaseAngle(ctx.room, e, targetX, targetY) + blindWobble;
+      e.vx += (Math.cos(navAng) * spd - e.vx) * Math.min(1, dt * 3.4);
+      e.vy += (Math.sin(navAng) * spd - e.vy) * Math.min(1, dt * 3.4);
+      e.attackCooldown -= dt * speedMult * cadenceBoost;
+      if (e.attackCooldown <= 0 && dToPlayer < 190) {
+        e.inhaleTimer = 1.5;
+        e.telegraphAngle = toPlayerAng;
+        ctx.particles.spawnText(e.x, e.y - 20, 'INHALE!', '#9cff80', 0.65);
+      }
+    }
+  } else if (e.kind === 'homunculus') {
+    // Depth III Vial Homunculus: jittery glass-bellied sprinter that bursts into a volatile neutral splash on death!
+    const lowHpBoost = e.hp < e.maxHp * 0.55 ? 1.24 : 1.0;
+    const clearDirect = hasClearGroundedPath(ctx.room, e.x, e.y, targetX, targetY, e.radius);
+    const jitter = Math.sin(e.animTimer * 13 + e.id * 2.1) * 0.5;
+    const navAng = clearDirect ? toPlayerAng + jitter : getGroundedChaseAngle(ctx.room, e, targetX, targetY);
+    e.vx += (Math.cos(navAng + blindWobble) * spd * lowHpBoost - e.vx) * Math.min(1, dt * 6.8);
+    e.vy += (Math.sin(navAng + blindWobble) * spd * lowHpBoost - e.vy) * Math.min(1, dt * 6.8);
+    if (Math.random() < dt * (lowHpBoost > 1 ? 14 : 6)) {
+      ctx.particles.spawnBurst(e.x, e.y - 4, 1, lowHpBoost > 1 ? '#a8fff5' : '#66f2cc', 10, 32, 0.12, 0.28, 1.5);
+    }
+  } else if (e.kind === 'tesla_coil_golem') {
+    // Depth III Aether Pylon Construct: arcs a crackling live electric tether to a nearby ally! Kill the ally or Blink across!
+    const roomCx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
+    const roomCy = ROOM_OFFSET_Y + ROOM_INNER_H / 2;
+    const centerAng = angleBetween(e.x, e.y, roomCx, roomCy);
+    const wantCenter = dist(e.x, e.y, roomCx, roomCy) > 75;
+    const moveAng = wantCenter
+      ? steerGroundedLocal(ctx.room, e, centerAng)
+      : steerGroundedLocal(ctx.room, e, toPlayerAng + Math.PI * 0.5 * (e.id % 2 === 0 ? 1 : -1));
+    const moveScale = (e.coilChargeTimer ?? 0) > 0 ? 0.35 : 1.0;
+    e.vx += (Math.cos(moveAng + blindWobble) * spd * moveScale - e.vx) * Math.min(1, dt * 3.5);
+    e.vy += (Math.sin(moveAng + blindWobble) * spd * moveScale - e.vy) * Math.min(1, dt * 3.5);
+
+    if ((e.coilChargeTimer ?? 0) > 0) {
+      const prevTimer = e.coilChargeTimer ?? 0;
+      e.coilChargeTimer = Math.max(0, prevTimer - dt);
+      const linked = ctx.room.enemies.find(
+        (other) => other.id === e.coilTargetId && other.hp > 0 && other.spawnTimer <= 0 && dist(e.x, e.y, other.x, other.y) <= 215,
+      );
+      if (!linked) {
+        e.coilTargetId = null;
+        e.coilChargeTimer = 0;
+        e.attackCooldown = 1.4;
+      } else {
+        // Transitions from 0.85s telegraph -> 1.2s LIVE electric tether!
+        if (prevTimer > 1.2 && (e.coilChargeTimer ?? 0) <= 1.2) {
+          ctx.sound.playHit(false);
+          ctx.particles.spawnShockwave(e.x, e.y, 26, '#5ce1ff', 0.22);
+          ctx.particles.spawnText(e.x, e.y - 22, 'ARC LIVE!', '#a8f6ff', 0.55);
+        }
+        if ((e.coilChargeTimer ?? 0) <= 1.2) {
+          // Check live electric tether segment collision with Beholder!
+          const hitR = p.radius + 4;
+          if (pointToSegmentDistSq(p.x, p.y, e.x, e.y - 3, linked.x, linked.y - 2).distSq <= hitR * hitR) {
+            hitPlayer(ctx, 1);
+          }
+          if (Math.random() < dt * 16) {
+            const t = ctx.rng.next();
+            const sx = e.x + (linked.x - e.x) * t;
+            const sy = e.y - 3 + (linked.y - 2 - (e.y - 3)) * t;
+            ctx.particles.spawnBurst(sx, sy, 1, '#99f6ff', 10, 35, 0.08, 0.2, 1.5);
+          }
+        }
+        if ((e.coilChargeTimer ?? 0) <= 0) {
+          e.coilTargetId = null;
+          e.attackCooldown = 2.4;
+        }
+      }
+    } else {
+      e.attackCooldown -= dt * speedMult * cadenceBoost;
+      if (e.attackCooldown <= 0) {
+        let nearestAlly: Enemy | null = null;
+        let bestD = 190;
+        for (const other of ctx.room.enemies) {
+          if (other.id === e.id || other.hp <= 0 || other.spawnTimer > 0) continue;
+          const d = dist(e.x, e.y, other.x, other.y);
+          if (d < bestD && d > 22) {
+            bestD = d;
+            nearestAlly = other;
+          }
+        }
+        if (nearestAlly) {
+          e.coilTargetId = nearestAlly.id;
+          e.coilChargeTimer = 2.05; // 0.85s dashed warning -> 1.2s crackling arc
+          ctx.particles.spawnText(e.x, e.y - 20, 'COIL LINK!', '#7aeaff', 0.6);
+        } else {
+          // Solo fallback: clean diagonal 4-way aether discharge
+          ctx.sound.playHit(false);
+          ctx.particles.spawnShockwave(e.x, e.y, 32, '#5ce1ff', 0.24);
+          const off = ((e.actionPhase ?? 0) % 2) * (Math.PI / 4);
+          e.actionPhase = (e.actionPhase ?? 0) + 1;
+          for (let k = 0; k < 4; k++) {
+            fireEnemyBolt(ctx, e.x, e.y, (k * Math.PI) / 2 + off, 122 * bulletSpdScale, '#5ce1ff', '#ffffff', 3.8);
+          }
+          e.attackCooldown = 2.15;
+        }
+      }
+    }
+  } else if (e.kind === 'ember_imp') {
+    // Depth IV Cinder Imp: agile flying volcanic gremlin strafing cover & lobbing burning napalm embers!
+    const desired =
+      dToPlayer < 88 ? toPlayerAng + Math.PI : dToPlayer > 175 ? toPlayerAng : toPlayerAng + (e.id % 2 === 0 ? 1.22 : -1.22);
+    const dart = desired + Math.sin(e.animTimer * 6 + e.id) * 0.35 + blindWobble;
+    e.vx += (Math.cos(dart) * spd - e.vx) * Math.min(1, dt * 5.6);
+    e.vy += (Math.sin(dart) * spd - e.vy) * Math.min(1, dt * 5.6);
+
+    if (e.telegraphTimer > 0) {
+      e.telegraphTimer -= dt;
+      if (e.telegraphTimer <= 0) {
+        ctx.sound.playHit(false);
+        const leadX = targetX + (targetX === p.x ? p.vx * 0.2 : 0) + (e.blindTimer > 0 ? ctx.rng.range(-36, 36) : 0);
+        const leadY = targetY + (targetY === p.y ? p.vy * 0.2 : 0) + (e.blindTimer > 0 ? ctx.rng.range(-36, 36) : 0);
+        fireEnemyAcidLob(ctx, e.x, e.y - 6, leadX, leadY, 'napalm');
+        e.attackCooldown = Math.max(1.85, 2.35 - (fl - 4) * 0.08);
+      }
+    } else {
+      e.attackCooldown -= dt * speedMult * cadenceBoost;
+      if (e.attackCooldown <= 0 && dToPlayer < 225) {
+        e.telegraphTimer = 0.4;
+        e.telegraphAngle = toPlayerAng;
+      }
+    }
+  } else if (e.kind === 'forge_behemoth') {
+    // Depth IV Molten Anvil Colossus: cycles Slag Cone -> Magma Charge -> Glowing Cooling Vent (+55% weak-spot crit!)
+    const phase = e.actionPhase ?? 0;
+    if ((e.coolingTimer ?? 0) > 0) {
+      // Exposed Cooling Vent recovery window: stands steaming, glowing white-orange, takes +55% damage!
+      e.vx *= 0.72;
+      e.vy *= 0.72;
+      e.coolingTimer = Math.max(0, (e.coolingTimer ?? 0) - dt);
+      if (Math.random() < dt * 14) {
+        ctx.particles.spawnBurst(e.x, e.y - 8, 1, '#fff2b8', 12, 38, 0.14, 0.32, 2);
+      }
+      if ((e.coolingTimer ?? 0) <= 0) {
+        e.actionPhase = 0;
+        e.attackCooldown = 1.65;
+      }
+    } else if (phase === 1 && e.stateTimer > 0 && e.telegraphTimer <= 0) {
+      // Active Burning Magma Charge dropping fiery trail pools!
+      e.stateTimer -= dt;
+      const chargeSpd = 165 * speedMult;
+      e.vx = Math.cos(e.telegraphAngle) * chargeSpd;
+      e.vy = Math.sin(e.telegraphAngle) * chargeSpd;
+      if (Math.floor((e.stateTimer + dt) / 0.24) !== Math.floor(e.stateTimer / 0.24)) {
+        ctx.pools.push({
+          x: e.x,
+          y: e.y + 4,
+          radius: 19,
+          kind: 'napalm',
+          life: 3.1,
+          maxLife: 3.1,
+          damagePerSec: 1,
+          fromPlayer: false,
+          tickTimer: 0.3,
+        });
+        ctx.particles.spawnBurst(e.x, e.y + 4, 4, '#ff7a29', 18, 52, 0.14, 0.3, 2);
+      }
+      if (e.stateTimer <= 0) {
+        // Enter exposed Cooling Vent phase!
+        e.vx *= 0.25;
+        e.vy *= 0.25;
+        e.actionPhase = 2;
+        e.coolingTimer = 2.15;
+        ctx.sound.playShieldBlock(true);
+        ctx.particles.spawnShockwave(e.x, e.y, 30, '#fff2b8', 0.25);
+        ctx.particles.spawnText(e.x, e.y - 24, 'COOLING VENT!', '#fff2a6', 0.85);
+      }
+    } else if (e.telegraphTimer > 0) {
+      e.vx *= 0.72;
+      e.vy *= 0.72;
+      e.telegraphTimer -= dt;
+      if (e.telegraphTimer > 0.25) {
+        e.telegraphAngle = toPlayerAng + blindWobble;
+      }
+      if (e.telegraphTimer <= 0) {
+        if (phase === 0) {
+          // Beat 0: Molten Slag Cone (5 fiery bolts + 1 napalm lob)
+          ctx.sound.playHit(true);
+          ctx.shake = Math.max(ctx.shake, 4.0);
+          ctx.particles.spawnShockwave(e.x, e.y, 38, '#ff6a1f', 0.25);
+          for (let s = -2; s <= 2; s++) {
+            fireEnemyBolt(ctx, e.x, e.y, e.telegraphAngle + s * 0.2, 118 * bulletSpdScale, '#ff5e1f', '#fff5bd', 4.3);
+          }
+          fireEnemyAcidLob(
+            ctx,
+            e.x,
+            e.y - 6,
+            e.x + Math.cos(e.telegraphAngle) * 76,
+            e.y + Math.sin(e.telegraphAngle) * 76,
+            'napalm',
+          );
+          e.actionPhase = 1;
+          e.attackCooldown = 1.95;
+        } else {
+          // Beat 1: Launch Burning Magma Charge!
+          ctx.sound.playHit(true);
+          ctx.particles.spawnBurst(e.x, e.y, 12, '#ff9438', 28, 95, 0.16, 0.36, 2);
+          e.stateTimer = 0.56;
+        }
+      }
+    } else {
+      const navAng = getGroundedChaseAngle(ctx.room, e, targetX, targetY) + blindWobble;
+      e.vx += (Math.cos(navAng) * spd - e.vx) * Math.min(1, dt * 3.4);
+      e.vy += (Math.sin(navAng) * spd - e.vy) * Math.min(1, dt * 3.4);
+      e.attackCooldown -= dt * speedMult * cadenceBoost;
+      if (e.attackCooldown <= 0 && dToPlayer < 195) {
+        e.telegraphTimer = phase === 0 ? 0.72 : 0.65;
+        e.telegraphAngle = toPlayerAng + blindWobble;
+        ctx.particles.spawnText(e.x, e.y - 22, phase === 0 ? 'SLAG CONE!' : 'MAGMA CHARGE!', '#ff9b42', 0.6);
+      }
+    }
+  } else if (e.kind === 'frost_mote') {
+    // Depth V Rime Wisp-Shard: floating crystalline ice sprite gliding over ice + telegraphed high-velocity diamond dart!
+    if (e.telegraphTimer > 0) {
+      e.vx *= 0.8;
+      e.vy *= 0.8;
+      e.telegraphTimer -= dt;
+      if (e.telegraphTimer > 0.18) {
+        e.telegraphAngle = toPlayerAng + blindWobble;
+      }
+      if (e.telegraphTimer <= 0) {
+        ctx.sound.playHeroCue('snipe');
+        ctx.particles.spawnBurst(e.x, e.y, 6, '#99f6ff', 20, 68, 0.12, 0.24, 2);
+        fireEnemyBolt(ctx, e.x, e.y, e.telegraphAngle, 192 * bulletSpdScale, '#80f5ff', '#ffffff', 3.4);
+        e.attackCooldown = 1.75;
+      }
+    } else {
+      const desired =
+        dToPlayer < 105 ? toPlayerAng + Math.PI : dToPlayer > 190 ? toPlayerAng : toPlayerAng + (e.id % 2 === 0 ? 1.25 : -1.25);
+      const glide = desired + Math.sin(e.animTimer * 5.2 + e.id) * 0.32 + blindWobble;
+      e.vx += (Math.cos(glide) * spd - e.vx) * Math.min(1, dt * 4.6);
+      e.vy += (Math.sin(glide) * spd - e.vy) * Math.min(1, dt * 4.6);
+      e.attackCooldown -= dt * speedMult * cadenceBoost;
+      if (e.attackCooldown <= 0 && dToPlayer < 240) {
+        e.telegraphTimer = 0.44;
+        e.telegraphAngle = toPlayerAng + blindWobble;
+      }
+    }
+  } else if (e.kind === 'glacier_mammoth') {
+    // Depth V Permafrost Golem: locks lane & unleashes an uncontrollable Glacial Slide Charge that shatters on wall impact!
+    if (e.stateTimer > 0 && e.telegraphTimer <= 0) {
+      e.stateTimer = Math.max(0, e.stateTimer - dt);
+      const slideSpd = 198 * speedMult;
+      e.vx = Math.cos(e.telegraphAngle) * slideSpd;
+      e.vy = Math.sin(e.telegraphAngle) * slideSpd;
+      if (Math.random() < dt * 16) {
+        ctx.particles.spawnBurst(e.x, e.y + 6, 1, '#99f6ff', 14, 48, 0.12, 0.26, 2);
+      }
+      if (e.stateTimer <= 0) {
+        e.vx *= 0.28;
+        e.vy *= 0.28;
+        e.attackCooldown = 2.15;
+      }
+    } else if (e.telegraphTimer > 0) {
+      e.vx *= 0.72;
+      e.vy *= 0.72;
+      e.telegraphTimer -= dt;
+      if (e.telegraphTimer > 0.26) {
+        e.telegraphAngle = toPlayerAng + blindWobble;
+      }
+      if (e.telegraphTimer <= 0) {
+        ctx.sound.playHit(true);
+        ctx.particles.spawnShockwave(e.x, e.y, 28, '#80f5ff', 0.22);
+        e.stateTimer = 1.35;
+      }
+    } else {
+      const navAng = getGroundedChaseAngle(ctx.room, e, targetX, targetY) + blindWobble;
+      e.vx += (Math.cos(navAng) * spd - e.vx) * Math.min(1, dt * 3.5);
+      e.vy += (Math.sin(navAng) * spd - e.vy) * Math.min(1, dt * 3.5);
+      e.attackCooldown -= dt * speedMult * cadenceBoost;
+      if (e.attackCooldown <= 0 && dToPlayer < 210 && hasClearGroundedPath(ctx.room, e.x, e.y, targetX, targetY, e.radius)) {
+        e.telegraphTimer = 0.76;
+        e.telegraphAngle = toPlayerAng + blindWobble;
+        ctx.particles.spawnText(e.x, e.y - 22, 'GLACIAL SLIDE!', '#99f6ff', 0.65);
+      }
+    }
+  } else if (e.kind === 'spore_mite') {
+    // Depth VI Cordyceps Hopper: swift erratic fungal parasite leaping across mycelium (leaves toxic spore puff on death!)
+    e.stateTimer -= dt * cadenceBoost;
+    if (e.stateTimer <= 0) {
+      e.stateTimer = 0.74;
+      const clearDirect = hasClearGroundedPath(ctx.room, e.x, e.y, targetX, targetY, e.radius);
+      const navAng = clearDirect ? toPlayerAng : getGroundedChaseAngle(ctx.room, e, targetX, targetY);
+      const hopAng = navAng + ctx.rng.range(-0.28, 0.28) + blindWobble;
+      e.vx = Math.cos(hopAng) * spd * 2.25;
+      e.vy = Math.sin(hopAng) * spd * 2.25;
+      ctx.particles.spawnBurst(e.x, e.y + 3, 3, '#b8ff57', 12, 38, 0.1, 0.22, 1.5);
+    } else {
+      e.vx *= 0.9;
+      e.vy *= 0.9;
+    }
+  } else if (e.kind === 'mycelial_behemoth') {
+    // Depth VI Spore-Mother Sac: hovers overhead birthing Cordyceps Hoppers, pulsing healing mist & releasing blinding spore waves!
+    if ((e.healPulseTimer ?? 0) > 0) {
+      e.healPulseTimer = Math.max(0, (e.healPulseTimer ?? 0) - dt);
+    }
+    const driftAng = toPlayerAng + Math.sin(e.animTimer * 2.1 + e.id) * 0.85 + blindWobble;
+    const desiredDistScale = dToPlayer < 95 ? -0.6 : dToPlayer > 175 ? 1.0 : 0.4;
+    e.vx += (Math.cos(driftAng) * spd * desiredDistScale - e.vx) * Math.min(1, dt * 2.8);
+    e.vy += (Math.sin(driftAng) * spd * desiredDistScale - e.vy) * Math.min(1, dt * 2.8);
+
+    if (e.telegraphTimer > 0) {
+      e.vx *= 0.78;
+      e.vy *= 0.78;
+      e.telegraphTimer -= dt;
+      if (e.telegraphTimer <= 0) {
+        // Beat 2: Slow blinding 8-way bioluminescent spore wave!
+        ctx.sound.playHit(true);
+        ctx.particles.spawnShockwave(e.x, e.y, 44, '#f576d1', 0.28);
+        for (let k = 0; k < 8; k++) {
+          const a = (k / 8) * Math.PI * 2 + e.animTimer * 0.5;
+          fireEnemyBolt(
+            ctx,
+            e.x,
+            e.y,
+            a,
+            88 * bulletSpdScale,
+            k % 2 === 0 ? '#f576d1' : '#a3ff57',
+            '#ffffff',
+            4.2,
+          );
+        }
+        e.actionPhase = 0;
+        e.attackCooldown = 2.4;
+      }
+    } else {
+      e.attackCooldown -= dt * speedMult * cadenceBoost;
+      if (e.attackCooldown <= 0) {
+        const beat = e.actionPhase ?? 0;
+        const liveMites = ctx.room.enemies.filter((o) => o.kind === 'spore_mite' && o.hp > 0).length;
+        if (beat === 0 && liveMites < 4) {
+          // Beat 0: Birth 1-2 Cordyceps Hoppers!
+          const toSpawn = Math.min(2, 4 - liveMites);
+          ctx.particles.spawnShockwave(e.x, e.y, 32, '#a3ff57', 0.25);
+          ctx.particles.spawnText(e.x, e.y - 24, 'SPORE BROOD!', '#c4ff73', 0.7);
+          for (let s = 0; s < toSpawn; s++) {
+            const a = toPlayerAng + (s === 0 ? -0.6 : 0.6);
+            const sx = clamp(e.x + Math.cos(a) * 18, ROOM_OFFSET_X + 18, ROOM_OFFSET_X + ROOM_INNER_W - 18);
+            const sy = clamp(e.y + Math.sin(a) * 18, ROOM_OFFSET_Y + 18, ROOM_OFFSET_Y + ROOM_INNER_H - 18);
+            const mite = spawnEnemy('spore_mite', sx, sy, e.floorLevel, 'none', ctx.rng);
+            mite.maxHp = Math.max(20, Math.round(mite.maxHp * 0.65));
+            mite.hp = mite.maxHp;
+            mite.spawnTimer = 0.4;
+            ctx.room.enemies.push(mite);
+          }
+          e.actionPhase = 1;
+          e.attackCooldown = 2.25;
+        } else if (beat <= 1) {
+          // Beat 1: Bioluminescent healing mist pulse!
+          e.healPulseTimer = 0.75;
+          ctx.sound.playPickup(false);
+          ctx.particles.spawnBurst(e.x, e.y, 12, '#a3ff57', 24, 82, 0.16, 0.36, 2);
+          ctx.particles.spawnText(e.x, e.y - 24, 'MYCELIAL MIST!', '#a3ff57', 0.7);
+          for (const ally of ctx.room.enemies) {
+            if (ally.id === e.id || ally.hp <= 0 || ally.spawnTimer > 0) continue;
+            if (dist(e.x, e.y, ally.x, ally.y) <= 112) {
+              ally.hp = Math.min(ally.maxHp, ally.hp + Math.round(ally.maxHp * 0.14));
+              ally.hasteTimer = Math.max(ally.hasteTimer, 2.8);
+              ctx.particles.spawnBurst(ally.x, ally.y, 5, '#b8ff57', 16, 48, 0.12, 0.25, 2);
+            }
+          }
+          e.actionPhase = 2;
+          e.attackCooldown = 2.15;
+        } else {
+          // Beat 2: Swell & telegraph blinding spore wave!
+          e.telegraphTimer = 0.76;
+          ctx.particles.spawnText(e.x, e.y - 24, 'SPORE WAVE!', '#f576d1', 0.65);
+        }
+      }
+    }
+  } else if (e.kind === 'void_moth') {
+    // Depth VII Starlight Moth: iridescent cosmic moth sweeping wide arcs while dropping delayed Star-Dust Mines!
+    const sweep = toPlayerAng + Math.PI * 0.45 * (e.id % 2 === 0 ? 1 : -1) + Math.sin(e.animTimer * 3.4 + e.id) * 0.65;
+    e.vx += (Math.cos(sweep + blindWobble) * spd - e.vx) * Math.min(1, dt * 4.5);
+    e.vy += (Math.sin(sweep + blindWobble) * spd - e.vy) * Math.min(1, dt * 4.5);
+    if (Math.random() < dt * 8) {
+      ctx.particles.spawnBurst(e.x, e.y, 1, '#ffe382', 8, 22, 0.12, 0.24, 1.5);
+    }
+    e.attackCooldown -= dt * speedMult * cadenceBoost;
+    if (e.attackCooldown <= 0) {
+      const liveMines = ctx.projectiles.filter((pr) => pr.starMine && !pr.fromPlayer).length;
+      if (liveMines < 4) {
+        fireStarDustMine(ctx, e.x, e.y, 1.45);
+        ctx.particles.spawnBurst(e.x, e.y, 6, '#d996ff', 16, 52, 0.12, 0.25, 2);
+      } else {
+        fireEnemyBolt(ctx, e.x, e.y, toPlayerAng + blindWobble, 136 * bulletSpdScale, '#d996ff', '#ffffff', 3.4);
+      }
+      e.attackCooldown = 1.65;
+    }
+  } else if (e.kind === 'gravity_monolith') {
+    // Depth VII Singularity Obelisk: alternates Gravitational Pull (Dash out!) and an expanding Golden Repulsion Ring!
+    if ((e.repelPulseTimer ?? 0) > 0) {
+      e.repelPulseTimer = Math.max(0, (e.repelPulseTimer ?? 0) - dt);
+    }
+    const roomCx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
+    const roomCy = ROOM_OFFSET_Y + ROOM_INNER_H / 2;
+    const driftAng = dist(e.x, e.y, roomCx, roomCy) > 68 ? angleBetween(e.x, e.y, roomCx, roomCy) : e.animTimer * 0.7 + e.id;
+    const pullDamp = (e.inhaleTimer ?? 0) > 0 ? 0.25 : 1.0;
+    e.vx += (Math.cos(driftAng) * spd * pullDamp - e.vx) * Math.min(1, dt * 3.0);
+    e.vy += (Math.sin(driftAng) * spd * pullDamp - e.vy) * Math.min(1, dt * 3.0);
+
+    if ((e.inhaleTimer ?? 0) > 0) {
+      e.inhaleTimer = Math.max(0, (e.inhaleTimer ?? 0) - dt);
+      const dReal = dist(e.x, e.y, p.x, p.y);
+      if (dReal > e.radius + p.radius + 8 && dReal < 195 && p.dashTimer <= 0) {
+        const pullAng = angleBetween(p.x, p.y, e.x, e.y);
+        const pullSpeed = (1 - dReal / 215) * 48 + 30;
+        p.x = clamp(p.x + Math.cos(pullAng) * pullSpeed * dt, ROOM_OFFSET_X + p.radius, ROOM_OFFSET_X + ROOM_INNER_W - p.radius);
+        p.y = clamp(p.y + Math.sin(pullAng) * pullSpeed * dt, ROOM_OFFSET_Y + p.radius, ROOM_OFFSET_Y + ROOM_INNER_H - p.radius);
+        for (let r = 0; r < ROOM_ROWS; r++) {
+          for (let c = 0; c < ROOM_COLS; c++) {
+            const tk = ctx.room.tiles[r][c];
+            if (isNonBlockingFloorTile(tk) || tk === 'pit') continue;
+            const res = resolveCircleRect(
+              p.x,
+              p.y,
+              p.radius,
+              ROOM_OFFSET_X + c * TILE_SIZE + 2,
+              ROOM_OFFSET_Y + r * TILE_SIZE + 2,
+              TILE_SIZE - 4,
+              TILE_SIZE - 4,
+            );
+            if (res.collided) {
+              p.x = res.x;
+              p.y = res.y;
+            }
+          }
+        }
+        p.vx += Math.cos(pullAng) * pullSpeed * dt * 1.8;
+        p.vy += Math.sin(pullAng) * pullSpeed * dt * 1.8;
+      }
+      if ((e.inhaleTimer ?? 0) <= 0) {
+        // Flip polarity -> GOLDEN REPULSION RING!
+        e.repelPulseTimer = 0.56;
+        ctx.sound.playHit(true);
+        ctx.shake = Math.max(ctx.shake, 4.2);
+        ctx.particles.spawnShockwave(e.x, e.y, 112, '#ffe382', 0.34);
+        ctx.particles.spawnBurst(e.x, e.y, 16, '#ffe382', 36, 125, 0.16, 0.4, 2);
+        ctx.particles.spawnText(e.x, e.y - 24, 'REPULSE!', '#ffe382', 0.7);
+        if (dReal < 120 && p.dashTimer <= 0) {
+          const pushAng = angleBetween(e.x, e.y, p.x, p.y);
+          p.x = clamp(p.x + Math.cos(pushAng) * 28, ROOM_OFFSET_X + p.radius, ROOM_OFFSET_X + ROOM_INNER_W - p.radius);
+          p.y = clamp(p.y + Math.sin(pushAng) * 28, ROOM_OFFSET_Y + p.radius, ROOM_OFFSET_Y + ROOM_INNER_H - p.radius);
+          p.vx += Math.cos(pushAng) * 145;
+          p.vy += Math.sin(pushAng) * 145;
+        }
+        for (let k = 0; k < 8; k++) {
+          const a = (k / 8) * Math.PI * 2 + e.animTimer * 0.3;
+          fireEnemyBolt(ctx, e.x, e.y, a, 106 * bulletSpdScale, k % 2 === 0 ? '#ffe382' : '#c77dff', '#ffffff', 3.8);
+        }
+        e.attackCooldown = 2.45;
+      }
+    } else {
+      e.attackCooldown -= dt * speedMult * cadenceBoost;
+      if (e.attackCooldown <= 0 && dToPlayer < 215) {
+        e.inhaleTimer = 1.45;
+        ctx.particles.spawnText(e.x, e.y - 24, 'SINGULARITY!', '#d996ff', 0.65);
+      }
+    }
+  } else if (e.kind === 'blood_cherub') {
+    // Depth VIII Ocular Seraph-Imp: agile crimson eye-angel flanking room edges & firing telegraphed twin ruby lances!
+    if (e.telegraphTimer > 0) {
+      e.vx *= 0.8;
+      e.vy *= 0.8;
+      e.telegraphTimer -= dt;
+      if (e.telegraphTimer > 0.18) {
+        e.telegraphAngle = toPlayerAng + blindWobble;
+      }
+      if (e.telegraphTimer <= 0) {
+        ctx.sound.playHeroCue('snipe');
+        const perpX = -Math.sin(e.telegraphAngle) * 6;
+        const perpY = Math.cos(e.telegraphAngle) * 6;
+        fireEnemyBolt(ctx, e.x + perpX, e.y + perpY, e.telegraphAngle, 184 * bulletSpdScale, '#ff3b5c', '#fff0f3', 3.4);
+        fireEnemyBolt(ctx, e.x - perpX, e.y - perpY, e.telegraphAngle, 184 * bulletSpdScale, '#ff3b5c', '#fff0f3', 3.4);
+        e.attackCooldown = 1.7;
+      }
+    } else {
+      const desired =
+        dToPlayer < 110 ? toPlayerAng + Math.PI : dToPlayer > 195 ? toPlayerAng : toPlayerAng + (e.id % 2 === 0 ? 1.38 : -1.38);
+      const flank = desired + Math.sin(e.animTimer * 6 + e.id) * 0.3 + blindWobble;
+      e.vx += (Math.cos(flank) * spd - e.vx) * Math.min(1, dt * 5.2);
+      e.vy += (Math.sin(flank) * spd - e.vy) * Math.min(1, dt * 5.2);
+      e.attackCooldown -= dt * speedMult * cadenceBoost;
+      if (e.attackCooldown <= 0 && dToPlayer < 245) {
+        e.telegraphTimer = 0.42;
+        e.telegraphAngle = toPlayerAng + blindWobble;
+      }
+    }
+  } else if (e.kind === 'abyssal_beholder_hulk') {
+    // Depth VIII Dread Eye-Colossus: towering rogue Elder Beholder cycling Sweeping Eye-Beam -> Antimagic Ward -> Telekinetic Slam!
+    const beat = e.actionPhase ?? 0;
+    if ((e.wardTimer ?? 0) > 0) {
+      e.wardTimer = Math.max(0, (e.wardTimer ?? 0) - dt);
+    }
+
+    if (e.beamActiveTimer > 0) {
+      // Beat 0 Active: Sweeping Crimson Disintegration Beam!
+      e.vx *= 0.78;
+      e.vy *= 0.78;
+      e.beamActiveTimer = Math.max(0, e.beamActiveTimer - dt);
+      const sweepDir = e.id % 2 === 0 ? 1 : -1;
+      e.beamAngle += sweepDir * 0.92 * dt;
+      const end = raycastBeam(ctx, e.x, e.y - 2, e.beamAngle, 290, false);
+      ctx.beams.push({
+        x1: e.x,
+        y1: e.y - 2,
+        x2: end.x,
+        y2: end.y,
+        color: '#ff3b5c',
+        coreColor: '#ffe08a',
+        width: 6,
+        life: 0.06,
+        maxLife: 0.06,
+        hostile: true,
+      });
+      const hitR = p.radius + 4;
+      if (pointToSegmentDistSq(p.x, p.y, e.x, e.y - 2, end.x, end.y).distSq <= hitR * hitR) {
+        hitPlayer(ctx, 1);
+      }
+      if (e.beamActiveTimer <= 0) {
+        e.actionPhase = 1;
+        e.attackCooldown = 1.65;
+      }
+    } else if (e.telegraphTimer > 0) {
+      e.vx *= 0.75;
+      e.vy *= 0.75;
+      e.telegraphTimer -= dt;
+      if (beat === 0 && e.telegraphTimer > 0.28) {
+        e.telegraphAngle = toPlayerAng + blindWobble;
+      }
+      if (e.telegraphTimer <= 0) {
+        if (beat === 0) {
+          // Launch Sweeping Eye-Beam starting slightly offset from locked target angle!
+          const sweepDir = e.id % 2 === 0 ? 1 : -1;
+          e.beamAngle = e.telegraphAngle - sweepDir * 0.52;
+          e.beamActiveTimer = 1.12;
+          ctx.sound.playCentralEye();
+        } else {
+          // Beat 2: Telekinetic Floor Slam shockwave + 6 imperial gold orbs!
+          ctx.shake = Math.max(ctx.shake, 5.5);
+          ctx.sound.playHit(true);
+          const slamR = 58;
+          ctx.particles.spawnShockwave(e.x, e.y, slamR, '#edd06b', 0.3);
+          ctx.particles.spawnBurst(e.x, e.y, 18, '#ff4757', 35, 125, 0.18, 0.44, 2.5);
+          if (dist(e.x, e.y, p.x, p.y) <= slamR + p.radius - 4) {
+            hitPlayer(ctx, 1);
+          }
+          for (let k = 0; k < 6; k++) {
+            fireEnemyBolt(ctx, e.x, e.y, (k / 6) * Math.PI * 2 + e.animTimer * 0.4, 114 * bulletSpdScale, '#edd06b', '#ffffff', 4.0);
+          }
+          e.actionPhase = 0;
+          e.attackCooldown = 1.95;
+        }
+      }
+    } else {
+      const orbitAng = dToPlayer > 155 ? toPlayerAng : toPlayerAng + Math.PI * 0.4 * (e.id % 2 === 0 ? 1 : -1);
+      e.vx += (Math.cos(orbitAng + blindWobble) * spd - e.vx) * Math.min(1, dt * 3.8);
+      e.vy += (Math.sin(orbitAng + blindWobble) * spd - e.vy) * Math.min(1, dt * 3.8);
+      e.attackCooldown -= dt * speedMult * cadenceBoost;
+      if (e.attackCooldown <= 0 && dToPlayer < 235) {
+        if (beat === 0) {
+          e.telegraphTimer = 0.76;
+          e.telegraphAngle = toPlayerAng + blindWobble;
+          ctx.particles.spawnText(e.x, e.y - 24, 'EYE BEAM!', '#ff5975', 0.65);
+        } else if (beat === 1) {
+          // Beat 1: Raise brief Antimagic Ward + fire 4 crisp violet bolts
+          e.wardTimer = 1.75;
+          ctx.sound.playShieldBlock(true);
+          ctx.particles.spawnShockwave(e.x, e.y, 34, '#c77dff', 0.25);
+          ctx.particles.spawnText(e.x, e.y - 24, 'ANTIMAGIC WARD!', '#d699ff', 0.7);
+          for (let k = 0; k < 4; k++) {
+            fireEnemyBolt(ctx, e.x, e.y, toPlayerAng + (k - 1.5) * 0.34, 126 * bulletSpdScale, '#c77dff', '#ffffff', 3.8);
+          }
+          e.actionPhase = 2;
+          e.attackCooldown = 1.9;
+        } else {
+          e.telegraphTimer = 0.72;
+          ctx.particles.spawnText(e.x, e.y - 24, 'TELEKINETIC SLAM!', '#edd06b', 0.65);
+        }
+      }
+    }
   }
 }
 
@@ -1300,7 +2022,7 @@ function moveEnemyWithCollision(ctx: CombatContext, e: Enemy, dt: number): void 
   const maxX = ROOM_OFFSET_X + ROOM_INNER_W - e.radius;
   const minY = ROOM_OFFSET_Y + e.radius;
   const maxY = ROOM_OFFSET_Y + ROOM_INNER_H - e.radius;
-  const isRicochetShell = e.shellTimer > 0;
+  const isRicochetShell = e.kind === 'shellback' && e.shellTimer > 0;
 
   if (e.x < minX) {
     e.x = minX;
@@ -1356,6 +2078,36 @@ function moveEnemyWithCollision(ctx: CombatContext, e: Enemy, dt: number): void 
 
   if (hitHardWall && isRicochetShell) {
     ctx.particles.spawnBurst(e.x, e.y, 5, '#b8f5e6', 25, 75, 0.12, 0.24, 2);
+  }
+
+  // Depth V Permafrost Golem (Glacier Mammoth): uncontrollable Glacial Slide Charge shatters on wall impact into an icy shock-ring!
+  if (e.kind === 'glacier_mammoth' && hitHardWall && e.stateTimer > 0 && e.telegraphTimer <= 0) {
+    e.stateTimer = 0;
+    e.vx = 0;
+    e.vy = 0;
+    e.attackCooldown = 2.25;
+    ctx.shake = Math.max(ctx.shake, 5.5);
+    ctx.sound.playShieldBlock(true);
+    ctx.particles.spawnShockwave(e.x, e.y, 48, '#80f5ff', 0.3);
+    ctx.particles.spawnBurst(e.x, e.y, 18, '#c4fbff', 36, 128, 0.18, 0.44, 2.5);
+    ctx.particles.spawnText(e.x, e.y - 22, 'GLACIER CRASH!', '#99f6ff', 0.8);
+    const bulletScale = 1.07 + Math.min(7, e.floorLevel - 1) * 0.058;
+    for (let k = 0; k < 6; k++) {
+      fireEnemyBolt(
+        ctx,
+        e.x,
+        e.y,
+        (k / 6) * Math.PI * 2 + e.animTimer * 0.3,
+        120 * bulletScale,
+        '#80f5ff',
+        '#ffffff',
+        3.8,
+        undefined,
+        false,
+        1,
+        2.2,
+      );
+    }
   }
 
   // Telekinetic WALL SLAM bonus damage: triggers ONLY when shoved by Sovereign Gilt!

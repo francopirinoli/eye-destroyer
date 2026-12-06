@@ -138,6 +138,22 @@ export const SCROLL_DEFINITIONS: Record<ScrollId, ScrollDefinition> = {
     isRune: false,
     description: '5s invisibility & phasing; foes lose lock while your first ambush volley deals 2.5x crit!',
   },
+  scroll_haste: {
+    id: 'scroll_haste',
+    name: 'Rune of Quicksilver',
+    shortName: 'QUICKSILVER',
+    color: '#7cf0ff',
+    isRune: true,
+    description: 'Grants unlimited instant Dash charges & +25% Move Speed for 7.0s in this chamber!',
+  },
+  scroll_necromancy: {
+    id: 'scroll_necromancy',
+    name: 'Scroll of the Ossuary',
+    shortName: 'OSSUARY',
+    color: '#d28aff',
+    isRune: false,
+    description: 'Raises 3 friendly Risen Skeleton Warriors (14s) to fight, draw aggro & block incoming bullets!',
+  },
 };
 
 export const ALL_SCROLL_IDS: ScrollId[] = [
@@ -157,6 +173,8 @@ export const ALL_SCROLL_IDS: ScrollId[] = [
   'scroll_judgment',
   'scroll_gamble',
   'scroll_shadow',
+  'scroll_haste',
+  'scroll_necromancy',
 ];
 
 export const CURSE_LABELS: Record<FloorCurse, { name: string; subtitle: string; color: string }> = {

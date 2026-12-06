@@ -5,8 +5,10 @@ import { LootPoolState } from '../dungeon';
 import {
   BeamEffect,
   FloorData,
+  FriendlyMinion,
   GroundPool,
   LiveBomb,
+  Pedestal,
   PlayerState,
   Projectile,
   RoomData,
@@ -32,6 +34,7 @@ export interface CombatContext {
   beams: BeamEffect[];
   pools: GroundPool[];
   bombs: LiveBomb[];
+  minions: FriendlyMinion[];
   particles: ParticleSystem;
   sound: SoundEngine;
   rng: SeededRNG;
@@ -45,6 +48,7 @@ export interface CombatContext {
   onDescendFloor: () => void;
   onEnterPactRoom: () => void;
   onTeleportBlink: () => void;
+  onRequestEyeSwap?: (pedestal: Pedestal) => void;
 }
 
 export function showBanner(

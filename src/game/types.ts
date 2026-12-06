@@ -65,7 +65,7 @@ export type CentralLensId =
   | 'gorgon'
   | 'prism'
   | 'cataclysm'
-  | 'phase_rift'
+  | 'necrotic_legion'
   | 'chronostasis'
   | 'avarice_maw'
   | 'bloom_rift'
@@ -73,6 +73,31 @@ export type CentralLensId =
   | 'mirror_clone'
   | 'blood_eclipse'
   | 'tectonic_gaze';
+
+export type FriendlyMinionKind = 'skeleton_warrior' | 'bone_archer' | 'revenant_knight' | 'mirage_decoy';
+
+export interface FriendlyMinion {
+  id: number;
+  kind: FriendlyMinionKind;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  hp: number;
+  maxHp: number;
+  speed: number;
+  damage: number;
+  life: number;
+  maxLife: number;
+  attackCooldown: number;
+  contactCooldown: number;
+  hitFlash: number;
+  animTimer: number;
+  facing: number;
+  swingTimer: number;
+  swingAngle: number;
+}
 
 export type TileKind =
   | 'floor'
@@ -130,7 +155,9 @@ export type ScrollId =
   | 'scroll_overcharge'
   | 'scroll_judgment'
   | 'scroll_gamble'
-  | 'scroll_shadow';
+  | 'scroll_shadow'
+  | 'scroll_haste'
+  | 'scroll_necromancy';
 
 export type FloorCurse = 'none' | 'blindfolded' | 'twin_vaults' | 'powder_kegs';
 
@@ -189,6 +216,25 @@ export interface ActiveSynergy {
   description: string;
 }
 
+export type DashStyle =
+  | 'standard'
+  | 'blaze_ram'
+  | 'swarm_step'
+  | 'refraction_slide'
+  | 'blink'
+  | 'chrono_snap'
+  | 'vault_lunge'
+  | 'spore_hop'
+  | 'aperture_shift';
+
+export interface DashAfterimage {
+  x: number;
+  y: number;
+  life: number;
+  maxLife: number;
+  color: string;
+}
+
 export interface PlayerStats {
   damageMult: number;
   fireRateMult: number;
@@ -231,6 +277,20 @@ export interface PlayerStats {
   demonIrisPact: boolean;
   soulLedgerPact: boolean;
   crownOfXanathos: boolean;
+  // v3.0 Dash Modifiers & Phase 3 Dash Relics
+  bonusDashCharges: number;
+  dashCooldownMult: number;
+  dashFlatCooldownAdd: number;
+  dashDistanceMult: number;
+  chronosSpur: boolean;
+  striderTendon: boolean;
+  phantomMembrane: boolean;
+  cinderThrusters: boolean;
+  frostWake: boolean;
+  staticCapacitor: boolean;
+  afterimageLens: boolean;
+  kineticIris: boolean;
+  vanguardAegis: boolean;
 }
 
 export interface PlayerState {
@@ -356,6 +416,30 @@ export interface PlayerState {
   adrenalineStacks?: number;
   sanguineKillCounter?: number;
   twinOrbiterCooldown?: number;
+  // v3.0 Skill-Based Rechargeable Dash System
+  dashStyle: DashStyle;
+  dashBaseCharges: number;
+  dashBaseCooldown: number;
+  dashBaseDistance: number;
+  dashCharges: number;
+  dashRechargeProgress: number; // 0..effectiveCooldown while missing a charge
+  dashTimer: number; // active physical burst duration remaining
+  dashMaxTimer: number;
+  dashDirX: number;
+  dashDirY: number;
+  dashSpeed: number;
+  dashGraceTimer: number; // anti-double-tap buffer between dashes
+  dashInvulnTimer: number; // ONLY populated by invulnerable Blink/Phase dashes (never standard dash!)
+  dashTrailTick: number;
+  dashGazerCooldown: number;
+  dashAfterimages: DashAfterimage[];
+  // v3.0 Phase 3 Dash Relic & Scroll runtime buffers
+  dashStartX: number;
+  dashStartY: number;
+  dashEndTrigger: boolean;
+  dashHasteBuffTimer: number;
+  kineticReloadWindow: number;
+  quicksilverTimer: number;
 }
 
 export interface Projectile {
@@ -455,6 +539,7 @@ export interface Projectile {
   isQuasarWave?: boolean;
   isTetherHook?: boolean;
   isAbyssFang?: boolean;
+  starMine?: boolean; // Depth VII Starlight Moth delayed 4-way star-dust mine
   chromaticEffect?: 'burn' | 'chill' | 'bleed' | 'hex';
 }
 
@@ -586,6 +671,8 @@ export type HeroEnemyKind =
   | 'hero_rogue'
   | 'hero_ranger';
 
+export type EnemyRole = 'swarm' | 'skirmisher' | 'ranged' | 'heavy' | 'weird';
+
 export type EnemyKind =
   | 'crawler'
   | 'cultist'
@@ -593,29 +680,45 @@ export type EnemyKind =
   | 'bat'
   | 'bone_archer'
   | 'grave_wisp'
+  | 'crypt_scarab'
+  | 'ossuary_hulk'
   | 'mire_lurker'
   | 'shellback'
+  | 'leech_tadpole'
+  | 'bloated_toad'
   | 'alchemist'
   | 'automaton'
+  | 'homunculus'
+  | 'tesla_coil_golem'
   | 'oculus_drone'
   | 'cinder_gargoyle'
   | 'slag_juggernaut'
   | 'censer_priest'
+  | 'ember_imp'
+  | 'forge_behemoth'
   | 'rime_specter'
   | 'glacier_sentinel'
   | 'frost_weaver'
+  | 'frost_mote'
+  | 'glacier_mammoth'
   | 'ice_mirror'
   | 'spore_husk'
   | 'mind_leech'
   | 'fungal_shaman'
+  | 'spore_mite'
+  | 'mycelial_behemoth'
   | 'spore_stalk'
   | 'chronomancer'
   | 'prismatic_phantom'
   | 'elder_gazer'
+  | 'void_moth'
+  | 'gravity_monolith'
   | 'star_node'
   | 'tyrant_knight'
   | 'death_kiss'
   | 'void_herald'
+  | 'blood_cherub'
+  | 'abyssal_beholder_hulk'
   | 'imperial_node'
   | 'chest_mimic'
   | 'myconid'
@@ -701,6 +804,14 @@ export interface Enemy {
   healPulseTimer?: number;
   // Depth VII Prismatic Phantom burst-damage blink tracker
   blinkDamageAccum?: number;
+  // v3.0 Wave 1 & Wave 2 Anchor / Specialist states
+  coolingTimer?: number; // Forge Behemoth exposed glowing weak-spot vent (+55% dmg!)
+  inhaleTimer?: number; // Bloated Toad active suction wind pull
+  coilTargetId?: number | null; // Tesla Coil Golem linked ally id for crackling electric tether
+  coilChargeTimer?: number; // Tesla Coil Golem tether charge/active countdown
+  actionPhase?: number; // Multi-phase cycle counter for Heavy / Weird anchors
+  wardTimer?: number; // Dread Eye-Colossus brief Antimagic Ward (-55% dmg!)
+  repelPulseTimer?: number; // Singularity Obelisk expanding Golden Repulsion Ring visual
   // Gilded Mimic boosted spoils flag
   isGildedMimic?: boolean;
   // Boss & Hero Party extras
@@ -748,6 +859,8 @@ export interface Pedestal {
   priceHearts?: number; // Pact Shrine blood cost in half-hearts (e.g. 2 = 1 heart container)
   /** Preserves charge pips when swapping Central Eye lenses onto/off a pedestal */
   storedCharge?: number;
+  /** Preserves Eye tier (T2/T3) when a player swaps an upgraded Eye back onto a pedestal */
+  storedTier?: 1 | 2 | 3;
   taken: boolean;
   bobPhase: number;
 }
@@ -816,9 +929,10 @@ export interface RoomData {
 }
 
 export interface FloorData {
-  level: number; // 1..4
+  level: number; // 1..8
   biomeName: string;
   curse: FloorCurse;
+  hardMode?: boolean;
   mapRevealed: boolean;
   rooms: Map<string, RoomData>;
   currentGx: number;
@@ -860,4 +974,4 @@ export interface FloatingText {
   maxLife: number;
 }
 
-export type GameScreen = 'title' | 'intro' | 'playing' | 'gameover' | 'victory' | 'music_studio';
+export type GameScreen = 'title' | 'intro' | 'ending' | 'playing' | 'gameover' | 'victory' | 'music_studio';

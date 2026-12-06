@@ -1,3 +1,4 @@
+import { registerBestiaryV3Sprites } from './bestiaryV3Art';
 import { bayerThreshold } from './tileset';
 
 const INK = '#0b0812';
@@ -1860,6 +1861,9 @@ function buildRegularEnemies(): {
     return c;
   };
   regular.chest_mimic = [makeChestMimic(0), makeChestMimic(1), makeChestMimic(2)];
+
+  // Register v3.0 Bestiary Wave 1 & Wave 2 monsters from dedicated module
+  registerBestiaryV3Sprites(regular);
 
   return { regular, knightBroken, glacierBroken };
 }

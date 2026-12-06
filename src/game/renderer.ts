@@ -3,6 +3,7 @@ import { drawOrnateDoor, drawTrapdoorAndPact } from '../art/doors';
 import { EnemySpriteAtlas, getEnemyAtlas } from '../art/enemiesArt';
 import { getHeroSpriteBank, HeroSpriteBank } from '../art/heroesArt';
 import { getItemAtlas, ItemSpriteAtlas } from '../art/items';
+import { getMinionFrame } from '../art/minionsArt';
 import { BiomePalette, getBiome } from '../art/palette';
 import { drawPixelText, measurePixelText } from '../art/pixelFont';
 import { bayerThreshold, BiomeTileset, getBiomeTileset } from '../art/tileset';
@@ -21,16 +22,20 @@ import { isHeroKind } from '../content/heroParties';
 import { RELIC_BY_ID } from '../content/relics';
 import { SCROLL_DEFINITIONS } from '../content/scrolls';
 import { UnlockDefinition } from '../content/unlocks';
+import { VARIANT_BY_ID } from '../content/variants';
 import { clamp, dist } from '../engine/math';
 import { ParticleSystem } from '../engine/particles';
 import {
   getAstralBeaconPulse,
   getConduitPairs,
   getConduitPhase,
+  getEffectiveDashCooldown,
+  getEffectiveDashMaxCharges,
   getEffectiveShopPrice,
   getToggleSpikePhase,
   getVigilanceSweepAngle,
   getWarpSigilPairs,
+  needsEyeSocketSwap,
 } from './beholder';
 import { CombatBanner } from './combat';
 import { roomKey } from './dungeon';
@@ -42,6 +47,7 @@ import {
   Enemy,
   EyeId,
   FloorData,
+  FriendlyMinion,
   GroundPool,
   LiveBomb,
   PlayerState,
@@ -71,6 +77,7 @@ export interface RenderState {
   beams: BeamEffect[];
   pools: GroundPool[];
   bombs: LiveBomb[];
+  minions: FriendlyMinion[];
   particles: ParticleSystem;
   banner: CombatBanner | null;
   unlockToast?: { def: UnlockDefinition; timer: number; maxTimer: number } | null;
@@ -417,17 +424,139 @@ export class GameRenderer {
         ctx.stroke();
         ctx.restore();
       }
-      // Depth VI Mycelial Shaman healing spore pulse ring!
-      if (e.kind === 'fungal_shaman' && (e.healPulseTimer ?? 0) > 0) {
-        const prog = 1 - clamp((e.healPulseTimer ?? 0) / 0.72, 0, 1);
+      // Depth VI Mycelial Shaman & Spore-Mother Sac healing spore pulse ring!
+      if ((e.kind === 'fungal_shaman' || e.kind === 'mycelial_behemoth') && (e.healPulseTimer ?? 0) > 0) {
+        const prog = 1 - clamp((e.healPulseTimer ?? 0) / 0.75, 0, 1);
         ctx.save();
-        ctx.globalAlpha = (1 - prog) * 0.75;
-        ctx.strokeStyle = '#a3ff57';
-        ctx.lineWidth = 2;
+        ctx.globalAlpha = (1 - prog) * 0.78;
+        ctx.strokeStyle = e.kind === 'mycelial_behemoth' ? '#c4ff73' : '#a3ff57';
+        ctx.lineWidth = e.kind === 'mycelial_behemoth' ? 2.5 : 2;
         ctx.beginPath();
-        ctx.arc(Math.round(e.x), Math.round(e.y), Math.round(16 + prog * 102), 0, Math.PI * 2);
+        ctx.arc(Math.round(e.x), Math.round(e.y), Math.round(18 + prog * 96), 0, Math.PI * 2);
         ctx.stroke();
         ctx.restore();
+      }
+      // Depth VII Singularity Obelisk (Gravity Monolith): Inward Gravitational Pull + Expanding Golden Repulsion Ring!
+      if (e.kind === 'gravity_monolith' && e.hp > 0) {
+        const gx = Math.round(e.x);
+        const gy = Math.round(e.y);
+        if ((e.inhaleTimer ?? 0) > 0) {
+          ctx.save();
+          ctx.strokeStyle = 'rgba(204, 130, 255, 0.42)';
+          ctx.lineWidth = 1;
+          ctx.setLineDash([4, 4]);
+          ctx.beginPath();
+          ctx.arc(gx, gy, 165, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          for (let ring = 0; ring < 2; ring++) {
+            const phase = (state.time * 1.45 + ring * 0.5) % 1;
+            const r = 155 * (1 - phase) + 18;
+            ctx.strokeStyle = phase > 0.5 ? '#ffe382' : '#c77dff';
+            ctx.lineWidth = 1.5;
+            ctx.globalAlpha = 0.72 * Math.sin(phase * Math.PI);
+            ctx.beginPath();
+            ctx.arc(gx, gy, r, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+        if ((e.repelPulseTimer ?? 0) > 0) {
+          const prog = 1 - clamp((e.repelPulseTimer ?? 0) / 0.56, 0, 1);
+          ctx.save();
+          ctx.globalAlpha = (1 - prog) * 0.85;
+          ctx.strokeStyle = '#ffe382';
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.arc(gx, gy, Math.round(18 + prog * 105), 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+      // Depth II Abyssal Gulper (Bloated Toad) animated emerald suction pull vortex!
+      if (e.kind === 'bloated_toad' && e.hp > 0 && (e.inhaleTimer ?? 0) > 0) {
+        const gx = Math.round(e.x);
+        const gy = Math.round(e.y);
+        ctx.save();
+        ctx.strokeStyle = 'rgba(130, 255, 130, 0.35)';
+        ctx.lineWidth = 1;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.arc(gx, gy, 155, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        // 8 inward-streaming suction wind trails pulling toward gulper maw
+        for (let k = 0; k < 8; k++) {
+          const ang = (k / 8) * Math.PI * 2 + state.time * 0.9;
+          const phase = (state.time * 2.2 + k * 0.37) % 1;
+          const rOuter = 135 * (1 - phase) + 18;
+          const rInner = Math.max(14, rOuter - 24);
+          ctx.strokeStyle = phase > 0.5 ? '#c9ff99' : '#5ee678';
+          ctx.lineWidth = 1.5;
+          ctx.globalAlpha = 0.75 * Math.sin(phase * Math.PI);
+          ctx.beginPath();
+          ctx.moveTo(gx + Math.cos(ang) * rOuter, gy + Math.sin(ang) * rOuter);
+          ctx.lineTo(gx + Math.cos(ang) * rInner, gy + Math.sin(ang) * rInner);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+      // Depth III Aether Pylon Construct (Tesla Coil Golem) telegraph + LIVE crackling electric tether beam!
+      if (e.kind === 'tesla_coil_golem' && e.hp > 0 && (e.coilChargeTimer ?? 0) > 0 && e.coilTargetId) {
+        const linked = state.room.enemies.find((o) => o.id === e.coilTargetId && o.hp > 0 && o.spawnTimer <= 0);
+        if (linked) {
+          const x1 = Math.round(e.x);
+          const y1 = Math.round(e.y - 3);
+          const x2 = Math.round(linked.x);
+          const y2 = Math.round(linked.y - 2);
+          const isLive = (e.coilChargeTimer ?? 0) <= 1.2;
+          ctx.save();
+          if (!isLive) {
+            // Dashed warning telegraph before the arc turns live!
+            const blink = Math.floor(state.time * 20) % 2 === 0;
+            ctx.strokeStyle = blink ? '#ffe875' : '#5ce1ff';
+            ctx.lineWidth = 1.5;
+            ctx.setLineDash([4, 4]);
+            ctx.beginPath();
+            ctx.moveTo(x1, y1);
+            ctx.lineTo(x2, y2);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.beginPath();
+            ctx.arc(x2, y2, linked.radius + 4, 0, Math.PI * 2);
+            ctx.stroke();
+          } else {
+            // Crackling jagged LIVE blue-white electric tether!
+            const segs = 7;
+            const dx = x2 - x1;
+            const dy = y2 - y1;
+            const len = Math.max(1, Math.hypot(dx, dy));
+            const nx = -dy / len;
+            const ny = dx / len;
+            const drawBolt = (width: number, col: string, amp: number): void => {
+              ctx.strokeStyle = col;
+              ctx.lineWidth = width;
+              ctx.beginPath();
+              ctx.moveTo(x1, y1);
+              for (let s = 1; s < segs; s++) {
+                const t = s / segs;
+                const jag = Math.sin(state.time * 52 + s * 4.3 + e.id) * amp;
+                ctx.lineTo(x1 + dx * t + nx * jag, y1 + dy * t + ny * jag);
+              }
+              ctx.lineTo(x2, y2);
+              ctx.stroke();
+            };
+            drawBolt(5, 'rgba(62, 212, 255, 0.45)', 5);
+            drawBolt(2.5, '#5ce1ff', 4);
+            drawBolt(1, '#ffffff', 3);
+            ctx.strokeStyle = '#99f6ff';
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.arc(x2, y2, linked.radius + 4, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
       }
     }
     drawHeroTelegraphs(ctx, state.room.enemies, state.time);
@@ -495,6 +624,10 @@ export class GameRenderer {
     for (const e of state.room.enemies) {
       if (e.hp <= 0) continue;
       drawList.push({ y: e.y, draw: () => this.drawEnemy(ctx, e, state.time, state.room) });
+    }
+    for (const m of state.minions) {
+      if (m.hp <= 0) continue;
+      drawList.push({ y: m.y, draw: () => this.drawFriendlyMinion(ctx, m, state.time) });
     }
     if (state.player.mirrorClone && state.player.mirrorClone.life > 0) {
       const mc = state.player.mirrorClone;
@@ -696,8 +829,8 @@ export class GameRenderer {
     ctx.save();
     ctx.globalAlpha = 0.6;
     drawPixelText(ctx, 'WASD: FLOAT   MOUSE: AIM & FIRE', cx, cy - 60, biome.accentBright, 1, 'center', biome.ink);
-    drawPixelText(ctx, 'SPACE / RMB: CENTRAL EYE CONE', cx, cy - 46, '#f2c864', 1, 'center', biome.ink);
-    drawPixelText(ctx, 'Q / SHIFT: BOMB   F: SCROLL   TAB: WHEEL', cx, cy + 50, biome.accentBright, 1, 'center', biome.ink);
+    drawPixelText(ctx, 'SHIFT: DASH   SPACE / RMB: CENTRAL EYE', cx, cy - 46, '#f2c864', 1, 'center', biome.ink);
+    drawPixelText(ctx, 'Q: BOMB   F: SCROLL   TAB: WHEEL', cx, cy + 50, biome.accentBright, 1, 'center', biome.ink);
     drawPixelText(ctx, 'E: CHEST / ALTAR / ARENA   HOLD R: NEW SEED', cx, cy + 64, biome.wallTrim, 1, 'center', biome.ink);
     ctx.restore();
   }
@@ -1512,7 +1645,7 @@ export class GameRenderer {
     if (ped.itemType === 'eye') {
       const def = EYE_DEFINITIONS[ped.itemId as EyeId];
       glowCol = def.color;
-      label = def.name;
+      label = (ped.storedTier ?? 1) >= 2 ? `${def.tierNames[(ped.storedTier ?? 1) - 1]} (T${ped.storedTier})` : def.name;
       itemSpr = this.items.eyeOrbs[def.id];
     } else if (ped.itemType === 'relic') {
       const relic = RELIC_BY_ID[ped.itemId];
@@ -1556,20 +1689,25 @@ export class GameRenderer {
 
     drawPixelText(ctx, label, px, py - 35 + bob, glowCol, 1, 'center');
 
-    // Explicit [E] SWAP prompt floating above Central Eye Lens pedestals when player approaches!
+    // Explicit [E] SWAP prompt floating above Central Eye Lens pedestals & full-wheel Eye pedestals!
     const effPedPrice = ped.priceTeeth ? getEffectiveShopPrice(player, ped.priceTeeth) : undefined;
-    if (ped.itemType === 'lens' && dist(player.x, player.y, ped.x, ped.y) <= 48) {
+    const isFullEyeSwap = ped.itemType === 'eye' && needsEyeSocketSwap(player, ped.itemId as EyeId);
+    if ((ped.itemType === 'lens' || isFullEyeSwap) && dist(player.x, player.y, ped.x, ped.y) <= 48) {
       const promptBob = Math.round(Math.sin(time * 7) * 1.5);
-      const canAfford =
-        (!effPedPrice || player.teeth >= effPedPrice) &&
-        (!ped.priceHearts ||
-          (player.maxRedHp >= ped.priceHearts &&
-            (player.maxRedHp - ped.priceHearts > 0 || player.astralHp > 0)));
+      const pactGoldCost = ped.priceHearts ? ped.priceHearts * 5 : 0;
+      const canPayPact =
+        !ped.priceHearts ||
+        (player.greedScale && player.teeth >= pactGoldCost) ||
+        (player.maxRedHp >= ped.priceHearts &&
+          (player.maxRedHp - ped.priceHearts > 0 || player.astralHp > 0));
+      const canAfford = (!effPedPrice || player.teeth >= effPedPrice) && canPayPact;
       const prompt = effPedPrice
         ? `[E] BUY & SWAP (${effPedPrice}T)`
         : ped.priceHearts
           ? '[E] PACT & SWAP'
-          : '[E] SWAP CENTRAL EYE';
+          : isFullEyeSwap
+            ? '[E] SWAP EYE SOCKET'
+            : '[E] SWAP CENTRAL EYE';
       drawPixelText(ctx, prompt, px, py - 45 + promptBob, canAfford ? '#ffe073' : '#ff7878', 1, 'center');
     }
 
@@ -1714,6 +1852,78 @@ export class GameRenderer {
     }
   }
 
+  private drawFriendlyMinion(
+    ctx: CanvasRenderingContext2D,
+    m: FriendlyMinion,
+    time: number,
+  ): void {
+    const mx = Math.round(m.x);
+    const my = Math.round(m.y);
+    const isRevenant = m.kind === 'revenant_knight';
+    const isDecoy = m.kind === 'mirage_decoy';
+    const spr = getMinionFrame(m.kind, m.animTimer);
+    const fading = m.life < (isDecoy ? 0.6 : 1.6) && Math.floor(time * 14) % 2 === 0;
+
+    ctx.save();
+    if (isDecoy) ctx.globalAlpha = fading ? 0.32 : 0.72 + 0.1 * Math.sin(time * 14);
+    else if (fading) ctx.globalAlpha = 0.45;
+
+    // Ground shadow + unmistakable friendly spectral cyan-violet allegiance ring!
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.48)';
+    ctx.fillRect(mx - (isRevenant ? 8 : 6), my + 4, isRevenant ? 16 : 12, 4);
+    ctx.strokeStyle = isRevenant || isDecoy ? '#78f5d6' : '#c77dff';
+    ctx.lineWidth = 1;
+    ctx.globalAlpha = fading ? 0.35 : 0.72;
+    ctx.beginPath();
+    ctx.ellipse(mx, my + 5, isRevenant ? 10 : 8, isRevenant ? 4 : 3, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.globalAlpha = isDecoy ? (fading ? 0.32 : 0.76) : fading ? 0.45 : 1;
+
+    // Animated 2-frame undead thrall sprite (horizontally flipped by facing)
+    const drawW = spr.width;
+    const drawH = spr.height;
+    const bob = Math.abs(Math.sin(m.animTimer * 7)) > 0.6 ? -1 : 0;
+    const drawY = my - drawH + 7 + bob;
+
+    ctx.save();
+    ctx.translate(mx, 0);
+    if (m.facing < 0) ctx.scale(-1, 1);
+    if (m.hitFlash > 0) {
+      this.drawSpriteMasked(ctx, spr, -Math.floor(drawW / 2), drawY, 'rgba(255, 255, 255, 0.75)');
+    } else {
+      ctx.drawImage(spr, -Math.floor(drawW / 2), drawY);
+    }
+    ctx.restore();
+
+    // Melee blade slash crescent VFX during swing!
+    if (m.swingTimer > 0 && m.kind !== 'bone_archer') {
+      const r = isRevenant ? 22 : 15;
+      ctx.save();
+      ctx.strokeStyle = isRevenant ? '#78f5d6' : '#fff4d6';
+      ctx.lineWidth = isRevenant ? 2.5 : 1.5;
+      ctx.globalAlpha = clamp(m.swingTimer / 0.22, 0.2, 0.95);
+      ctx.beginPath();
+      ctx.arc(mx, my - 4, r, m.swingAngle - 0.85, m.swingAngle + 0.85);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Crisp compact HP micro-bar above damaged minions
+    if (m.hp < m.maxHp) {
+      const bw = isRevenant ? 16 : 12;
+      const bx = mx - Math.floor(bw / 2);
+      const by = drawY - 4;
+      ctx.fillStyle = '#0b0812';
+      ctx.fillRect(bx - 1, by - 1, bw + 2, 4);
+      ctx.fillStyle = '#251a33';
+      ctx.fillRect(bx, by, bw, 2);
+      ctx.fillStyle = isRevenant ? '#78f5d6' : '#d28aff';
+      ctx.fillRect(bx, by, Math.max(1, Math.round(bw * clamp(m.hp / m.maxHp, 0, 1))), 2);
+    }
+
+    ctx.restore();
+  }
+
   private drawMirrorClone(
     ctx: CanvasRenderingContext2D,
     player: PlayerState,
@@ -1784,11 +1994,47 @@ export class GameRenderer {
     const px = Math.round(player.x);
     const py = Math.round(player.y);
 
+    const variantBodies = this.beholderArt.bodiesByVariant[player.variantId] ?? this.beholderArt.bodies;
+
+    // Translucent pixel-accurate Dash / Spectral Blink afterimage echoes behind the Beholder!
+    if (player.dashAfterimages && player.dashAfterimages.length > 0) {
+      for (const img of player.dashAfterimages) {
+        const frac = clamp(img.life / Math.max(0.01, img.maxLife), 0, 1);
+        ctx.save();
+        ctx.globalAlpha = frac * 0.44;
+        this.drawSpriteMasked(
+          ctx,
+          variantBodies.idle,
+          Math.round(img.x) - 17,
+          Math.round(img.y - 24 + hoverY),
+          img.color,
+        );
+        ctx.restore();
+      }
+    }
+
     // Grounded elliptical pixel shadow matching the sculpted 32x32 sphere!
     ctx.fillStyle = 'rgba(0, 0, 0, 0.52)';
     const shW = player.stats.trueLevitation ? 18 : 22;
     ctx.fillRect(px - Math.floor(shW / 2), py + 5, shW, 6);
     ctx.fillRect(px - Math.floor(shW / 2) + 2, py + 4, shW - 4, 8);
+
+    // Subtle diegetic 14x2px Dash recharge micro-bar under shadow while recharging
+    const maxDash = getEffectiveDashMaxCharges(player);
+    if (player.dashCharges < maxDash) {
+      const dashCd = getEffectiveDashCooldown(player);
+      const prog = clamp(player.dashRechargeProgress / Math.max(0.1, dashCd), 0, 1);
+      const barCol = player.dashStyle === 'blink' ? '#d28aff' : (VARIANT_BY_ID[player.variantId]?.accentColor ?? '#ffe382');
+      ctx.fillStyle = '#0b0812';
+      ctx.fillRect(px - 8, py + 12, 16, 4);
+      ctx.fillStyle = '#251e36';
+      ctx.fillRect(px - 7, py + 13, 14, 2);
+      const fillW = Math.round(14 * prog);
+      if (fillW > 0) {
+        ctx.fillStyle = barCol;
+        ctx.fillRect(px - 7, py + 13, fillW, 2);
+      }
+    }
 
     // Aether Float Relic visual mutation: orbiting luminous cyan levitation runes beneath shadow!
     if (player.stats.trueLevitation) {
@@ -1824,7 +2070,6 @@ export class GameRenderer {
     renderTentaclesLayer(ctx, tentacles, player, this.beholderArt, time, isFiring, true);
 
     // Sculpted 34x34 Variant-Distinct Beholder Hero Body with 4 expressive mood states!
-    const variantBodies = this.beholderArt.bodiesByVariant[player.variantId] ?? this.beholderArt.bodies;
     const bodySpr =
       player.hitFlash > 0.08
         ? variantBodies.wince
@@ -1837,8 +2082,8 @@ export class GameRenderer {
     const bodyX = px - 17;
     const bodyY = Math.round(py - 24 + hoverY);
 
-    // Pale Specter ethereal ghost transparency shimmer (extra translucent during Spectral Phase Ghostwalk!)
-    const phaseWalkActive = player.centralLens === 'phase_rift' && player.centralActiveTimer > 0;
+    // Pale Specter ethereal ghost transparency shimmer (extra translucent during Spectral Phase Blink!)
+    const phaseWalkActive = (player.dashInvulnTimer ?? 0) > 0;
     if ((player.variantId === 'specter' || phaseWalkActive) && player.hitFlash <= 0) {
       ctx.save();
       ctx.globalAlpha = phaseWalkActive ? 0.56 + 0.1 * Math.sin(time * 18) : 0.88 + 0.07 * Math.sin(time * 4.5);
@@ -2003,6 +2248,18 @@ export class GameRenderer {
       ctx.restore();
     }
 
+    // Rune of Quicksilver active cyan-silver speed ring!
+    if ((player.quicksilverTimer ?? 0) > 0) {
+      ctx.save();
+      ctx.globalAlpha = 0.75;
+      ctx.strokeStyle = Math.floor(time * 14) % 2 === 0 ? '#7cf0ff' : '#ffffff';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(px, Math.round(py - 6 + hoverY), 21, time * 8, time * 8 + Math.PI * 1.35);
+      ctx.stroke();
+      ctx.restore();
+    }
+
     // Twin Orbiters Relic (parasitic_twins): 2 permanent orbiting mini-Gazer familiars!
     if (player.stats.parasiticTwins) {
       for (let k = 0; k < 2; k++) {
@@ -2091,7 +2348,12 @@ export class GameRenderer {
         e.kind === 'spore_stalk' ||
         e.kind === 'chronomancer' ||
         e.kind === 'tyrant_knight' ||
-        e.kind === 'chest_mimic') &&
+        e.kind === 'chest_mimic' ||
+        e.kind === 'ossuary_hulk' ||
+        e.kind === 'ember_imp' ||
+        e.kind === 'frost_mote' ||
+        e.kind === 'mycelial_behemoth' ||
+        e.kind === 'blood_cherub') &&
       e.telegraphTimer > 0
     ) {
       return frames[2];
@@ -2099,8 +2361,34 @@ export class GameRenderer {
     if (e.kind === 'automaton' && (e.telegraphTimer > 0 || e.beamActiveTimer > 0)) {
       return frames[2];
     }
-    if (e.kind === 'shellback' && e.shellTimer > 0) {
+    if (e.kind === 'glacier_mammoth' && (e.telegraphTimer > 0 || e.stateTimer > 0)) {
       return frames[2];
+    }
+    if (e.kind === 'void_moth' && e.attackCooldown < 0.25) {
+      return frames[2];
+    }
+    if (e.kind === 'gravity_monolith' && ((e.inhaleTimer ?? 0) > 0 || (e.repelPulseTimer ?? 0) > 0)) {
+      return frames[2];
+    }
+    if (e.kind === 'abyssal_beholder_hulk') {
+      if ((e.wardTimer ?? 0) > 0) return frames[3];
+      if (e.telegraphTimer > 0 || e.beamActiveTimer > 0) return frames[2];
+    }
+    if ((e.kind === 'shellback' || e.kind === 'crypt_scarab') && e.shellTimer > 0) {
+      return frames[2];
+    }
+    if (e.kind === 'bloated_toad' && (e.inhaleTimer ?? 0) > 0) {
+      return frames[2];
+    }
+    if (e.kind === 'homunculus' && e.hp < e.maxHp * 0.55 && Math.floor(e.animTimer * 12) % 2 === 0) {
+      return frames[2];
+    }
+    if (e.kind === 'tesla_coil_golem' && (e.coilChargeTimer ?? 0) > 0) {
+      return frames[2];
+    }
+    if (e.kind === 'forge_behemoth') {
+      if ((e.coolingTimer ?? 0) > 0) return frames[3];
+      if (e.telegraphTimer > 0 || ((e.actionPhase ?? 0) === 1 && e.stateTimer > 0)) return frames[2];
     }
     if (e.kind === 'myconid' && e.attackCooldown < 0.35) {
       return frames[2];
@@ -2120,7 +2408,21 @@ export class GameRenderer {
       e.kind === 'spore_stalk' ||
       e.kind === 'chronomancer' ||
       e.kind === 'tyrant_knight' ||
-      e.kind === 'chest_mimic'
+      e.kind === 'chest_mimic' ||
+      e.kind === 'crypt_scarab' ||
+      e.kind === 'ossuary_hulk' ||
+      e.kind === 'bloated_toad' ||
+      e.kind === 'homunculus' ||
+      e.kind === 'tesla_coil_golem' ||
+      e.kind === 'ember_imp' ||
+      e.kind === 'forge_behemoth' ||
+      e.kind === 'frost_mote' ||
+      e.kind === 'glacier_mammoth' ||
+      e.kind === 'mycelial_behemoth' ||
+      e.kind === 'void_moth' ||
+      e.kind === 'gravity_monolith' ||
+      e.kind === 'blood_cherub' ||
+      e.kind === 'abyssal_beholder_hulk'
         ? 2
         : frames.length;
     return frames[Math.floor(e.animTimer * 6.5) % cycleLen];
@@ -2262,6 +2564,135 @@ export class GameRenderer {
           ctx.lineTo(ex + Math.cos(a) * 128, ey - 2 + Math.sin(a) * 128);
           ctx.stroke();
         }
+      } else if (e.kind === 'ossuary_hulk') {
+        const prog = 1 - clamp(e.telegraphTimer / 0.78, 0, 1);
+        const blink = Math.floor(time * 22) % 2 === 0;
+        const slamR = 54;
+        ctx.fillStyle = blink ? 'rgba(255, 82, 82, 0.24)' : 'rgba(232, 220, 196, 0.16)';
+        ctx.beginPath();
+        ctx.arc(ex, ey, slamR, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = blink ? '#ffffff' : '#ff5964';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        ctx.strokeStyle = '#f0e2c6';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.arc(ex, ey, Math.max(4, Math.round(slamR * prog)), 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (e.kind === 'forge_behemoth') {
+        const blink = Math.floor(time * 22) % 2 === 0;
+        if ((e.actionPhase ?? 0) === 0) {
+          // Molten Slag Cone wedge telegraph
+          ctx.fillStyle = blink ? 'rgba(255, 118, 38, 0.3)' : 'rgba(255, 72, 30, 0.18)';
+          ctx.beginPath();
+          ctx.moveTo(ex, ey);
+          ctx.arc(ex, ey, 112, e.telegraphAngle - 0.44, e.telegraphAngle + 0.44);
+          ctx.closePath();
+          ctx.fill();
+          ctx.strokeStyle = blink ? '#fff5b8' : '#ff7726';
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+        } else {
+          // Burning Magma Charge lane telegraph
+          ctx.strokeStyle = blink ? '#fff5b8' : '#ff4d2e';
+          ctx.lineWidth = 16;
+          ctx.globalAlpha = 0.24;
+          ctx.beginPath();
+          ctx.moveTo(ex, ey);
+          ctx.lineTo(ex + Math.cos(e.telegraphAngle) * 128, ey + Math.sin(e.telegraphAngle) * 128);
+          ctx.stroke();
+          ctx.globalAlpha = 0.9;
+          ctx.lineWidth = blink ? 2 : 1;
+          ctx.setLineDash([5, 3]);
+          ctx.beginPath();
+          ctx.moveTo(ex, ey);
+          ctx.lineTo(ex + Math.cos(e.telegraphAngle) * 128, ey + Math.sin(e.telegraphAngle) * 128);
+          ctx.stroke();
+        }
+      } else if (e.kind === 'frost_mote') {
+        const locked = e.telegraphTimer < 0.18;
+        const blink = Math.floor(time * 22) % 2 === 0;
+        ctx.strokeStyle = locked ? (blink ? '#ffffff' : '#80f5ff') : 'rgba(128, 245, 255, 0.72)';
+        ctx.lineWidth = locked && blink ? 2 : 1;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.moveTo(ex, ey - 3);
+        ctx.lineTo(ex + Math.cos(e.telegraphAngle) * 230, ey - 3 + Math.sin(e.telegraphAngle) * 230);
+        ctx.stroke();
+      } else if (e.kind === 'glacier_mammoth') {
+        const blink = Math.floor(time * 22) % 2 === 0;
+        ctx.strokeStyle = blink ? '#ffffff' : '#80f5ff';
+        ctx.lineWidth = 18;
+        ctx.globalAlpha = 0.24;
+        ctx.beginPath();
+        ctx.moveTo(ex, ey);
+        ctx.lineTo(ex + Math.cos(e.telegraphAngle) * 165, ey + Math.sin(e.telegraphAngle) * 165);
+        ctx.stroke();
+        ctx.globalAlpha = 0.92;
+        ctx.lineWidth = blink ? 2 : 1;
+        ctx.setLineDash([6, 3]);
+        ctx.beginPath();
+        ctx.moveTo(ex, ey);
+        ctx.lineTo(ex + Math.cos(e.telegraphAngle) * 165, ey + Math.sin(e.telegraphAngle) * 165);
+        ctx.stroke();
+      } else if (e.kind === 'mycelial_behemoth') {
+        const blink = Math.floor(time * 20) % 2 === 0;
+        ctx.fillStyle = blink ? 'rgba(245, 118, 209, 0.24)' : 'rgba(163, 255, 87, 0.18)';
+        ctx.beginPath();
+        ctx.arc(ex, ey, 44, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = blink ? '#ffffff' : '#f576d1';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      } else if (e.kind === 'blood_cherub') {
+        const locked = e.telegraphTimer < 0.18;
+        const blink = Math.floor(time * 22) % 2 === 0;
+        const px = -Math.sin(e.telegraphAngle) * 6;
+        const py = Math.cos(e.telegraphAngle) * 6;
+        ctx.strokeStyle = locked ? (blink ? '#ffffff' : '#ff3b5c') : 'rgba(255, 82, 110, 0.72)';
+        ctx.lineWidth = locked && blink ? 2 : 1;
+        ctx.setLineDash([4, 3]);
+        for (const s of [-1, 1]) {
+          ctx.beginPath();
+          ctx.moveTo(ex + px * s, ey - 3 + py * s);
+          ctx.lineTo(ex + px * s + Math.cos(e.telegraphAngle) * 230, ey - 3 + py * s + Math.sin(e.telegraphAngle) * 230);
+          ctx.stroke();
+        }
+      } else if (e.kind === 'abyssal_beholder_hulk') {
+        const blink = Math.floor(time * 22) % 2 === 0;
+        if ((e.actionPhase ?? 0) === 0) {
+          // Sweeping Crimson Eye-Beam warning cone + center sightline!
+          ctx.fillStyle = blink ? 'rgba(255, 59, 92, 0.22)' : 'rgba(255, 224, 138, 0.14)';
+          ctx.beginPath();
+          ctx.moveTo(ex, ey - 2);
+          ctx.arc(ex, ey - 2, 195, e.telegraphAngle - 0.52, e.telegraphAngle + 0.52);
+          ctx.closePath();
+          ctx.fill();
+          ctx.strokeStyle = blink ? '#ffe08a' : '#ff3b5c';
+          ctx.lineWidth = 1.5;
+          ctx.setLineDash([5, 3]);
+          ctx.beginPath();
+          ctx.moveTo(ex, ey - 2);
+          ctx.lineTo(ex + Math.cos(e.telegraphAngle) * 195, ey - 2 + Math.sin(e.telegraphAngle) * 195);
+          ctx.stroke();
+        } else {
+          // Telekinetic Floor Slam shockwave ring
+          const prog = 1 - clamp(e.telegraphTimer / 0.72, 0, 1);
+          const slamR = 58;
+          ctx.fillStyle = blink ? 'rgba(237, 208, 107, 0.25)' : 'rgba(255, 71, 87, 0.16)';
+          ctx.beginPath();
+          ctx.arc(ex, ey, slamR, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = blink ? '#ffffff' : '#edd06b';
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+          ctx.strokeStyle = '#ff4757';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.arc(ex, ey, Math.max(4, Math.round(slamR * prog)), 0, Math.PI * 2);
+          ctx.stroke();
+        }
       } else if (e.kind === 'chest_mimic') {
         const blink = Math.floor(time * 24) % 2 === 0;
         ctx.strokeStyle = blink ? '#ffe066' : '#ff4757';
@@ -2308,13 +2739,49 @@ export class GameRenderer {
       ctx.restore();
     }
 
-    // Barnacle Shellback spinning armored shell aura ring!
-    if (e.kind === 'shellback' && e.shellTimer > 0) {
+    // Barnacle Shellback / Crypt Scarab armored shell aura ring!
+    if ((e.kind === 'shellback' || e.kind === 'crypt_scarab') && e.shellTimer > 0) {
       ctx.save();
-      ctx.strokeStyle = Math.floor(time * 18) % 2 === 0 ? '#d9fff5' : '#66d9c9';
+      ctx.strokeStyle =
+        e.kind === 'crypt_scarab'
+          ? Math.floor(time * 18) % 2 === 0
+            ? '#ffffff'
+            : '#e8dcc4'
+          : Math.floor(time * 18) % 2 === 0
+            ? '#d9fff5'
+            : '#66d9c9';
       ctx.lineWidth = 1.5;
       ctx.beginPath();
       ctx.arc(ex, ey, e.radius + 3, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Molten Anvil Colossus (Forge Behemoth) exposed glowing Cooling Vent weak-spot halo!
+    if (e.kind === 'forge_behemoth' && (e.coolingTimer ?? 0) > 0) {
+      ctx.save();
+      const pulse = Math.sin(time * 22) > 0;
+      ctx.strokeStyle = pulse ? '#ffffff' : '#ffe066';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.arc(ex, ey, e.radius + 5, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Dread Eye-Colossus (Abyssal Beholder Hulk) shimmering violet Antimagic Ward dome!
+    if (e.kind === 'abyssal_beholder_hulk' && (e.wardTimer ?? 0) > 0) {
+      ctx.save();
+      const pulse = Math.sin(time * 18) > 0;
+      ctx.fillStyle = 'rgba(184, 110, 255, 0.16)';
+      ctx.beginPath();
+      ctx.arc(ex, ey - 3, e.radius + 6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = pulse ? '#ffffff' : '#d699ff';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.arc(ex, ey - 3, e.radius + 6, 0, Math.PI * 2);
       ctx.stroke();
       ctx.restore();
     }
@@ -2645,12 +3112,20 @@ export class GameRenderer {
               callout = { text: `SYNERGY READY: ${matchSyn.name.toUpperCase()}`, color: matchSyn.color };
             }
           }
+          const needsSwap = needsEyeSocketSwap(player, eyeId);
+          const pedTier = ped.storedTier ?? 1;
+          const eyeTitle =
+            pedTier >= 2
+              ? `${def.tierNames[pedTier - 1].toUpperCase()} (T${pedTier} ${def.archetype.toUpperCase()})`
+              : `${def.name.toUpperCase()} (${def.archetype.toUpperCase()})`;
           best = {
             x: ped.x,
-            y: ped.y - 34,
-            title: `${def.name.toUpperCase()} (${def.archetype.toUpperCase()})`,
+            y: needsSwap ? ped.y - 50 : ped.y - 34,
+            title: eyeTitle,
             color: def.color,
-            meta: `DMG ${def.baseDamage} | CD ${def.baseCooldown.toFixed(2)}S | RNG ${def.range}`,
+            meta: needsSwap
+              ? `[E] SWAP SOCKET | DMG ${def.baseDamage} | CD ${def.baseCooldown.toFixed(2)}S`
+              : `DMG ${def.baseDamage} | CD ${def.baseCooldown.toFixed(2)}S | RNG ${def.range}`,
             callout,
             desc: def.description.toUpperCase(),
             icon: this.items.eyeOrbs[eyeId],
@@ -2676,7 +3151,7 @@ export class GameRenderer {
           const stored = ped.storedCharge !== undefined ? Math.min(chargeMax, ped.storedCharge) : chargeMax;
           best = {
             x: ped.x,
-            y: ped.y - 34,
+            y: ped.y - 50,
             title: `${lens.name.toUpperCase()} (CENTRAL EYE)`,
             color: lens.color,
             meta: `[E] SWAP | ${stored}/${chargeMax} PIPS | ${lens.duration.toFixed(1)}S [SPACE]`,
@@ -3029,6 +3504,70 @@ export class GameRenderer {
     this.drawRpgFrame(ctx, 6, 40, 56, 12, '#5c5270', '#d4a64a');
     drawPixelText(ctx, 'MENU [ESC]', 34, 43, '#dfd3ba', 1, 'center');
 
+    // Engraved Rechargeable DASH / BLINK [SHIFT] Gauge tucked cleanly in left HUD margin (x=6..62)
+    const isBlink = p.dashStyle === 'blink';
+    const quicksilver = (p.quicksilverTimer ?? 0) > 0;
+    const maxDash = getEffectiveDashMaxCharges(p);
+    const dashCd = getEffectiveDashCooldown(p);
+    const dashAccent = quicksilver
+      ? '#7cf0ff'
+      : isBlink
+        ? '#d28aff'
+        : (VARIANT_BY_ID[p.variantId]?.accentColor ?? '#ffe382');
+    const dashReady = quicksilver || p.dashCharges > 0;
+    this.drawRpgFrame(
+      ctx,
+      6,
+      56,
+      56,
+      32,
+      dashReady ? dashAccent : '#4a415e',
+      dashReady ? '#ffe380' : '#7a6c4e',
+    );
+    drawPixelText(ctx, isBlink ? 'BLINK' : 'DASH', 8, 59, dashReady ? dashAccent : '#8b81a3', 1);
+    drawPixelText(
+      ctx,
+      quicksilver ? 'INF' : `${p.dashCharges}/${maxDash}`,
+      60,
+      59,
+      quicksilver ? '#ffffff' : dashReady ? '#fff4d6' : '#8b81a3',
+      1,
+      'right',
+    );
+
+    // Segmented charge pips with live recharge fill bar
+    const barX = 10;
+    const barY = 69;
+    const barTotalW = 48;
+    const gap = maxDash > 3 ? 1 : 2;
+    const segW = Math.max(4, Math.floor((barTotalW - (maxDash - 1) * gap) / maxDash));
+    const usedW = segW * maxDash + gap * (maxDash - 1);
+    const startX = barX + Math.floor((barTotalW - usedW) / 2);
+    for (let i = 0; i < maxDash; i++) {
+      const sx = startX + i * (segW + gap);
+      ctx.fillStyle = '#0b0812';
+      ctx.fillRect(sx - 1, barY - 1, segW + 2, 7);
+      ctx.fillStyle = '#1c1629';
+      ctx.fillRect(sx, barY, segW, 5);
+      if (i < p.dashCharges) {
+        ctx.fillStyle = dashAccent;
+        ctx.fillRect(sx, barY, segW, 5);
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
+        ctx.fillRect(sx, barY, segW, 1);
+      } else if (i === p.dashCharges) {
+        const prog = clamp(p.dashRechargeProgress / Math.max(0.1, dashCd), 0, 1);
+        const fillW = Math.round(segW * prog);
+        if (fillW > 0) {
+          ctx.save();
+          ctx.globalAlpha = 0.55;
+          ctx.fillStyle = dashAccent;
+          ctx.fillRect(sx, barY, fillW, 5);
+          ctx.restore();
+        }
+      }
+    }
+    drawPixelText(ctx, '[SHIFT]', 34, 78, dashReady ? '#efe4cc' : '#827796', 1, 'center');
+
     // --- TOP RIGHT: Ornate Parchment & Brass Grid Minimap ---
     this.drawMinimap(ctx, state.floor, state.room, state.time);
 
@@ -3080,7 +3619,21 @@ export class GameRenderer {
     ctx.drawImage(pks.bomb[pulseIdx], boxX + 5, boxY + 30);
     drawPixelText(ctx, `${p.bombs}`, boxX + 20, boxY + 32, '#ffb86c', 1);
 
-    drawPixelText(ctx, `FL ${state.floor.level} ${state.seedCode}`, VIRTUAL_W - 8, VIRTUAL_H - 11, '#948ba8', 1, 'right');
+    const seedLabel = `FL ${state.floor.level} ${state.seedCode}`;
+    drawPixelText(ctx, seedLabel, VIRTUAL_W - 8, VIRTUAL_H - 11, '#948ba8', 1, 'right');
+    if (state.floor.hardMode) {
+      const hardTag = 'HARD';
+      const hardW = measurePixelText(hardTag, 1) + 8;
+      const seedW = measurePixelText(seedLabel, 1);
+      const hx = VIRTUAL_W - 8 - seedW - hardW - 5;
+      const hy = VIRTUAL_H - 13;
+      ctx.fillStyle = '#360d18';
+      ctx.fillRect(hx, hy, hardW, 11);
+      ctx.strokeStyle = '#ff596c';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(hx + 0.5, hy + 0.5, hardW - 1, 10);
+      drawPixelText(ctx, hardTag, hx + Math.floor(hardW / 2), hy + 2, '#ff8c99', 1, 'center');
+    }
 
     // --- ACTIVE HELD SCROLL / RUNE SLOT (Bottom-Right beside Resource Box) ---
     const scrollBoxW = 86;

@@ -363,3 +363,28 @@ export function fireVampiricBolt(
     vampiricOwnerId: ownerId,
   });
 }
+
+/** Depth VII Starlight Moth: drops a hovering cosmic star-dust mine that pops into 4 crisp starlight sparks! */
+export function fireStarDustMine(ctx: CombatContext, x: number, y: number, life = 1.45): void {
+  ctx.projectiles.push({
+    id: nextProjId++,
+    fromPlayer: false,
+    x: clamp(x, ROOM_OFFSET_X + 16, ROOM_OFFSET_X + ROOM_INNER_W - 16),
+    y: clamp(y, ROOM_OFFSET_Y + 16, ROOM_OFFSET_Y + ROOM_INNER_H - 16),
+    vx: 0,
+    vy: 0,
+    radius: 5.2,
+    damage: 1,
+    color: '#d996ff',
+    coreColor: '#fff5b8',
+    life,
+    maxLife: life,
+    bouncesLeft: 0,
+    piercing: false,
+    homing: false,
+    knockback: 0,
+    hitEnemyIds: new Set<number>(),
+    magicBullet: true,
+    starMine: true,
+  });
+}

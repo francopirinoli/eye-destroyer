@@ -1,10 +1,12 @@
 import { SeededRNG } from '../engine/rng';
-import { ChampionKind, Enemy, EnemyKind } from '../game/types';
+import { ChampionKind, Enemy, EnemyKind, EnemyRole } from '../game/types';
 import { HERO_CLASS_META, isHeroKind } from './heroParties';
 
 export interface EnemyArchetype {
   kind: EnemyKind;
   name: string;
+  role: EnemyRole;
+  threatCost: number;
   hp: number;
   speed: number;
   radius: number;
@@ -19,6 +21,8 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
   crawler: {
     kind: 'crawler',
     name: 'Skeletal Crawler',
+    role: 'swarm',
+    threatCost: 1.0,
     hp: 30,
     speed: 60,
     radius: 7,
@@ -30,6 +34,8 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
   cultist: {
     kind: 'cultist',
     name: 'Hooded Cultist',
+    role: 'ranged',
+    threatCost: 1.6,
     hp: 38,
     speed: 38,
     radius: 8,
@@ -41,6 +47,8 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
   slime: {
     kind: 'slime',
     name: 'Acid Slime',
+    role: 'swarm',
+    threatCost: 1.2,
     hp: 46,
     speed: 36,
     radius: 8,
@@ -52,6 +60,8 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
   bat: {
     kind: 'bat',
     name: 'Crypt Bat',
+    role: 'swarm',
+    threatCost: 1.0,
     hp: 22,
     speed: 78,
     radius: 6,
@@ -63,6 +73,8 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
   bone_archer: {
     kind: 'bone_archer',
     name: 'Bone Archer',
+    role: 'ranged',
+    threatCost: 1.6,
     hp: 34,
     speed: 42,
     radius: 8,
@@ -74,6 +86,8 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
   grave_wisp: {
     kind: 'grave_wisp',
     name: 'Grave Wisp',
+    role: 'weird',
+    threatCost: 1.8,
     hp: 26,
     speed: 68,
     radius: 7,
@@ -82,9 +96,37 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
     isBoss: false,
     minFloor: 1,
   },
+  crypt_scarab: {
+    kind: 'crypt_scarab',
+    name: 'Crypt Scarab',
+    role: 'swarm',
+    threatCost: 1.0,
+    hp: 26,
+    speed: 74,
+    radius: 6.5,
+    flying: false,
+    armored: false,
+    isBoss: false,
+    minFloor: 1,
+  },
+  ossuary_hulk: {
+    kind: 'ossuary_hulk',
+    name: 'Bone Reliquary Hulk',
+    role: 'heavy',
+    threatCost: 3.0,
+    hp: 108,
+    speed: 30,
+    radius: 13,
+    flying: false,
+    armored: true,
+    isBoss: false,
+    minFloor: 1,
+  },
   mire_lurker: {
     kind: 'mire_lurker',
     name: 'Mire Lurker',
+    role: 'skirmisher',
+    threatCost: 1.6,
     hp: 50,
     speed: 52,
     radius: 9,
@@ -96,6 +138,8 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
   shellback: {
     kind: 'shellback',
     name: 'Barnacle Shellback',
+    role: 'heavy',
+    threatCost: 2.6,
     hp: 64,
     speed: 36,
     radius: 10,
@@ -104,9 +148,37 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
     isBoss: false,
     minFloor: 2,
   },
+  leech_tadpole: {
+    kind: 'leech_tadpole',
+    name: 'Cistern Leech',
+    role: 'swarm',
+    threatCost: 1.0,
+    hp: 34,
+    speed: 76,
+    radius: 6.5,
+    flying: false,
+    armored: false,
+    isBoss: false,
+    minFloor: 2,
+  },
+  bloated_toad: {
+    kind: 'bloated_toad',
+    name: 'Abyssal Gulper',
+    role: 'weird',
+    threatCost: 3.5,
+    hp: 118,
+    speed: 26,
+    radius: 13.5,
+    flying: false,
+    armored: false,
+    isBoss: false,
+    minFloor: 2,
+  },
   alchemist: {
     kind: 'alchemist',
     name: 'Flask Alchemist',
+    role: 'ranged',
+    threatCost: 2.0,
     hp: 56,
     speed: 44,
     radius: 8,
@@ -118,6 +190,8 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
   automaton: {
     kind: 'automaton',
     name: 'Brass Automaton',
+    role: 'heavy',
+    threatCost: 2.8,
     hp: 86,
     speed: 32,
     radius: 10,
@@ -126,9 +200,37 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
     isBoss: false,
     minFloor: 3,
   },
+  homunculus: {
+    kind: 'homunculus',
+    name: 'Vial Homunculus',
+    role: 'swarm',
+    threatCost: 1.2,
+    hp: 34,
+    speed: 82,
+    radius: 7,
+    flying: false,
+    armored: false,
+    isBoss: false,
+    minFloor: 3,
+  },
+  tesla_coil_golem: {
+    kind: 'tesla_coil_golem',
+    name: 'Aether Pylon Construct',
+    role: 'weird',
+    threatCost: 3.5,
+    hp: 115,
+    speed: 24,
+    radius: 13,
+    flying: false,
+    armored: true,
+    isBoss: false,
+    minFloor: 3,
+  },
   oculus_drone: {
     kind: 'oculus_drone',
     name: 'Clockwork Oculus Drone',
+    role: 'ranged',
+    threatCost: 2.0,
     hp: 72,
     speed: 56,
     radius: 8,
@@ -140,6 +242,8 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
   cinder_gargoyle: {
     kind: 'cinder_gargoyle',
     name: 'Cinder Gargoyle',
+    role: 'skirmisher',
+    threatCost: 1.8,
     hp: 62,
     speed: 74,
     radius: 8,
@@ -151,6 +255,8 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
   slag_juggernaut: {
     kind: 'slag_juggernaut',
     name: 'Slag Juggernaut',
+    role: 'heavy',
+    threatCost: 3.0,
     hp: 108,
     speed: 30,
     radius: 11,
@@ -162,6 +268,8 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
   censer_priest: {
     kind: 'censer_priest',
     name: 'Ashen Censer-Priest',
+    role: 'ranged',
+    threatCost: 2.0,
     hp: 66,
     speed: 40,
     radius: 8,
@@ -170,9 +278,37 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
     isBoss: false,
     minFloor: 4,
   },
+  ember_imp: {
+    kind: 'ember_imp',
+    name: 'Cinder Imp',
+    role: 'skirmisher',
+    threatCost: 1.5,
+    hp: 46,
+    speed: 76,
+    radius: 7,
+    flying: true,
+    armored: false,
+    isBoss: false,
+    minFloor: 4,
+  },
+  forge_behemoth: {
+    kind: 'forge_behemoth',
+    name: 'Molten Anvil Colossus',
+    role: 'heavy',
+    threatCost: 4.0,
+    hp: 148,
+    speed: 28,
+    radius: 14,
+    flying: false,
+    armored: true,
+    isBoss: false,
+    minFloor: 4,
+  },
   rime_specter: {
     kind: 'rime_specter',
     name: 'Rime Specter',
+    role: 'skirmisher',
+    threatCost: 1.8,
     hp: 70,
     speed: 62,
     radius: 8,
@@ -184,6 +320,8 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
   glacier_sentinel: {
     kind: 'glacier_sentinel',
     name: 'Glacier Sentinel',
+    role: 'heavy',
+    threatCost: 2.8,
     hp: 102,
     speed: 40,
     radius: 10,
@@ -195,6 +333,8 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
   frost_weaver: {
     kind: 'frost_weaver',
     name: 'Frost Weaver',
+    role: 'ranged',
+    threatCost: 2.2,
     hp: 74,
     speed: 40,
     radius: 8,
@@ -203,9 +343,37 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
     isBoss: false,
     minFloor: 5,
   },
+  frost_mote: {
+    kind: 'frost_mote',
+    name: 'Rime Wisp-Shard',
+    role: 'ranged',
+    threatCost: 1.2,
+    hp: 40,
+    speed: 74,
+    radius: 6.5,
+    flying: true,
+    armored: false,
+    isBoss: false,
+    minFloor: 5,
+  },
+  glacier_mammoth: {
+    kind: 'glacier_mammoth',
+    name: 'Permafrost Golem',
+    role: 'heavy',
+    threatCost: 4.0,
+    hp: 152,
+    speed: 32,
+    radius: 13.5,
+    flying: false,
+    armored: true,
+    isBoss: false,
+    minFloor: 5,
+  },
   ice_mirror: {
     kind: 'ice_mirror',
     name: 'Frost Mirror',
+    role: 'weird',
+    threatCost: 2.0,
     hp: 68,
     speed: 42,
     radius: 10,
@@ -217,6 +385,8 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
   spore_husk: {
     kind: 'spore_husk',
     name: 'Spore Husk',
+    role: 'swarm',
+    threatCost: 1.5,
     hp: 58,
     speed: 62,
     radius: 9,
@@ -228,6 +398,8 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
   mind_leech: {
     kind: 'mind_leech',
     name: 'Mind-Leech Maw',
+    role: 'weird',
+    threatCost: 2.4,
     hp: 66,
     speed: 52,
     radius: 9,
@@ -239,6 +411,8 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
   fungal_shaman: {
     kind: 'fungal_shaman',
     name: 'Mycelial Shaman',
+    role: 'weird',
+    threatCost: 2.4,
     hp: 74,
     speed: 36,
     radius: 10,
@@ -247,9 +421,37 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
     isBoss: false,
     minFloor: 6,
   },
+  spore_mite: {
+    kind: 'spore_mite',
+    name: 'Cordyceps Hopper',
+    role: 'swarm',
+    threatCost: 1.0,
+    hp: 36,
+    speed: 82,
+    radius: 6.5,
+    flying: false,
+    armored: false,
+    isBoss: false,
+    minFloor: 6,
+  },
+  mycelial_behemoth: {
+    kind: 'mycelial_behemoth',
+    name: 'Spore-Mother Sac',
+    role: 'weird',
+    threatCost: 4.0,
+    hp: 148,
+    speed: 26,
+    radius: 14,
+    flying: true,
+    armored: false,
+    isBoss: false,
+    minFloor: 6,
+  },
   spore_stalk: {
     kind: 'spore_stalk',
     name: 'Spore Stalk',
+    role: 'weird',
+    threatCost: 2.0,
     hp: 105,
     speed: 0,
     radius: 10,
@@ -261,6 +463,8 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
   chronomancer: {
     kind: 'chronomancer',
     name: 'Chronomancer',
+    role: 'weird',
+    threatCost: 2.6,
     hp: 82,
     speed: 42,
     radius: 9,
@@ -272,6 +476,8 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
   prismatic_phantom: {
     kind: 'prismatic_phantom',
     name: 'Prismatic Phantom',
+    role: 'skirmisher',
+    threatCost: 2.2,
     hp: 76,
     speed: 58,
     radius: 9,
@@ -283,6 +489,8 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
   elder_gazer: {
     kind: 'elder_gazer',
     name: 'Elder Gazer',
+    role: 'ranged',
+    threatCost: 2.6,
     hp: 94,
     speed: 48,
     radius: 11,
@@ -291,9 +499,37 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
     isBoss: false,
     minFloor: 7,
   },
+  void_moth: {
+    kind: 'void_moth',
+    name: 'Starlight Moth',
+    role: 'skirmisher',
+    threatCost: 1.5,
+    hp: 52,
+    speed: 78,
+    radius: 7,
+    flying: true,
+    armored: false,
+    isBoss: false,
+    minFloor: 7,
+  },
+  gravity_monolith: {
+    kind: 'gravity_monolith',
+    name: 'Singularity Obelisk',
+    role: 'weird',
+    threatCost: 4.0,
+    hp: 158,
+    speed: 22,
+    radius: 13.5,
+    flying: true,
+    armored: true,
+    isBoss: false,
+    minFloor: 7,
+  },
   star_node: {
     kind: 'star_node',
     name: 'Constellation Node',
+    role: 'weird',
+    threatCost: 2.0,
     hp: 86,
     speed: 0,
     radius: 9,
@@ -305,6 +541,8 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
   tyrant_knight: {
     kind: 'tyrant_knight',
     name: 'Tyrant Dread-Knight',
+    role: 'heavy',
+    threatCost: 3.2,
     hp: 112,
     speed: 52,
     radius: 10,
@@ -316,6 +554,8 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
   death_kiss: {
     kind: 'death_kiss',
     name: 'Death Kiss',
+    role: 'skirmisher',
+    threatCost: 2.4,
     hp: 96,
     speed: 54,
     radius: 10,
@@ -327,6 +567,8 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
   void_herald: {
     kind: 'void_herald',
     name: 'Void Herald',
+    role: 'weird',
+    threatCost: 2.6,
     hp: 88,
     speed: 44,
     radius: 9,
@@ -335,9 +577,37 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
     isBoss: false,
     minFloor: 8,
   },
+  blood_cherub: {
+    kind: 'blood_cherub',
+    name: 'Ocular Seraph-Imp',
+    role: 'skirmisher',
+    threatCost: 1.6,
+    hp: 56,
+    speed: 82,
+    radius: 7.5,
+    flying: true,
+    armored: false,
+    isBoss: false,
+    minFloor: 8,
+  },
+  abyssal_beholder_hulk: {
+    kind: 'abyssal_beholder_hulk',
+    name: 'Dread Eye-Colossus',
+    role: 'heavy',
+    threatCost: 4.5,
+    hp: 175,
+    speed: 34,
+    radius: 15,
+    flying: true,
+    armored: true,
+    isBoss: false,
+    minFloor: 8,
+  },
   imperial_node: {
     kind: 'imperial_node',
     name: 'Imperial Stalk Node',
+    role: 'weird',
+    threatCost: 2.0,
     hp: 92,
     speed: 54,
     radius: 9,
@@ -349,6 +619,8 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
   chest_mimic: {
     kind: 'chest_mimic',
     name: 'Chest Mimic',
+    role: 'heavy',
+    threatCost: 3.0,
     hp: 92,
     speed: 62,
     radius: 11,
@@ -360,6 +632,8 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
   myconid: {
     kind: 'myconid',
     name: 'Spore Myconid',
+    role: 'ranged',
+    threatCost: 1.8,
     hp: 66,
     speed: 34,
     radius: 9,
@@ -371,6 +645,8 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
   knight: {
     kind: 'knight',
     name: 'Mirror Zealot',
+    role: 'heavy',
+    threatCost: 2.5,
     hp: 74,
     speed: 44,
     radius: 9,
@@ -382,6 +658,8 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
   gazer: {
     kind: 'gazer',
     name: 'Rival Gazer',
+    role: 'ranged',
+    threatCost: 1.8,
     hp: 64,
     speed: 54,
     radius: 8,
@@ -393,6 +671,8 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
   warlock: {
     kind: 'warlock',
     name: 'Void Warlock',
+    role: 'ranged',
+    threatCost: 2.0,
     hp: 78,
     speed: 42,
     radius: 9,
@@ -404,8 +684,10 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
   boss_ossuary: {
     kind: 'boss_ossuary',
     name: 'THE OSSUARY WARDEN',
-    hp: 580,
-    speed: 52,
+    role: 'heavy',
+    threatCost: 10,
+    hp: 650,
+    speed: 54,
     radius: 16,
     flying: false,
     armored: false,
@@ -415,8 +697,10 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
   boss_matriarch: {
     kind: 'boss_matriarch',
     name: 'BLOAT-SLIME MATRIARCH',
-    hp: 940,
-    speed: 42,
+    role: 'heavy',
+    threatCost: 10,
+    hp: 1060,
+    speed: 44,
     radius: 17,
     flying: false,
     armored: false,
@@ -426,8 +710,10 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
   boss_malakor: {
     kind: 'boss_malakor',
     name: 'VIVISECTOR MALAKOR',
-    hp: 1460,
-    speed: 50,
+    role: 'weird',
+    threatCost: 10,
+    hp: 1640,
+    speed: 52,
     radius: 16,
     flying: false,
     armored: false,
@@ -437,8 +723,10 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
   boss_ignis: {
     kind: 'boss_ignis',
     name: 'IGNIS-KAR, IRON CENSER',
-    hp: 1960,
-    speed: 44,
+    role: 'heavy',
+    threatCost: 10,
+    hp: 2200,
+    speed: 46,
     radius: 18,
     flying: false,
     armored: false,
@@ -448,8 +736,10 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
   boss_velora: {
     kind: 'boss_velora',
     name: 'VELORA, FROSTED MIRROR',
-    hp: 2520,
-    speed: 48,
+    role: 'weird',
+    threatCost: 10,
+    hp: 2840,
+    speed: 50,
     radius: 17,
     flying: true,
     armored: false,
@@ -459,8 +749,10 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
   boss_xylos: {
     kind: 'boss_xylos',
     name: 'XYLOS, MYCELIAL OVERMIND',
-    hp: 3150,
-    speed: 36,
+    role: 'heavy',
+    threatCost: 10,
+    hp: 3540,
+    speed: 38,
     radius: 20,
     flying: false,
     armored: false,
@@ -470,8 +762,10 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
   boss_astraeos: {
     kind: 'boss_astraeos',
     name: 'ASTRAEOS, GRAND ASTROLABE',
-    hp: 3800,
-    speed: 46,
+    role: 'weird',
+    threatCost: 10,
+    hp: 4280,
+    speed: 48,
     radius: 19,
     flying: true,
     armored: false,
@@ -481,8 +775,10 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
   boss_xanathos: {
     kind: 'boss_xanathos',
     name: 'XANATHOS, UNDYING TYRANT',
-    hp: 4750,
-    speed: 58,
+    role: 'heavy',
+    threatCost: 12,
+    hp: 5350,
+    speed: 60,
     radius: 20,
     flying: true,
     armored: false,
@@ -493,6 +789,8 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
   hero_fighter: {
     kind: 'hero_fighter',
     name: 'Vanguard Fighter',
+    role: 'heavy',
+    threatCost: 4.0,
     hp: 105,
     speed: 56,
     radius: 10,
@@ -505,6 +803,8 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
   hero_barbarian: {
     kind: 'hero_barbarian',
     name: 'Blood Berserker',
+    role: 'heavy',
+    threatCost: 4.0,
     hp: 118,
     speed: 62,
     radius: 10,
@@ -517,6 +817,8 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
   hero_wizard: {
     kind: 'hero_wizard',
     name: 'Arcane Wizard',
+    role: 'ranged',
+    threatCost: 4.0,
     hp: 76,
     speed: 44,
     radius: 9,
@@ -529,6 +831,8 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
   hero_cleric: {
     kind: 'hero_cleric',
     name: 'Sun Cleric',
+    role: 'weird',
+    threatCost: 4.0,
     hp: 90,
     speed: 46,
     radius: 9,
@@ -541,6 +845,8 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
   hero_rogue: {
     kind: 'hero_rogue',
     name: 'Shadow Rogue',
+    role: 'skirmisher',
+    threatCost: 4.0,
     hp: 82,
     speed: 74,
     radius: 9,
@@ -553,6 +859,8 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
   hero_ranger: {
     kind: 'hero_ranger',
     name: 'Wildwood Ranger',
+    role: 'ranged',
+    threatCost: 4.0,
     hp: 80,
     speed: 58,
     radius: 9,
@@ -583,11 +891,11 @@ export const CHAMPION_COLORS: Record<ChampionKind, string> = {
   gilded: '#ffd54f',
 };
 
-// Progressive 8-floor scaling curves keeping every depth tense even with 6-8 synergistic eyes!
-const FLOOR_HP_SCALE = [1.0, 1.48, 2.08, 2.8, 3.55, 4.4, 5.35, 6.45];
-const FLOOR_SPD_SCALE = [1.0, 1.07, 1.14, 1.2, 1.26, 1.31, 1.36, 1.42];
-const HERO_HP_SCALE = [1.0, 1.48, 2.05, 2.75, 3.45, 4.25, 5.15, 6.2];
-const HERO_SPD_SCALE = [1.0, 1.06, 1.12, 1.18, 1.23, 1.28, 1.33, 1.38];
+// Progressive 8-floor scaling curves (v3.0 tuned for Dash + Threat-Budget Director pacing!)
+const FLOOR_HP_SCALE = [1.15, 1.72, 2.42, 3.25, 4.15, 5.15, 6.25, 7.55];
+const FLOOR_SPD_SCALE = [1.06, 1.13, 1.2, 1.27, 1.33, 1.39, 1.45, 1.52];
+const HERO_HP_SCALE = [1.12, 1.68, 2.35, 3.15, 4.0, 4.95, 6.0, 7.2];
+const HERO_SPD_SCALE = [1.05, 1.11, 1.17, 1.23, 1.29, 1.34, 1.39, 1.45];
 
 let nextEnemyId = 1;
 
@@ -598,18 +906,22 @@ export function spawnEnemy(
   floorLevel: number,
   forcedChampion?: ChampionKind,
   rng?: SeededRNG,
+  hardMode = false,
 ): Enemy {
   const rand = (): number => (rng ? rng.next() : Math.random());
   const arch = ENEMY_ARCHETYPES[kind];
   const isHero = Boolean(arch.isHero);
   const flIdx = Math.min(FLOOR_HP_SCALE.length - 1, Math.max(0, floorLevel - 1));
-  const hpMult = arch.isBoss ? 1 : isHero ? HERO_HP_SCALE[flIdx] : FLOOR_HP_SCALE[flIdx];
-  const spdMult = arch.isBoss ? 1 : isHero ? HERO_SPD_SCALE[flIdx] : FLOOR_SPD_SCALE[flIdx];
+  const baseHpMult = arch.isBoss ? 1 : isHero ? HERO_HP_SCALE[flIdx] : FLOOR_HP_SCALE[flIdx];
+  const baseSpdMult = arch.isBoss ? 1 : isHero ? HERO_SPD_SCALE[flIdx] : FLOOR_SPD_SCALE[flIdx];
+  const hpMult = baseHpMult * (hardMode ? (arch.isBoss ? 1.35 : 1.3) : 1);
+  const spdMult = baseSpdMult * (hardMode ? (arch.isBoss ? 1.08 : 1.1) : 1);
 
   // Elite Champion chance rises across Depths I -> VIII (Heroes use their own class scaling!)
   let champion: ChampionKind = forcedChampion ?? 'none';
   if (!arch.isBoss && !isHero && forcedChampion === undefined) {
-    const champChance = [0.08, 0.16, 0.24, 0.30, 0.35, 0.38, 0.41, 0.44][flIdx];
+    const baseChampChance = [0.08, 0.16, 0.24, 0.30, 0.35, 0.38, 0.41, 0.44][flIdx];
+    const champChance = hardMode ? Math.min(0.72, baseChampChance + 0.15) : baseChampChance;
     if (rand() < champChance) {
       const kinds: ChampionKind[] = ['crimson', 'swift', 'arcane', 'gilded'];
       champion = kinds[Math.floor(rand() * kinds.length)];
@@ -651,13 +963,25 @@ export function spawnEnemy(
     speed,
     flying: arch.flying,
     armored: arch.armored,
-    shieldActive: arch.armored && kind !== 'shellback' && kind !== 'automaton' && kind !== 'slag_juggernaut',
-    stateTimer: 0.35 + rand() * 0.65,
-    attackCooldown: arch.isBoss
-      ? 1.15
-      : isHero
-        ? 0.75 + rand() * 0.85
-        : Math.max(0.55, (1.1 + rand() * 0.9) / (1 + flIdx * 0.14)),
+    shieldActive:
+      arch.armored &&
+      kind !== 'shellback' &&
+      kind !== 'automaton' &&
+      kind !== 'slag_juggernaut' &&
+      kind !== 'ossuary_hulk' &&
+      kind !== 'tesla_coil_golem' &&
+      kind !== 'forge_behemoth' &&
+      kind !== 'glacier_mammoth' &&
+      kind !== 'gravity_monolith' &&
+      kind !== 'abyssal_beholder_hulk',
+    stateTimer: 0.3 + rand() * 0.55,
+    attackCooldown:
+      (arch.isBoss
+        ? 0.95
+        : isHero
+          ? 0.65 + rand() * 0.72
+          : Math.max(0.45, (0.94 + rand() * 0.72) / (1 + flIdx * 0.15))) *
+      (hardMode ? (arch.isBoss ? 0.85 : 0.86) : 1),
     telegraphTimer: 0,
     telegraphAngle: 0,
     phase: 1,

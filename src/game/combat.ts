@@ -4,5 +4,7 @@ export { showBanner } from './combat/types';
 export { spawnBomb, spawnPlayerProjectile } from './combat/projectiles';
 export { damageEnemy, explodeBomb, hitPlayer } from './combat/damage';
 export { activateCentralEye, fireEyeFromSlot } from './combat/weapons';
-export { interactRoomFeature, useHeldScroll } from './combat/interactions';
+export { triggerPlayerDash, updatePlayerDashEffects } from './combat/dash';
+export { damageFriendlyMinion, spawnFriendlyMinion, updateFriendlyMinions } from './combat/minions';
+export { completeEyeSocketSwap, interactRoomFeature, useHeldScroll } from './combat/interactions';
 export { updateCombat } from './combat/simulation';

@@ -1,3 +1,4 @@
+import { getEnemyAtlas } from '../art/enemiesArt';
 import { ENEMY_ARCHETYPES, FLOOR_BOSSES, spawnEnemy } from '../content/enemies';
 import {
   ALL_CENTRAL_LENS_IDS,
@@ -22,15 +23,23 @@ import {
   damagePlayer,
   equipCentralLens,
   getEffectiveDamageMult,
+  getEffectiveDashCooldown,
+  getEffectiveDashDistance,
+  getEffectiveDashMaxCharges,
   getEffectiveFireRateMult,
   getEffectiveShopPrice,
   getSynergyPower,
+  needsEyeSocketSwap,
+  previewEyeSwapSynergies,
   updatePlayerMovement,
 } from '../game/beholder';
 import {
   activateCentralEye,
   CombatContext,
+  completeEyeSocketSwap,
   interactRoomFeature,
+  spawnFriendlyMinion,
+  triggerPlayerDash,
   updateCombat,
   useHeldScroll,
 } from '../game/combat';
@@ -38,6 +47,10 @@ import { breakTile, damageEnemy, detonateBrazier, explodeBomb, hitPlayer, popSpo
 import { checkRoomClear, updatePickupsAndPedestals, updateRoomHazardsAndArena } from '../game/combat/interactions';
 import { fireEnemyBolt, spawnPlayerProjectile } from '../game/combat/projectiles';
 import {
+  buildEncounterPlan,
+  EncounterArchetype,
+  generateFloor,
+  getFloorEnemyPool,
   LootPoolState,
   makePedestal,
   makePickup,
@@ -48,11 +61,14 @@ import {
   roomKey,
 } from '../game/dungeon';
 import { progression } from '../game/progression';
+import { ENDING_DURATION, ENDING_SCRIPTS, EndingCutscene } from '../game/endingCutscene';
+import { deserializeActiveRun, serializeActiveRun } from '../game/runSave';
 import { createTentacleRigs, snapTentaclesToPlayer, updateTentacles } from '../game/tentacles';
 import {
   BeholderVariantId,
   CentralLensId,
   Enemy,
+  EnemyKind,
   EyeId,
   FloorData,
   ROOM_COLS,
@@ -69,7 +85,7 @@ import {
 
 export interface AuditAssertionResult {
   id: string;
-  category: 'core' | 'synergy' | 'lens' | 'relic' | 'scroll' | 'boss' | 'progression' | 'beholder';
+  category: 'core' | 'synergy' | 'lens' | 'relic' | 'scroll' | 'boss' | 'progression' | 'beholder' | 'bestiary';
   label: string;
   passed: boolean;
   detail: string;
@@ -218,6 +234,7 @@ function createTestContext(
     beams: [],
     pools: [],
     bombs: [],
+    minions: [],
     particles: new ParticleSystem(),
     sound: createSilentSound(),
     rng,
@@ -391,6 +408,7 @@ function runCoreRegressionTests(): AuditAssertionResult[] {
       useArrowAim: false,
       firing: false,
       centralEyePressed: false,
+      dashPressed: false,
       bombPressed: false,
       useScrollPressed: false,
       interactPressed: false,
@@ -692,6 +710,11 @@ function auditCentralLenses(): AuditAssertionResult[] {
       const drained = ctx.player.centralCharge === 0;
       const started = ctx.player.centralActiveTimer > 0;
       const hadBloom = lensId === 'bloom_rift' ? ctx.pools.some((pl) => pl.kind === 'mycelium_bloom') : true;
+      const hadLegion =
+        lensId === 'necrotic_legion'
+          ? ctx.minions.filter((m) => m.kind === 'skeleton_warrior').length >= 2 &&
+            ctx.minions.some((m) => m.kind === 'bone_archer')
+          : true;
       const hadTurrets = lensId === 'paradox_collapse' ? (ctx.player.ophanimTurrets?.length ?? 0) >= 2 : true;
       const hadClone = lensId === 'mirror_clone' ? Boolean(ctx.player.mirrorClone) : true;
       const hadBloodBuff = lensId === 'blood_eclipse' ? (ctx.player.bloodEclipseBuffTimer ?? 0) > 0 : true;
@@ -703,7 +726,7 @@ function auditCentralLenses(): AuditAssertionResult[] {
 
       stepSimulation(
         ctx,
-        def.duration + 0.25,
+        def.duration + 0.55,
         true,
         [
           { enemy: d1, x: d1.x, y: d1.y },
@@ -714,7 +737,7 @@ function auditCentralLenses(): AuditAssertionResult[] {
       );
       const finished = ctx.player.centralActiveTimer === 0;
       const dealt = 10000 - d1.hp - d2.hp;
-      const specialOk = hadBloom && hadTurrets && hadClone && hadBloodBuff && hadFissure && convertedBullets;
+      const specialOk = hadBloom && hadLegion && hadTurrets && hadClone && hadBloodBuff && hadFissure && convertedBullets;
       const ok = drained && started && finished && specialOk && Number.isFinite(dealt) && dealt > 0;
       return {
         id: `lens_${lensId}`,
@@ -841,6 +864,103 @@ function auditRelics(): AuditAssertionResult[] {
         behaviorOk = dmgWithAstral >= 1.24 && ctx.player.astralHp === Math.min(12, astBefore + 1);
       } else if (relic.id === 'crown_of_xanathos') {
         behaviorOk = ctx.player.stats.damageMult >= 1.19 && getSynergyPower(ctx.player) >= 1.3;
+      } else if (relic.id === 'quicksilver_gland') {
+        behaviorOk =
+          getEffectiveDashMaxCharges(ctx.player) === 3 &&
+          ctx.player.dashCharges === 3 &&
+          ctx.player.stats.speed > 114 * 1.06;
+      } else if (relic.id === 'chronos_spur') {
+        const fastCd = getEffectiveDashCooldown(ctx.player) < 2.3;
+        triggerPlayerDash(ctx, 1, 0);
+        behaviorOk = fastCd && ctx.player.dashHasteBuffTimer > 1.0 && getEffectiveFireRateMult(ctx.player) > 1.2;
+      } else if (relic.id === 'strider_tendon') {
+        const longer = getEffectiveDashDistance(ctx.player) > 80;
+        const spikeCol = Math.floor((ctx.player.x + 28 - ROOM_OFFSET_X) / TILE_SIZE);
+        const spikeRow = Math.floor((ctx.player.y - ROOM_OFFSET_Y) / TILE_SIZE);
+        ctx.room.tiles[spikeRow][spikeCol] = 'spikes';
+        triggerPlayerDash(ctx, 1, 0);
+        const neutral = makeNeutralInput(ctx.player.x + 80, ctx.player.y);
+        let stepped = false;
+        for (let k = 0; k < 10; k++) {
+          if (updatePlayerMovement(ctx.player, neutral, ctx.room, 1 / 60).steppedSpikes) stepped = true;
+        }
+        behaviorOk = longer && !stepped;
+      } else if (relic.id === 'phantom_membrane') {
+        const slowerCd = getEffectiveDashCooldown(ctx.player) > 3.4;
+        ctx.player.invulnTimer = 0;
+        const hp0 = ctx.player.redHp + ctx.player.astralHp;
+        fireEnemyBolt(ctx, ctx.player.x + 18, ctx.player.y, Math.PI, 40, '#ff4057', '#ffffff', 5);
+        triggerPlayerDash(ctx, 1, 0);
+        const phased = ctx.player.dashInvulnTimer >= 0.09;
+        const neutral = makeNeutralInput(ctx.player.x + 80, ctx.player.y);
+        for (let k = 0; k < 4; k++) {
+          updatePlayerMovement(ctx.player, neutral, ctx.room, 1 / 60);
+          updateCombat(ctx, false, 1 / 60);
+        }
+        const specterTest = createTestContext('specter', 1, 'RELIC-PHANTOM-SPEC').ctx;
+        acquireRelic(specterTest.player, 'phantom_membrane');
+        behaviorOk =
+          slowerCd &&
+          phased &&
+          ctx.player.redHp + ctx.player.astralHp === hp0 &&
+          getEffectiveDashMaxCharges(specterTest.player) === 2;
+      } else if (relic.id === 'cinder_thrusters') {
+        d.x = ctx.player.x + 64;
+        d.y = ctx.player.y;
+        triggerPlayerDash(ctx, 1, 0);
+        const neutral = makeNeutralInput(ctx.player.x + 80, ctx.player.y);
+        for (let k = 0; k < 12; k++) {
+          updatePlayerMovement(ctx.player, neutral, ctx.room, 1 / 60);
+          updateCombat(ctx, false, 1 / 60);
+        }
+        behaviorOk = ctx.pools.some((pl) => pl.kind === 'napalm' && pl.fromPlayer) && d.hp < 5000 && d.igniteTimer > 0;
+      } else if (relic.id === 'frost_wake') {
+        d.x = ctx.player.x + 34;
+        d.y = ctx.player.y;
+        triggerPlayerDash(ctx, 1, 0);
+        const rimeShards = ctx.projectiles.filter((pr) => pr.fromPlayer && pr.eyeId === 'rime').length;
+        behaviorOk = rimeShards === 3 && d.chillTimer > 0;
+      } else if (relic.id === 'static_capacitor') {
+        d.x = ctx.player.x + 36;
+        d.y = ctx.player.y;
+        triggerPlayerDash(ctx, 1, 0);
+        const neutral = makeNeutralInput(ctx.player.x + 80, ctx.player.y);
+        for (let k = 0; k < 12; k++) {
+          updatePlayerMovement(ctx.player, neutral, ctx.room, 1 / 60);
+          updateCombat(ctx, false, 1 / 60);
+        }
+        behaviorOk = d.hp < 5000 && ctx.beams.some((b) => b.jagged && b.color === '#5ca8ff');
+      } else if (relic.id === 'afterimage_lens') {
+        triggerPlayerDash(ctx, 1, 0);
+        const decoy = ctx.minions.find((m) => m.kind === 'mirage_decoy');
+        if (decoy) {
+          fireEnemyBolt(ctx, decoy.x + 6, decoy.y, Math.PI, 120, '#ff4057', '#ffffff', 4);
+          stepSimulation(ctx, 0.12, false, [], 1 / 60, 0);
+        }
+        const burstBolts = ctx.projectiles.filter((pr) => pr.fromPlayer && pr.eyeId === 'mirror').length;
+        behaviorOk = Boolean(decoy) && burstBolts >= 6;
+      } else if (relic.id === 'kinetic_iris') {
+        ctx.player.slots[2]!.cooldown = 3.0;
+        triggerPlayerDash(ctx, 1, 0);
+        behaviorOk =
+          ctx.player.slots[2]!.cooldown === 0 &&
+          ctx.player.kineticReloadWindow > 0 &&
+          getEffectiveDamageMult(ctx.player) >= 1.34;
+      } else if (relic.id === 'vanguard_aegis') {
+        const pactHeartsOk = ctx.player.maxRedHp === 4 && ctx.player.astralHp >= 4;
+        triggerPlayerDash(ctx, 1, 0);
+        const neutral = makeNeutralInput(ctx.player.x + 80, ctx.player.y);
+        for (let k = 0; k < 9; k++) {
+          updatePlayerMovement(ctx.player, neutral, ctx.room, 1 / 60);
+          updateCombat(ctx, false, 1 / 60);
+        }
+        // Spawn hostile bullet 24px beside dash landing right before dash finishes -> Bulwark Shock vaporizes it!
+        fireEnemyBolt(ctx, ctx.player.x + 22, ctx.player.y, Math.PI, 10, '#ff4057', '#ffffff', 4);
+        for (let k = 0; k < 4; k++) {
+          updatePlayerMovement(ctx.player, neutral, ctx.room, 1 / 60);
+          updateCombat(ctx, false, 1 / 60);
+        }
+        behaviorOk = pactHeartsOk && ctx.projectiles.every((pr) => pr.fromPlayer);
       } else {
         stepSimulation(ctx, 1.5, true, [{ enemy: d, x: d.x, y: d.y }], 1 / 60, 0);
       }
@@ -877,6 +997,13 @@ function auditRelics(): AuditAssertionResult[] {
     }
     const d = createDummyEnemy(599, ctx.player.x + 90, ctx.player.y - 24, 20000, true);
     ctx.room.enemies.push(d);
+    // Exercise a live Dash with all 46 Relics (including all 10 Dash Relics!) simultaneously active!
+    triggerPlayerDash(ctx, 1, 0);
+    const neutral = makeNeutralInput(d.x, d.y);
+    for (let k = 0; k < 14; k++) {
+      updatePlayerMovement(ctx.player, neutral, ctx.room, 1 / 60);
+      updateCombat(ctx, true, 1 / 60);
+    }
     stepSimulation(ctx, 2.5, true, [{ enemy: d, x: d.x, y: d.y }], 1 / 60, 0);
     const dealt = 20000 - d.hp;
     const capRespected = ctx.player.maxRedHp <= 4;
@@ -976,6 +1103,14 @@ function auditScrolls(): AuditAssertionResult[] {
       if (scrollId === 'scroll_judgment') effectOk = effectOk && d.hp < 2000 - 50 && d.armorMeltTimer > 0;
       if (scrollId === 'scroll_gamble') effectOk = effectOk && (ped.itemId !== 'amber' || ped.itemType !== 'eye');
       if (scrollId === 'scroll_shadow') effectOk = effectOk && veilStarted && ambushVerified;
+      if (scrollId === 'scroll_haste') {
+        const dashBefore = ctx.player.dashCharges;
+        const freeDash = triggerPlayerDash(ctx, 1, 0);
+        effectOk = effectOk && ctx.player.quicksilverTimer > 5 && freeDash && ctx.player.dashCharges === dashBefore;
+      }
+      if (scrollId === 'scroll_necromancy') {
+        effectOk = effectOk && ctx.minions.filter((m) => m.kind === 'skeleton_warrior').length >= 3;
+      }
 
       return {
         id: `scroll_${scrollId}`,
@@ -1212,21 +1347,26 @@ function auditProgressionAndUnlocks(): AuditAssertionResult[] {
     const idSet = new Set(UNLOCK_DEFINITIONS.map((u) => u.id));
     const rewardKeySet = new Set(UNLOCK_DEFINITIONS.map((u) => `${u.rewardType}:${u.rewardId}`));
     const catalogOk =
-      UNLOCK_DEFINITIONS.length === 49 &&
+      UNLOCK_DEFINITIONS.length === 58 &&
       idSet.size === UNLOCK_DEFINITIONS.length &&
       rewardKeySet.size === UNLOCK_DEFINITIONS.length &&
-      COMPLETION_MARK_DEFS.length === 7;
+      COMPLETION_MARK_DEFS.length === 8;
     out.push({
       id: 'prog_catalog_integrity',
       category: 'progression',
-      label: 'Unlock catalog defines 49 unique secrets and 7 Completion Marks',
+      label: 'Unlock catalog defines 58 unique secrets (49 v2.0 + 9 v3.0) and 8 Completion Marks (incl. Hard Mode)',
       passed: catalogOk,
       detail: `unlocks=${UNLOCK_DEFINITIONS.length}, uniqueIds=${idSet.size}, uniqueRewards=${rewardKeySet.size}, marks=${COMPLETION_MARK_DEFS.length}`,
     });
 
-    // 2. Fresh save keeps all v1.0 starter content unlocked & all 49 v2.0 rewards locked (and gates loot pool!)
+    // 2. Fresh save keeps starter content (including basic Dash starters) unlocked & gates all 58 secret rewards!
     progression.resetAll();
+    const dashStartersOpen =
+      progression.isRelicUnlocked('quicksilver_gland') &&
+      progression.isRelicUnlocked('chronos_spur') &&
+      progression.isScrollUnlocked('scroll_haste');
     const startersUnlocked =
+      dashStartersOpen &&
       BEHOLDER_VARIANTS.filter((v) => !getUnlockForReward('character', v.id)).every((v) => progression.isVariantUnlocked(v.id)) &&
       ALL_EYE_IDS.filter((id) => !getUnlockForReward('eye', id)).every((id) => progression.isEyeUnlocked(id)) &&
       ALL_CENTRAL_LENS_IDS.filter((id) => !getUnlockForReward('lens', id)).every((id) => progression.isLensUnlocked(id)) &&
@@ -1253,9 +1393,9 @@ function auditProgressionAndUnlocks(): AuditAssertionResult[] {
     out.push({
       id: 'prog_starters_unlocked',
       category: 'progression',
-      label: 'Fresh save keeps v1.0 starters unlocked, locks all 49 v2.0 secrets, and gates Eye/Lens/Scroll/Relic drops',
+      label: 'Fresh save keeps starters (incl. Quicksilver Gland, Chronos Escapement, Rune of Quicksilver) unlocked & gates 58 secrets',
       passed: startersUnlocked && allV2Locked && poolGated && progression.getUnlockedCount() === 0,
-      detail: `starters=${startersUnlocked}, allV2Locked=${allV2Locked}, poolGated=${poolGated}`,
+      detail: `dashStarters=${dashStartersOpen}, starters=${startersUnlocked}, allSecretsLocked=${allV2Locked}, poolGated=${poolGated}`,
     });
 
     // 3. Depth reach, Boss defeats, Flawless boss & Toast queue
@@ -1321,7 +1461,27 @@ function auditProgressionAndUnlocks(): AuditAssertionResult[] {
       category: 'progression',
       label: 'Teeth hoard, Mimic kill, and 8-stalk/T3/3-synergy wheel unlock Mastery secrets',
       passed: masteryOk,
-      detail: `mimicMaw=${progression.isRewardUnlocked('character', 'mimic_maw')}, unlocked=${progression.getUnlockedCount()}/49`,
+      detail: `mimicMaw=${progression.isRewardUnlocked('character', 'mimic_maw')}, unlocked=${progression.getUnlockedCount()}/${UNLOCK_DEFINITIONS.length}`,
+    });
+
+    // 5b. v3.0 Dash & Minion milestone secrets unlock cleanly via dash_used / minion_summoned events
+    for (let k = 0; k < 150; k++) progression.recordEvent({ type: 'dash_used' });
+    for (let k = 0; k < 12; k++) progression.recordEvent({ type: 'minion_summoned' });
+    progression.recordEvent({ type: 'floor_reached', floor: 4, variantId: 'specter' });
+    const v3SecretsOk =
+      progression.isRewardUnlocked('relic', 'strider_tendon') &&
+      progression.isRewardUnlocked('relic', 'static_capacitor') &&
+      progression.isRewardUnlocked('relic', 'frost_wake') &&
+      progression.isRewardUnlocked('relic', 'cinder_thrusters') &&
+      progression.isRewardUnlocked('relic', 'afterimage_lens') &&
+      progression.isRewardUnlocked('relic', 'phantom_membrane') &&
+      progression.isRewardUnlocked('scroll', 'scroll_necromancy');
+    out.push({
+      id: 'prog_v3_dash_and_minion_secrets',
+      category: 'progression',
+      label: 'v3.0 Dash & Minion milestones unlock Dash Relics, Phantom Membrane & Scroll of the Ossuary',
+      passed: v3SecretsOk,
+      detail: `v3Unlocked=${v3SecretsOk}, totalUnlocked=${progression.getUnlockedCount()}/${UNLOCK_DEFINITIONS.length}`,
     });
 
     // 6. Sandbox Unlock-All toggle overrides locks cleanly without dirtying earned count
@@ -1334,12 +1494,1115 @@ function auditProgressionAndUnlocks(): AuditAssertionResult[] {
     out.push({
       id: 'prog_sandbox_toggle',
       category: 'progression',
-      label: 'Sandbox Unlock-All cleanly unlocks/relocks all 49 secrets without mutating earned achievements',
+      label: 'Sandbox Unlock-All cleanly unlocks/relocks all 58 secrets without mutating earned achievements',
       passed: allOpenInSandbox && countStillZero && reLockedAfterSandbox,
       detail: `sandboxOpen=${allOpenInSandbox}, earnedStill0=${countStillZero}, relocked=${reLockedAfterSandbox}`,
     });
   } finally {
     progression.setTrackingEnabled(false);
+  }
+
+  return out;
+}
+
+function makeNeutralInput(aimX: number, aimY: number, moveX = 0, moveY = 0, aimAngle = 0): InputState {
+  return {
+    moveX,
+    moveY,
+    aimX,
+    aimY,
+    aimAngle,
+    useArrowAim: false,
+    firing: false,
+    centralEyePressed: false,
+    dashPressed: false,
+    bombPressed: false,
+    useScrollPressed: false,
+    interactPressed: false,
+    wheelTogglePressed: false,
+    pauseTogglePressed: false,
+    mutedTogglePressed: false,
+    musicTogglePressed: false,
+    restartHeldSeconds: 0,
+  };
+}
+
+function auditDashSystem(): AuditAssertionResult[] {
+  const out: AuditAssertionResult[] = [];
+  const dt = 1 / 60;
+
+  // 1. Charge consumption, anti-spam guard, dash distance & sequential recharge (Oculus Prime: 2 charges, 3.0s CD)
+  try {
+    const { ctx } = createTestContext('oculus', 1, 'DASH-CORE');
+    const startX = ctx.player.x;
+    const maxCh = getEffectiveDashMaxCharges(ctx.player);
+    const cd = getEffectiveDashCooldown(ctx.player);
+    const d1 = triggerPlayerDash(ctx, 1, 0);
+    const spamBlocked = !triggerPlayerDash(ctx, 1, 0);
+    const moveRight = makeNeutralInput(ctx.player.x + 80, ctx.player.y, 0, 0, 0);
+    for (let i = 0; i < 16; i++) {
+      updatePlayerMovement(ctx.player, moveRight, ctx.room, dt);
+      updateCombat(ctx, false, dt);
+    }
+    const movedPx = ctx.player.x - startX;
+    const d2 = triggerPlayerDash(ctx, 1, 0);
+    // Advance past grace timer while charges == 0 -> must block!
+    for (let i = 0; i < 18; i++) {
+      updatePlayerMovement(ctx.player, moveRight, ctx.room, dt);
+      updateCombat(ctx, false, dt);
+    }
+    const emptyBlocked = !triggerPlayerDash(ctx, 1, 0) && ctx.player.dashCharges === 0;
+    // Wait full 2 * cd seconds to confirm sequential recharge back to maxCh
+    const rechargeSteps = Math.ceil((cd * 2 + 0.25) / dt);
+    for (let i = 0; i < rechargeSteps; i++) {
+      updatePlayerMovement(ctx.player, moveRight, ctx.room, dt);
+    }
+    const rechargedOk = ctx.player.dashCharges === maxCh && ctx.player.dashRechargeProgress === 0;
+    const ok =
+      maxCh === 2 &&
+      d1 &&
+      spamBlocked &&
+      movedPx >= 48 &&
+      movedPx <= 95 &&
+      d2 &&
+      emptyBlocked &&
+      rechargedOk;
+    out.push({
+      id: 'dash_charges_and_recharge',
+      category: 'core',
+      label: 'Dash consumes charges, blocks spam, travels ~62px, and recharges sequentially',
+      passed: ok,
+      detail: `d1=${d1}, spamBlk=${spamBlocked}, dist=${movedPx.toFixed(1)}px, d2=${d2}, emptyBlk=${emptyBlocked}, recharged=${ctx.player.dashCharges}/${maxCh}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'dash_charges_and_recharge',
+      category: 'core',
+      label: 'Dash charge & recharge loop',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  // 2. Standard Dash preserves normal bullet hurtbox (NO free i-frames!)
+  try {
+    const { ctx } = createTestContext('oculus', 1, 'DASH-HURTBOX');
+    ctx.player.invulnTimer = 0;
+    const hpBefore = ctx.player.redHp + ctx.player.astralHp;
+    // Spawn hostile bullet 28px straight ahead along dash line
+    fireEnemyBolt(ctx, ctx.player.x + 28, ctx.player.y, Math.PI, 40, '#ff4057', '#ffffff', 5);
+    const dashed = triggerPlayerDash(ctx, 1, 0);
+    const idleIn = makeNeutralInput(ctx.player.x + 80, ctx.player.y, 0, 0, 0);
+    for (let i = 0; i < 12; i++) {
+      updatePlayerMovement(ctx.player, idleIn, ctx.room, dt);
+      updateCombat(ctx, false, dt);
+    }
+    const hpAfter = ctx.player.redHp + ctx.player.astralHp;
+    const hurtOk = dashed && ctx.player.dashInvulnTimer === 0 && hpAfter < hpBefore;
+    out.push({
+      id: 'dash_standard_preserves_hurtbox',
+      category: 'core',
+      label: 'Standard Dash preserves normal hurtbox (dashing into an enemy bullet deals damage)',
+      passed: hurtOk,
+      detail: `dashed=${dashed}, dashInvuln=${ctx.player.dashInvulnTimer}, dmgTaken=${hpBefore - hpAfter}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'dash_standard_preserves_hurtbox',
+      category: 'core',
+      label: 'Standard Dash hurtbox check',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  // 3. Pale Specter Passive Spectral Phase Blink-Dash: teleports over rock & bullet invulnerably + Phase Slices enemy!
+  try {
+    const { ctx } = createTestContext('specter', 1, 'DASH-SPECTER');
+    // Place solid rock pillar directly in front (col 5, row 3) and place player to its left (col 4, row 3)
+    const rockCol = 5;
+    const rockRow = 3;
+    ctx.room.tiles[rockRow][rockCol] = 'rock';
+    ctx.player.x = ROOM_OFFSET_X + 4 * TILE_SIZE + TILE_SIZE / 2;
+    ctx.player.y = ROOM_OFFSET_Y + rockRow * TILE_SIZE + TILE_SIZE / 2;
+    ctx.player.invulnTimer = 0;
+    const hpBefore = ctx.player.astralHp + ctx.player.redHp;
+
+    // Put a hostile bullet on the rock and an enemy right along the blink path
+    const enemyOnPath = createDummyEnemy(701, ctx.player.x + 48, ctx.player.y, 500, false);
+    ctx.room.enemies.push(enemyOnPath);
+    fireEnemyBolt(ctx, ctx.player.x + 42, ctx.player.y, Math.PI, 20, '#ff4057', '#ffffff', 5);
+    fireEnemyBolt(ctx, ctx.player.x + 86, ctx.player.y, Math.PI, 10, '#ff4057', '#ffffff', 5);
+
+    const startX = ctx.player.x;
+    const blinked = triggerPlayerDash(ctx, 1, 0);
+    const idleIn = makeNeutralInput(ctx.player.x + 60, ctx.player.y, 0, 0, 0);
+    for (let i = 0; i < 8; i++) {
+      updatePlayerMovement(ctx.player, idleIn, ctx.room, dt);
+      updateCombat(ctx, false, dt);
+    }
+    const crossedRock = ctx.player.x > startX + 55;
+    const invulnHeld = ctx.player.astralHp + ctx.player.redHp === hpBefore;
+    const phaseSliced = enemyOnPath.hp < 500 && enemyOnPath.hexTimer > 0;
+    out.push({
+      id: 'dash_specter_blink_phase_slice',
+      category: 'beholder',
+      label: 'Pale Specter Blink-Dash teleports safely past rocks/bullets with invuln + Phase Slice (+Hex)',
+      passed: blinked && crossedRock && invulnHeld && phaseSliced,
+      detail: `dx=${(ctx.player.x - startX).toFixed(1)}px, noDmg=${invulnHeld}, sliceDmg=${(500 - enemyOnPath.hp).toFixed(1)}, hex=${enemyOnPath.hexTimer.toFixed(1)}s`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'dash_specter_blink_phase_slice',
+      category: 'beholder',
+      label: 'Pale Specter Blink-Dash check',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  // 4. All 9 Beholders' Unique Dash Traits Verification
+  try {
+    const failures: string[] = [];
+
+    // Cindermaw: Blaze Ram drops Napalm wake pools (departure + mid-glide)
+    {
+      const { ctx } = createTestContext('cindermaw', 1, 'DASH-CINDER');
+      triggerPlayerDash(ctx, 1, 0);
+      const idleIn = makeNeutralInput(ctx.player.x + 80, ctx.player.y, 0, 0, 0);
+      for (let i = 0; i < 12; i++) {
+        updatePlayerMovement(ctx.player, idleIn, ctx.room, dt);
+        updateCombat(ctx, false, dt);
+      }
+      const napalms = ctx.pools.filter((pl) => pl.kind === 'napalm' && pl.fromPlayer).length;
+      if (napalms < 2) failures.push(`cindermaw(napalms=${napalms})`);
+    }
+
+    // Blind Oracle: Swarm Step hatches 1 homing mini-Gazer
+    {
+      const { ctx } = createTestContext('oracle', 1, 'DASH-ORACLE');
+      ctx.room.enemies.push(createDummyEnemy(702, ctx.player.x + 90, ctx.player.y, 400, false));
+      triggerPlayerDash(ctx, 0, -1);
+      const gazers = ctx.projectiles.filter((pr) => pr.fromPlayer && pr.isGazerSummon).length;
+      if (gazers < 1) failures.push(`oracle(gazers=${gazers})`);
+    }
+
+    // Prism-Weaver: Refraction Slide fires 2 backward ricochet shards
+    {
+      const { ctx } = createTestContext('prism_weaver', 1, 'DASH-PRISM');
+      triggerPlayerDash(ctx, 1, 0);
+      const shards = ctx.projectiles.filter((pr) => pr.fromPlayer && pr.eyeId === 'mirror' && pr.bouncesLeft >= 3).length;
+      if (shards !== 2) failures.push(`prism_weaver(shards=${shards})`);
+    }
+
+    // Chronarch: Chrono Snap leaves a Stasis Bubble at departure
+    {
+      const { ctx } = createTestContext('chronarch', 1, 'DASH-CHRONO');
+      triggerPlayerDash(ctx, 1, 0);
+      const stasis = ctx.pools.filter((pl) => pl.kind === 'stasis' && pl.fromPlayer).length;
+      if (stasis < 1) failures.push(`chronarch(stasis=${stasis})`);
+    }
+
+    // Mimic-Maw: Vault Lunge magnetically pulls spilled Gold Teeth from 110px away
+    {
+      const { ctx } = createTestContext('mimic_maw', 1, 'DASH-MIMIC');
+      const tooth = makePickup('tooth', ctx.player.x + 110, ctx.player.y, 0, 0, undefined, undefined, ctx.rng);
+      ctx.room.pickups.push(tooth);
+      const startToothX = tooth.x;
+      triggerPlayerDash(ctx, 0, 1);
+      const idleIn = makeNeutralInput(ctx.player.x + 80, ctx.player.y, 0, 0, 0);
+      for (let i = 0; i < 10; i++) {
+        updatePlayerMovement(ctx.player, idleIn, ctx.room, dt);
+        updateCombat(ctx, false, dt);
+      }
+      if (tooth.x >= startToothX - 25) failures.push(`mimic_maw(toothDelta=${(startToothX - tooth.x).toFixed(1)})`);
+    }
+
+    // Mycelia: Spore Hop drops blinding spore cloud & halves next Rooted windup (~0.3s)
+    {
+      const { ctx } = createTestContext('mycelia', 1, 'DASH-MYCELIA');
+      const foe = createDummyEnemy(703, ctx.player.x + 22, ctx.player.y, 400, false);
+      ctx.room.enemies.push(foe);
+      triggerPlayerDash(ctx, -1, 0);
+      const idleIn = makeNeutralInput(ctx.player.x + 80, ctx.player.y, 0, 0, 0);
+      // Finish 0.16s dash + stand still for just 0.32s (less than normal 0.60s!) -> must already be rootedStance!
+      for (let i = 0; i < 30; i++) {
+        updatePlayerMovement(ctx.player, idleIn, ctx.room, dt);
+        updateCombat(ctx, false, dt);
+      }
+      const hasSpore = ctx.pools.some((pl) => pl.kind === 'spore' && pl.fromPlayer);
+      if (!hasSpore || foe.blindTimer <= 0 || !ctx.player.rootedStance) {
+        failures.push(`mycelia(spore=${hasSpore},blind=${foe.blindTimer.toFixed(1)},rooted=${ctx.player.rootedStance})`);
+      }
+    }
+
+    // The Unblinking: Aperture Shift snaps ophanimSpinAngle forward +45° (Math.PI / 4)
+    {
+      const { ctx } = createTestContext('unblinking', 1, 'DASH-UNBLINKING');
+      ctx.player.ophanimSpinAngle = 0;
+      triggerPlayerDash(ctx, 1, 0);
+      const delta = Math.abs((ctx.player.ophanimSpinAngle ?? 0) - Math.PI / 4);
+      if (delta > 0.01) failures.push(`unblinking(spin=${(ctx.player.ophanimSpinAngle ?? 0).toFixed(3)})`);
+    }
+
+    out.push({
+      id: 'dash_all_9_beholder_traits',
+      category: 'beholder',
+      label: 'All 9 Beholder lineages execute unique Dash traits with zero errors',
+      passed: failures.length === 0,
+      detail: failures.length === 0 ? '9/9 lineages verified (Oculus..Unblinking)' : `FAILED: ${failures.join(', ')}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'dash_all_9_beholder_traits',
+      category: 'beholder',
+      label: 'All 9 Beholder Dash traits',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  return out;
+}
+
+function auditMinionsAndSpecterRework(): AuditAssertionResult[] {
+  const out: AuditAssertionResult[] = [];
+  const dt = 1 / 60;
+
+  // 1. Pale Specter's Gravecaller's Gaze summons 2 Skeleton Warriors + 1 Bone Archer (and Armored Revenant Knight with Crown/Overcharge)
+  try {
+    const { ctx } = createTestContext('specter', 1, 'MINION-LEGION');
+    ctx.player.slots = Array(8).fill(null); // Remove player stalks so ALL damage comes purely from minions!
+    const dummy = createDummyEnemy(760, ctx.player.x + 86, ctx.player.y, 2000, false);
+    ctx.room.enemies.push(dummy);
+
+    activateCentralEye(ctx);
+    const wCount = ctx.minions.filter((m) => m.kind === 'skeleton_warrior').length;
+    const aCount = ctx.minions.filter((m) => m.kind === 'bone_archer').length;
+
+    // Simulate 2.4s without firing -> Skeletons + Bone Archer must engage and deal significant damage!
+    stepSimulation(ctx, 2.4, false, [{ enemy: dummy, x: dummy.x, y: dummy.y }], dt, 0);
+    const minionDmg = 2000 - dummy.hp;
+
+    // Now test Overcharge / Third-Eye Crown bonus Armored Revenant Knight!
+    ctx.minions.length = 0;
+    ctx.player.centralActiveTimer = 0;
+    ctx.player.centralCharge = ctx.player.centralMaxCharge;
+    ctx.player.stats.thirdEyeCrown = true;
+    activateCentralEye(ctx);
+    const hasRevenant = ctx.minions.some((m) => m.kind === 'revenant_knight');
+
+    const ok =
+      ctx.player.centralLens === 'necrotic_legion' &&
+      wCount === 2 &&
+      aCount === 1 &&
+      minionDmg >= 40 &&
+      hasRevenant;
+    out.push({
+      id: 'specter_necrotic_legion_combat',
+      category: 'beholder',
+      label: "Pale Specter Gravecaller's Gaze raises 2 Warriors + 1 Archer (+ Revenant w/ Crown) that autonomously deal damage",
+      passed: ok,
+      detail: `warriors=${wCount}, archers=${aCount}, revenant=${hasRevenant}, autonomousDmg=${minionDmg.toFixed(1)}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'specter_necrotic_legion_combat',
+      category: 'beholder',
+      label: "Pale Specter Gravecaller's Gaze summon & combat",
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  // 2. Friendly Undead Minions physically intercept & block incoming hostile bullets before they reach Pale Specter!
+  try {
+    const { ctx } = createTestContext('specter', 1, 'MINION-BLOCK');
+    ctx.player.invulnTimer = 0;
+    const hpBefore = ctx.player.astralHp + ctx.player.redHp;
+    const shieldSkel = spawnFriendlyMinion(ctx, 'skeleton_warrior', ctx.player.x + 28, ctx.player.y, 10);
+    const skelHpBefore = shieldSkel.hp;
+    // Fire hostile bullet straight toward Pale Specter right through the Skeleton Warrior!
+    fireEnemyBolt(ctx, ctx.player.x + 48, ctx.player.y, Math.PI, 160, '#ff4057', '#ffffff', 4.5);
+
+    stepSimulation(ctx, 0.35, false, [], dt, 0);
+    const playerUnharmed = ctx.player.astralHp + ctx.player.redHp === hpBefore;
+    const bulletConsumed = ctx.projectiles.every((pr) => pr.fromPlayer);
+    const minionAbsorbed = shieldSkel.hp < skelHpBefore;
+
+    out.push({
+      id: 'minion_bullet_blocking',
+      category: 'core',
+      label: 'Friendly Undead Minions physically block hostile bullets, absorbing impact to protect the Beholder',
+      passed: playerUnharmed && bulletConsumed && minionAbsorbed,
+      detail: `playerSafe=${playerUnharmed}, bulletStopped=${bulletConsumed}, minionDmg=${(skelHpBefore - shieldSkel.hp).toFixed(0)}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'minion_bullet_blocking',
+      category: 'core',
+      label: 'Friendly Minion bullet blocking',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  // 3. Regular enemies naturally draw aggro onto nearby frontline Skeleton Warriors / Revenant Knights!
+  try {
+    const { ctx } = createTestContext('specter', 1, 'MINION-AGGRO');
+    // Put Pale Specter far left and enemy right next to a frontline Revenant Knight on the right
+    ctx.player.x = ROOM_OFFSET_X + 60;
+    ctx.player.y = ROOM_OFFSET_Y + 110;
+    const rev = spawnFriendlyMinion(ctx, 'revenant_knight', ROOM_OFFSET_X + 330, ROOM_OFFSET_Y + 110, 12);
+    const foe = spawnEnemy('crawler', ROOM_OFFSET_X + 275, ROOM_OFFSET_Y + 110, 1, 'none', ctx.rng);
+    foe.spawnTimer = 0;
+    foe.hp = 600;
+    foe.maxHp = 600;
+    ctx.room.enemies.push(foe);
+    const startFoeX = foe.x;
+
+    // Without minions, crawler would run LEFT toward player (x=60). With Revenant at x=330, crawler must run RIGHT toward Revenant!
+    for (let s = 0; s < 25; s++) {
+      updateCombat(ctx, false, dt);
+    }
+    const pulledRight = foe.x > startFoeX + 8 || rev.hp < rev.maxHp;
+    out.push({
+      id: 'minion_enemy_aggro',
+      category: 'core',
+      label: 'Frontline Skeleton Warriors & Revenant Knights draw regular enemy aggro away from the Beholder',
+      passed: pulledRight,
+      detail: `foeStartX=${startFoeX.toFixed(1)}, foeEndX=${foe.x.toFixed(1)}, revHp=${rev.hp}/${rev.maxHp}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'minion_enemy_aggro',
+      category: 'core',
+      label: 'Friendly Minion enemy aggro',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  return out;
+}
+
+function auditEncounterDirectorAndWave1(): AuditAssertionResult[] {
+  const out: AuditAssertionResult[] = [];
+
+  // 1. Threat-Budget Encounter Director across ALL 8 Depths × 20 rooms (160 rooms!)
+  try {
+    let totalRooms = 0;
+    let maxEnemiesSeen = 0;
+    let maxRangedViolation = 0;
+    let maxAnchorViolation = 0;
+    let lowVarietyFloors = 0;
+    const floorSummary: string[] = [];
+
+    for (let fl = 1; fl <= 8; fl++) {
+      const rng = new SeededRNG(`DIRECTOR-FL-${fl}`);
+      const seenArch = new Set<EncounterArchetype>();
+      let prev: EncounterArchetype | undefined;
+      let sumCount = 0;
+      const expectedRangedCap = fl <= 2 ? 2 : fl <= 5 ? 3 : 4;
+      for (let i = 0; i < 20; i++) {
+        const plan = buildEncounterPlan(fl, rng, prev);
+        prev = plan.archetype;
+        seenArch.add(plan.archetype);
+        totalRooms++;
+        sumCount += plan.spawns.length;
+        maxEnemiesSeen = Math.max(maxEnemiesSeen, plan.spawns.length);
+        const rangedCount = plan.spawns.filter((s) => ENEMY_ARCHETYPES[s.kind].role === 'ranged').length;
+        const anchorCount = plan.spawns.filter((s) => {
+          const r = ENEMY_ARCHETYPES[s.kind].role;
+          return r === 'heavy' || r === 'weird';
+        }).length;
+        if (rangedCount > expectedRangedCap) maxRangedViolation++;
+        if (anchorCount > 2) maxAnchorViolation++;
+      }
+      if (seenArch.size < 4) lowVarietyFloors++;
+      floorSummary.push(`D${fl}:${(sumCount / 20).toFixed(1)}avg(${seenArch.size}arch)`);
+    }
+
+    const wave1PresenceOk =
+      getFloorEnemyPool(1).includes('crypt_scarab') &&
+      getFloorEnemyPool(1).includes('ossuary_hulk') &&
+      getFloorEnemyPool(2).includes('leech_tadpole') &&
+      getFloorEnemyPool(2).includes('bloated_toad') &&
+      getFloorEnemyPool(3).includes('homunculus') &&
+      getFloorEnemyPool(3).includes('tesla_coil_golem') &&
+      getFloorEnemyPool(4).includes('ember_imp') &&
+      getFloorEnemyPool(4).includes('forge_behemoth');
+
+    const passed =
+      totalRooms === 160 &&
+      maxEnemiesSeen <= 9 &&
+      maxRangedViolation === 0 &&
+      maxAnchorViolation === 0 &&
+      lowVarietyFloors === 0 &&
+      wave1PresenceOk;
+
+    out.push({
+      id: 'v3_encounter_director',
+      category: 'bestiary',
+      label: 'Threat-Budget Encounter Director (160 rooms across Depths I-VIII)',
+      passed,
+      detail: `maxCount=${maxEnemiesSeen}<=9, rangedViol=${maxRangedViolation}, anchorViol=${maxAnchorViolation}, wave1InRosters=${wave1PresenceOk} | ${floorSummary.join(' ')}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v3_encounter_director',
+      category: 'bestiary',
+      label: 'Threat-Budget Encounter Director',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  // 2. All 8 Wave 1 Bestiary Enemies: Sprite Atlas + Live AI 2.5s Smoke Simulation
+  const wave1Kinds: { kind: EnemyKind; floor: number; minFrames: number }[] = [
+    { kind: 'crypt_scarab', floor: 1, minFrames: 3 },
+    { kind: 'ossuary_hulk', floor: 1, minFrames: 3 },
+    { kind: 'leech_tadpole', floor: 2, minFrames: 2 },
+    { kind: 'bloated_toad', floor: 2, minFrames: 3 },
+    { kind: 'homunculus', floor: 3, minFrames: 3 },
+    { kind: 'tesla_coil_golem', floor: 3, minFrames: 3 },
+    { kind: 'ember_imp', floor: 4, minFrames: 3 },
+    { kind: 'forge_behemoth', floor: 4, minFrames: 4 },
+  ];
+
+  try {
+    const atlas = getEnemyAtlas();
+    const missingSprites: string[] = [];
+    const simFailures: string[] = [];
+
+    for (const spec of wave1Kinds) {
+      const frames = atlas.regular[spec.kind];
+      if (!frames || frames.length < spec.minFrames || frames.some((f) => f.width <= 0 || f.height <= 0)) {
+        missingSprites.push(`${spec.kind}(${frames ? `${frames.length}f` : 'undef'})`);
+      }
+      const { ctx } = createTestContext('oculus', spec.floor, `WAVE1-SMOKE-${spec.kind}`);
+      const cx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
+      const cy = ROOM_OFFSET_Y + ROOM_INNER_H / 2;
+      ctx.player.x = cx - 90;
+      ctx.player.y = cy;
+      ctx.player.invulnTimer = 10;
+      const mob = spawnEnemy(spec.kind, cx + 40, cy, spec.floor, 'none', ctx.rng);
+      mob.spawnTimer = 0;
+      mob.attackCooldown = 0.05;
+      ctx.room.enemies = [mob];
+      if (spec.kind === 'tesla_coil_golem') {
+        const buddy = spawnEnemy('crawler', cx + 115, cy + 20, spec.floor, 'none', ctx.rng);
+        buddy.spawnTimer = 0;
+        ctx.room.enemies.push(buddy);
+      }
+      stepSimulation(ctx, 2.5, false, [], 1 / 60, 0);
+      if (!Number.isFinite(mob.x) || !Number.isFinite(mob.y) || !Number.isFinite(mob.hp)) {
+        simFailures.push(spec.kind);
+      }
+    }
+
+    out.push({
+      id: 'v3_wave1_sprites_and_ai_smoke',
+      category: 'bestiary',
+      label: 'Bestiary Wave 1 (8 Depths I-IV Monsters): Pixel Art Atlas & 2.5s AI Smoke',
+      passed: missingSprites.length === 0 && simFailures.length === 0,
+      detail: `checked=8/8, atlasKeys=${Object.keys(atlas.regular).length}, missingSprites=${missingSprites.length}${missingSprites.length ? `[${missingSprites.join(',')}]` : ''}, aiNaN=${simFailures.length}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v3_wave1_sprites_and_ai_smoke',
+      category: 'bestiary',
+      label: 'Bestiary Wave 1 Sprites & AI Smoke',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  // 3. Wave 1 Signature Mechanics Functional Assertions
+  try {
+    // (a) Crypt Scarab: first hit curls shell -> second hit deflected (0 dmg & consumes shell) -> third hit lands
+    const { ctx: cScarab } = createTestContext('oculus', 1, 'WAVE1-SCARAB');
+    cScarab.player.stats.luck = -10;
+    const scarab = spawnEnemy('crypt_scarab', ROOM_OFFSET_X + 200, ROOM_OFFSET_Y + 120, 1, 'none', cScarab.rng);
+    scarab.spawnTimer = 0;
+    scarab.hp = 60;
+    scarab.maxHp = 60;
+    cScarab.room.enemies = [scarab];
+    damageEnemy(cScarab, scarab, 8, '#fff', 0, 0, 'amber');
+    const curledAfterHit1 = scarab.shellTimer > 0 && scarab.shellHits === 1;
+    const hpAfterHit1 = scarab.hp;
+    damageEnemy(cScarab, scarab, 12, '#fff', 0, 0, 'amber');
+    const deflectedHit2 = scarab.hp === hpAfterHit1 && scarab.shellTimer === 0;
+    damageEnemy(cScarab, scarab, 10, '#fff', 0, 0, 'amber');
+    const landedHit3 = scarab.hp < hpAfterHit1;
+    const scarabOk = curledAfterHit1 && deflectedHit2 && landedHit3;
+
+    // (b) Bone Reliquary Hulk: spills 2 fragile Crawlers on death
+    const { ctx: cHulk } = createTestContext('oculus', 1, 'WAVE1-HULK');
+    const hulk = spawnEnemy('ossuary_hulk', ROOM_OFFSET_X + 220, ROOM_OFFSET_Y + 120, 1, 'none', cHulk.rng);
+    hulk.spawnTimer = 0;
+    cHulk.room.enemies = [hulk];
+    damageEnemy(cHulk, hulk, 9999, '#fff', 0, 0, 'amber');
+    const spawnedCrawlers = cHulk.room.enemies.filter((e) => e.kind === 'crawler' && e.hp > 0);
+    const hulkOk = spawnedCrawlers.length === 2;
+
+    // (c) Abyssal Gulper (Bloated Toad): Inhale pulls Beholder inward
+    const { ctx: cToad } = createTestContext('oculus', 2, 'WAVE1-TOAD');
+    cToad.player.x = ROOM_OFFSET_X + 120;
+    cToad.player.y = ROOM_OFFSET_Y + 120;
+    cToad.player.invulnTimer = 5;
+    const toad = spawnEnemy('bloated_toad', ROOM_OFFSET_X + 230, ROOM_OFFSET_Y + 120, 2, 'none', cToad.rng);
+    toad.spawnTimer = 0;
+    toad.inhaleTimer = 1.4;
+    cToad.room.enemies = [toad];
+    const startDist = Math.hypot(toad.x - cToad.player.x, toad.y - cToad.player.y);
+    stepSimulation(cToad, 0.45, false, [], 1 / 60, 0);
+    const endDist = Math.hypot(toad.x - cToad.player.x, toad.y - cToad.player.y);
+    const toadOk = endDist < startDist - 8;
+
+    // (d) Vial Homunculus: death splash hurts adjacent enemy + melts armor + leaves neutral acid pool
+    const { ctx: cHom } = createTestContext('oculus', 3, 'WAVE1-HOMUNC');
+    const hom = spawnEnemy('homunculus', ROOM_OFFSET_X + 200, ROOM_OFFSET_Y + 120, 3, 'none', cHom.rng);
+    const bystander = spawnEnemy('automaton', ROOM_OFFSET_X + 224, ROOM_OFFSET_Y + 120, 3, 'none', cHom.rng);
+    hom.spawnTimer = 0;
+    bystander.spawnTimer = 0;
+    const bystanderHp0 = bystander.hp;
+    cHom.room.enemies = [hom, bystander];
+    damageEnemy(cHom, hom, 9999, '#fff', 0, 0, 'amber');
+    const homOk =
+      bystander.hp < bystanderHp0 &&
+      bystander.armorMeltTimer > 0 &&
+      cHom.pools.some((pl) => pl.kind === 'acid' && pl.neutral);
+
+    // (e) Aether Pylon Construct (Tesla Coil Golem): links to adjacent ally & activates live tether
+    const { ctx: cPylon } = createTestContext('oculus', 3, 'WAVE1-PYLON');
+    cPylon.player.x = ROOM_OFFSET_X + 60;
+    cPylon.player.y = ROOM_OFFSET_Y + 60;
+    cPylon.player.invulnTimer = 5;
+    const pylon = spawnEnemy('tesla_coil_golem', ROOM_OFFSET_X + 210, ROOM_OFFSET_Y + 120, 3, 'none', cPylon.rng);
+    const ally = spawnEnemy('crawler', ROOM_OFFSET_X + 290, ROOM_OFFSET_Y + 120, 3, 'none', cPylon.rng);
+    pylon.spawnTimer = 0;
+    pylon.attackCooldown = 0;
+    ally.spawnTimer = 0;
+    cPylon.room.enemies = [pylon, ally];
+    stepSimulation(cPylon, 0.2, false, [], 1 / 60, 0);
+    const linkedTelegraph = pylon.coilTargetId === ally.id && (pylon.coilChargeTimer ?? 0) > 1.2;
+    stepSimulation(cPylon, 0.95, false, [], 1 / 60, 0);
+    const linkedLive = pylon.coilTargetId === ally.id && (pylon.coilChargeTimer ?? 0) > 0 && (pylon.coilChargeTimer ?? 0) <= 1.2;
+    const pylonOk = linkedTelegraph && linkedLive;
+
+    // (f) Molten Anvil Colossus (Forge Behemoth): exposed cooling vent takes +55% bonus damage
+    const { ctx: cForge } = createTestContext('oculus', 4, 'WAVE1-FORGE');
+    cForge.player.stats.luck = -10; // Disable random crit variance for deterministic weak-spot verification
+    const fNorm = spawnEnemy('forge_behemoth', ROOM_OFFSET_X + 180, ROOM_OFFSET_Y + 120, 4, 'none', cForge.rng);
+    const fVent = spawnEnemy('forge_behemoth', ROOM_OFFSET_X + 260, ROOM_OFFSET_Y + 120, 4, 'none', cForge.rng);
+    fNorm.spawnTimer = 0;
+    fVent.spawnTimer = 0;
+    fNorm.coolingTimer = 0;
+    fVent.coolingTimer = 2.0;
+    const hp0 = fNorm.hp;
+    cForge.room.enemies = [fNorm, fVent];
+    damageEnemy(cForge, fNorm, 20, '#fff', 0, 0, 'amber');
+    damageEnemy(cForge, fVent, 20, '#fff', 0, 0, 'amber');
+    const normTaken = hp0 - fNorm.hp;
+    const ventTaken = hp0 - fVent.hp;
+    const forgeOk = ventTaken >= Math.round(normTaken * 1.5);
+
+    out.push({
+      id: 'v3_wave1_signature_mechanics',
+      category: 'bestiary',
+      label: 'Wave 1 Mechanics: Scarab Shell, Hulk Split, Toad Inhale, Homunculus Blast, Pylon Arc, Forge Vent',
+      passed: scarabOk && hulkOk && toadOk && homOk && pylonOk && forgeOk,
+      detail: `scarab=${scarabOk}, hulkSplit=${spawnedCrawlers.length}, toadPull=${Math.round(startDist - endDist)}px, homBlast=${homOk}, pylonArc=${pylonOk}, forgeVent=${normTaken}->${ventTaken}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v3_wave1_signature_mechanics',
+      category: 'bestiary',
+      label: 'Wave 1 Signature Mechanics',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  return out;
+}
+
+function auditBestiaryWave2AndTuning(): AuditAssertionResult[] {
+  const out: AuditAssertionResult[] = [];
+
+  // 1. Wave 2 Roster Coverage (Depths V-VIII) + Pixel Art Atlas (51 total regular keys) + 2.5s AI Smoke
+  const wave2Kinds: { kind: EnemyKind; floor: number; minFrames: number }[] = [
+    { kind: 'frost_mote', floor: 5, minFrames: 3 },
+    { kind: 'glacier_mammoth', floor: 5, minFrames: 3 },
+    { kind: 'spore_mite', floor: 6, minFrames: 2 },
+    { kind: 'mycelial_behemoth', floor: 6, minFrames: 3 },
+    { kind: 'void_moth', floor: 7, minFrames: 3 },
+    { kind: 'gravity_monolith', floor: 7, minFrames: 3 },
+    { kind: 'blood_cherub', floor: 8, minFrames: 3 },
+    { kind: 'abyssal_beholder_hulk', floor: 8, minFrames: 4 },
+  ];
+
+  try {
+    const wave2InRosters =
+      getFloorEnemyPool(5).includes('frost_mote') &&
+      getFloorEnemyPool(5).includes('glacier_mammoth') &&
+      getFloorEnemyPool(6).includes('spore_mite') &&
+      getFloorEnemyPool(6).includes('mycelial_behemoth') &&
+      getFloorEnemyPool(7).includes('void_moth') &&
+      getFloorEnemyPool(7).includes('gravity_monolith') &&
+      getFloorEnemyPool(8).includes('blood_cherub') &&
+      getFloorEnemyPool(8).includes('abyssal_beholder_hulk');
+
+    const atlas = getEnemyAtlas();
+    const missingSprites: string[] = [];
+    const simFailures: string[] = [];
+
+    for (const spec of wave2Kinds) {
+      const frames = atlas.regular[spec.kind];
+      if (!frames || frames.length < spec.minFrames || frames.some((f) => f.width <= 0 || f.height <= 0)) {
+        missingSprites.push(`${spec.kind}(${frames ? `${frames.length}f` : 'undef'})`);
+      }
+      const { ctx } = createTestContext('oculus', spec.floor, `WAVE2-SMOKE-${spec.kind}`);
+      const cx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
+      const cy = ROOM_OFFSET_Y + ROOM_INNER_H / 2;
+      ctx.player.x = cx - 95;
+      ctx.player.y = cy;
+      ctx.player.invulnTimer = 10;
+      const mob = spawnEnemy(spec.kind, cx + 40, cy, spec.floor, 'none', ctx.rng);
+      mob.spawnTimer = 0;
+      mob.attackCooldown = 0.05;
+      ctx.room.enemies = [mob];
+      stepSimulation(ctx, 2.5, false, [], 1 / 60, 0);
+      if (!Number.isFinite(mob.x) || !Number.isFinite(mob.y) || !Number.isFinite(mob.hp)) {
+        simFailures.push(spec.kind);
+      }
+    }
+
+    out.push({
+      id: 'v3_wave2_sprites_and_ai_smoke',
+      category: 'bestiary',
+      label: 'Bestiary Wave 2 (8 Depths V-VIII Monsters): Rosters, Pixel Art & 2.5s AI Smoke',
+      passed: wave2InRosters && missingSprites.length === 0 && simFailures.length === 0,
+      detail: `rosters=${wave2InRosters}, atlasKeys=${Object.keys(atlas.regular).length}, missingSprites=${missingSprites.length}, aiNaN=${simFailures.length}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v3_wave2_sprites_and_ai_smoke',
+      category: 'bestiary',
+      label: 'Bestiary Wave 2 Sprites & AI Smoke',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  // 2. Wave 2 Signature Mechanics Verification
+  try {
+    // (a) Frost Mote: bursts into 4 frost shards on death
+    const { ctx: cMote } = createTestContext('oculus', 5, 'WAVE2-MOTE');
+    const mote = spawnEnemy('frost_mote', ROOM_OFFSET_X + 200, ROOM_OFFSET_Y + 120, 5, 'none', cMote.rng);
+    mote.spawnTimer = 0;
+    cMote.room.enemies = [mote];
+    damageEnemy(cMote, mote, 9999, '#fff', 0, 0, 'amber');
+    const moteOk = cMote.projectiles.filter((pr) => !pr.fromPlayer).length >= 4;
+
+    // (b) Glacier Mammoth: Glacial Slide Charge wall crash bursts 6 icy shards!
+    const { ctx: cMam } = createTestContext('oculus', 5, 'WAVE2-MAMMOTH');
+    cMam.player.invulnTimer = 5;
+    const mam = spawnEnemy('glacier_mammoth', ROOM_OFFSET_X + 34, ROOM_OFFSET_Y + 120, 5, 'none', cMam.rng);
+    mam.spawnTimer = 0;
+    mam.telegraphTimer = 0;
+    mam.stateTimer = 1.0;
+    mam.telegraphAngle = Math.PI; // Slam straight into west wall!
+    cMam.room.enemies = [mam];
+    stepSimulation(cMam, 0.3, false, [], 1 / 60, 0);
+    const mamOk = (mam.stateTimer as number) === 0 && cMam.projectiles.filter((pr) => !pr.fromPlayer).length >= 6;
+
+    // (c) Spore Mite: pops toxic spore pool on death
+    const { ctx: cMite } = createTestContext('oculus', 6, 'WAVE2-MITE');
+    const mite = spawnEnemy('spore_mite', ROOM_OFFSET_X + 200, ROOM_OFFSET_Y + 120, 6, 'none', cMite.rng);
+    mite.spawnTimer = 0;
+    cMite.room.enemies = [mite];
+    damageEnemy(cMite, mite, 9999, '#fff', 0, 0, 'amber');
+    const miteOk = cMite.pools.some((pl) => pl.kind === 'spore' && !pl.fromPlayer);
+
+    // (d) Mycelial Behemoth: births Spore Mites (capped <= 4)
+    const { ctx: cBrood } = createTestContext('oculus', 6, 'WAVE2-BROOD');
+    cBrood.player.invulnTimer = 5;
+    const brood = spawnEnemy('mycelial_behemoth', ROOM_OFFSET_X + 220, ROOM_OFFSET_Y + 120, 6, 'none', cBrood.rng);
+    brood.spawnTimer = 0;
+    brood.attackCooldown = 0;
+    brood.actionPhase = 0;
+    cBrood.room.enemies = [brood];
+    stepSimulation(cBrood, 0.15, false, [], 1 / 60, 0);
+    const broodMites = cBrood.room.enemies.filter((e) => e.kind === 'spore_mite').length;
+    const broodOk = broodMites >= 1 && broodMites <= 4;
+
+    // (e) Void Moth: drops Star-Dust Mine that pops into 4 starlight sparks on expiry
+    const { ctx: cMoth } = createTestContext('oculus', 7, 'WAVE2-MOTH');
+    cMoth.player.invulnTimer = 5;
+    const moth = spawnEnemy('void_moth', ROOM_OFFSET_X + 210, ROOM_OFFSET_Y + 120, 7, 'none', cMoth.rng);
+    moth.spawnTimer = 0;
+    moth.attackCooldown = 0;
+    cMoth.room.enemies = [moth];
+    stepSimulation(cMoth, 0.1, false, [], 1 / 60, 0);
+    const droppedMine = cMoth.projectiles.some((pr) => pr.starMine && !pr.fromPlayer);
+    moth.attackCooldown = 9;
+    stepSimulation(cMoth, 1.55, false, [], 1 / 60, 0);
+    const minePopped = cMoth.projectiles.filter((pr) => !pr.fromPlayer && !pr.starMine).length >= 4;
+    const mothOk = droppedMine && minePopped;
+
+    // (f) Gravity Monolith: pulls Beholder inward during inhaleTimer then unleashes Repulsion Ring (8 bolts)!
+    const { ctx: cGrav } = createTestContext('oculus', 7, 'WAVE2-GRAV');
+    cGrav.player.x = ROOM_OFFSET_X + 115;
+    cGrav.player.y = ROOM_OFFSET_Y + 120;
+    cGrav.player.invulnTimer = 5;
+    const grav = spawnEnemy('gravity_monolith', ROOM_OFFSET_X + 225, ROOM_OFFSET_Y + 120, 7, 'none', cGrav.rng);
+    grav.spawnTimer = 0;
+    grav.inhaleTimer = 0.6;
+    cGrav.room.enemies = [grav];
+    const d0 = Math.hypot(grav.x - cGrav.player.x, grav.y - cGrav.player.y);
+    stepSimulation(cGrav, 0.4, false, [], 1 / 60, 0);
+    const dPulled = Math.hypot(grav.x - cGrav.player.x, grav.y - cGrav.player.y);
+    stepSimulation(cGrav, 0.35, false, [], 1 / 60, 0);
+    const gravOk = dPulled < d0 - 8 && cGrav.projectiles.filter((pr) => !pr.fromPlayer).length >= 8;
+
+    // (g) Blood Cherub: fires twin parallel ruby lances
+    const { ctx: cCherub } = createTestContext('oculus', 8, 'WAVE2-CHERUB');
+    cCherub.player.invulnTimer = 5;
+    const cherub = spawnEnemy('blood_cherub', ROOM_OFFSET_X + 220, ROOM_OFFSET_Y + 120, 8, 'none', cCherub.rng);
+    cherub.spawnTimer = 0;
+    cherub.telegraphTimer = 0.08;
+    cherub.telegraphAngle = Math.PI;
+    cCherub.room.enemies = [cherub];
+    stepSimulation(cCherub, 0.15, false, [], 1 / 60, 0);
+    const cherubOk = cCherub.projectiles.filter((pr) => !pr.fromPlayer).length >= 2;
+
+    // (h) Abyssal Beholder Hulk: Antimagic Ward cuts non-piercing dmg by ~55% AND Eye-Beam emits hostile laser!
+    const { ctx: cDread } = createTestContext('oculus', 8, 'WAVE2-DREAD');
+    cDread.player.stats.luck = -10;
+    cDread.player.invulnTimer = 5;
+    const dNorm = spawnEnemy('abyssal_beholder_hulk', ROOM_OFFSET_X + 180, ROOM_OFFSET_Y + 120, 8, 'none', cDread.rng);
+    const dWard = spawnEnemy('abyssal_beholder_hulk', ROOM_OFFSET_X + 260, ROOM_OFFSET_Y + 120, 8, 'none', cDread.rng);
+    dNorm.spawnTimer = 0;
+    dWard.spawnTimer = 0;
+    dWard.wardTimer = 1.8;
+    const dHp0 = dNorm.hp;
+    cDread.room.enemies = [dNorm, dWard];
+    damageEnemy(cDread, dNorm, 40, '#fff', 0, 0, 'amber');
+    damageEnemy(cDread, dWard, 40, '#fff', 0, 0, 'amber');
+    const wardMitigated = dHp0 - dWard.hp <= Math.round((dHp0 - dNorm.hp) * 0.55);
+    dNorm.beamActiveTimer = 0.4;
+    dNorm.beamAngle = Math.PI;
+    stepSimulation(cDread, 0.05, false, [], 1 / 60, 0);
+    const dreadBeamOk = cDread.beams.some((b) => Boolean(b.hostile));
+    const dreadOk = wardMitigated && dreadBeamOk;
+
+    out.push({
+      id: 'v3_wave2_signature_mechanics',
+      category: 'bestiary',
+      label: 'Wave 2 Mechanics: Frost Burst, Glacier Crash, Spore Brood, Star Mines, Gravity Flip, Twin Lances, Dread Ward/Beam',
+      passed: moteOk && mamOk && miteOk && broodOk && mothOk && gravOk && cherubOk && dreadOk,
+      detail: `mote=${moteOk}, glacierCrash=${mamOk}, mitePool=${miteOk}, brood=${broodMites}, starMine=${mothOk}, grav=${gravOk}, cherub=${cherubOk}, dread=${dreadOk}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v3_wave2_signature_mechanics',
+      category: 'bestiary',
+      label: 'Wave 2 Signature Mechanics',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  // 3. Full-Wheel Eye Socket Swap Selector Logic & Pedestal Tier Preservation
+  try {
+    const { ctx } = createTestContext('oculus', 1, 'V3-EYESWAP');
+    const fullIds: EyeId[] = ['amber', 'cinder', 'rime', 'bile', 'tempest', 'void', 'mirror', 'ossuary'];
+    ctx.player.slots = fullIds.map((id, idx) => createEquippedEye(id, idx === 1 ? 2 : 1));
+    ctx.player.synergies = evaluateSynergies(ctx.player.slots, ctx.player.crossWheelSynergies);
+
+    // (a) Full wheel + non-fusing Eye pedestal skips auto-pickup on touch!
+    const swapPed = makePedestal(ctx.player.x, ctx.player.y, 'eye', 'prism_lance', undefined, undefined, ctx.rng);
+    ctx.room.pedestals = [swapPed];
+    updatePickupsAndPedestals(ctx, 0.05);
+    const skippedAutoPickup = !swapPed.taken && needsEyeSocketSwap(ctx.player, 'prism_lance');
+
+    // (b) Explicit [E] triggers onRequestEyeSwap callback (not silent overwrite!)
+    let modalRequested = false;
+    ctx.onRequestEyeSwap = () => {
+      modalRequested = true;
+    };
+    const interacted = interactRoomFeature(ctx);
+
+    // (c) Synergy preview & completeEyeSocketSwap replaces chosen Tier 2 slot (slot 1: cinder T2) and preserves cinder T2 on pedestal!
+    const preview = previewEyeSwapSynergies(ctx.player, 1, 'prism_lance');
+    const previewValid = Array.isArray(preview.gained) && Array.isArray(preview.lost);
+    const swapped = completeEyeSocketSwap(ctx, swapPed, 1);
+    const graftedNew = ctx.player.slots[1]?.id === 'prism_lance' && ctx.player.slots[1]?.tier === 1;
+    const droppedOldPreserved = !swapPed.taken && swapPed.itemId === 'cinder' && swapPed.storedTier === 2;
+
+    // (d) Swapping back preserves cinder's Tier 2 cleanly!
+    const swappedBack = completeEyeSocketSwap(ctx, swapPed, 1);
+    const tierPreservedBack = ctx.player.slots[1]?.id === 'cinder' && ctx.player.slots[1]?.tier === 2;
+
+    // (e) Matching <T3 Eye on full wheel STILL auto-fuses on touch!
+    const fusePed = makePedestal(ctx.player.x, ctx.player.y, 'eye', 'amber', undefined, undefined, ctx.rng);
+    ctx.room.pedestals = [fusePed];
+    updatePickupsAndPedestals(ctx, 0.05);
+    const autoFusedDuplicate = fusePed.taken && ctx.player.slots[0]?.tier === 2;
+
+    const ok =
+      skippedAutoPickup &&
+      interacted &&
+      modalRequested &&
+      previewValid &&
+      swapped &&
+      graftedNew &&
+      droppedOldPreserved &&
+      swappedBack &&
+      tierPreservedBack &&
+      autoFusedDuplicate;
+    out.push({
+      id: 'v3_eye_socket_swap_selector',
+      category: 'core',
+      label: 'Full-Wheel Eye Socket Swap Selector (Skip Touch, [E] Picker, Tier Preserve & Auto-Fuse)',
+      passed: ok,
+      detail: `skipTouch=${skippedAutoPickup}, eModal=${modalRequested}, swapped=${graftedNew}, preservedT2=${droppedOldPreserved && tierPreservedBack}, dupFuse=${autoFusedDuplicate}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v3_eye_socket_swap_selector',
+      category: 'core',
+      label: 'Full-Wheel Eye Socket Swap Selector',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  // 4. Run Autosave Deterministic Serialize/Deserialize Round-Trip (RNG, Floor Map, Loot Sets, Player & Fair Room Resume)
+  try {
+    const { ctx } = createTestContext('prism_weaver', 3, 'V3-AUTOSAVE');
+    ctx.player.teeth = 19;
+    ctx.player.keys = 3;
+    ctx.player.redHp = 2;
+    ctx.player.astralHp = 4;
+    ctx.player.heldScroll = 'scroll_haste';
+    acquireRelic(ctx.player, 'quicksilver_gland');
+    ctx.lootPool.seenEyes.add('prism_lance');
+    ctx.lootPool.seenRelics.add('quicksilver_gland');
+    ctx.room.cleared = false;
+    const foe = spawnEnemy('ossuary_hulk', ROOM_OFFSET_X + 220, ROOM_OFFSET_Y + 120, 3, 'none', ctx.rng);
+    foe.hp = Math.max(1, foe.maxHp - 40);
+    foe.spawnTimer = 0;
+    ctx.room.enemies = [foe];
+
+    const serialized = serializeActiveRun({
+      rng: ctx.rng,
+      lootPool: ctx.lootPool,
+      player: ctx.player,
+      floor: ctx.floor,
+      inPactRoom: false,
+      pactRoom: null,
+      pactReturnGx: ctx.floor.currentGx,
+      pactReturnGy: ctx.floor.currentGy,
+      kills: 42,
+      elapsedTime: 184.5,
+      hardMode: true,
+    });
+    const expectedNext = [ctx.rng.next(), ctx.rng.next(), ctx.rng.next()];
+    const jsonRoundTrip = JSON.parse(JSON.stringify(serialized));
+    const restored = deserializeActiveRun(jsonRoundTrip);
+
+    const rngMatches =
+      restored !== null &&
+      expectedNext.every((val) => Math.abs(val - restored.rng.next()) < 1e-12);
+    const restoredRoom = restored?.floor.rooms.get(roomKey(restored.floor.currentGx, restored.floor.currentGy));
+    const playerOk =
+      restored !== null &&
+      restored.player.variantId === 'prism_weaver' &&
+      restored.player.teeth === 19 &&
+      restored.player.keys === 3 &&
+      restored.player.heldScroll === 'scroll_haste' &&
+      restored.player.relicIds.includes('quicksilver_gland') &&
+      restored.player.phaseHitIds instanceof Set &&
+      restored.player.chronoEchoDamage instanceof Map &&
+      restored.hardMode === true &&
+      restored.kills === 42;
+    const setsAndFairRoomOk =
+      restored !== null &&
+      restored.lootPool.seenEyes.has('prism_lance') &&
+      restored.lootPool.seenRelics.has('quicksilver_gland') &&
+      Boolean(restoredRoom) &&
+      restoredRoom!.enemies.length === 1 &&
+      restoredRoom!.enemies[0].hp === restoredRoom!.enemies[0].maxHp &&
+      restoredRoom!.enemies[0].spawnTimer > 0.5;
+
+    out.push({
+      id: 'v3_run_autosave_roundtrip',
+      category: 'core',
+      label: 'Run Autosave Round-Trip (SeededRNG, Floor Map, Loot Sets, Player & Fair Room Resume)',
+      passed: rngMatches && playerOk && setsAndFairRoomOk,
+      detail: `rngSync=${rngMatches}, playerOk=${playerOk}, mapAndFairRoom=${setsAndFairRoomOk}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v3_run_autosave_roundtrip',
+      category: 'core',
+      label: 'Run Autosave Round-Trip',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  // 5. Per-Beholder Hard Mode (NG+) Unlock Gating, Ascended Crown Mark & Combat Scaling
+  try {
+    const snap = progression.snapshotState();
+    try {
+      progression.resetAll();
+      progression.setSandboxUnlockAll(false);
+      progression.setTrackingEnabled(true);
+
+      const lockedBefore =
+        !progression.isHardModeUnlocked('oculus') && !progression.isHardModeUnlocked('cindermaw');
+
+      // Normal victory with Oculus unlocks Hard Mode ONLY for Oculus!
+      progression.recordEvent({ type: 'victory', variantId: 'oculus', hardMode: false });
+      const perBeholderGated =
+        progression.isHardModeUnlocked('oculus') &&
+        !progression.isHardModeUnlocked('cindermaw') &&
+        !progression.getMarksForVariant('oculus').hardVictory;
+
+      // Hard Mode victory with Oculus earns the Ascended Crown mark!
+      progression.recordEvent({ type: 'victory', variantId: 'oculus', hardMode: true });
+      const hardCrownEarned = Boolean(progression.getMarksForVariant('oculus').hardVictory);
+
+      // Verify Enemy/Boss HP scaling & Encounter Director Threat Budget / Cap scaling
+      const normMob = spawnEnemy('crawler', 200, 200, 3, 'none', new SeededRNG('HM-TEST'), false);
+      const hardMob = spawnEnemy('crawler', 200, 200, 3, 'none', new SeededRNG('HM-TEST'), true);
+      const normBoss = spawnEnemy('boss_ignis', 200, 200, 4, 'none', new SeededRNG('HM-BOSS'), false);
+      const hardBoss = spawnEnemy('boss_ignis', 200, 200, 4, 'none', new SeededRNG('HM-BOSS'), true);
+      const mobRatio = hardMob.maxHp / Math.max(1, normMob.maxHp);
+      const bossRatio = hardBoss.maxHp / Math.max(1, normBoss.maxHp);
+
+      let normBudgetSum = 0;
+      let hardBudgetSum = 0;
+      let capsExpanded = true;
+      for (let s = 0; s < 12; s++) {
+        const nPlan = buildEncounterPlan(5, new SeededRNG(`HM-PLAN-${s}`), undefined, false);
+        const hPlan = buildEncounterPlan(5, new SeededRNG(`HM-PLAN-${s}`), undefined, true);
+        normBudgetSum += nPlan.budget;
+        hardBudgetSum += hPlan.budget;
+        if (hPlan.maxTotalCap < nPlan.maxTotalCap + 2 || hPlan.maxRangedCap < nPlan.maxRangedCap + 1) {
+          capsExpanded = false;
+        }
+      }
+      const budgetRatio = hardBudgetSum / Math.max(1, normBudgetSum);
+
+      const hardFloor = generateFloor(
+        4,
+        new SeededRNG('HM-FLOOR'),
+        { seenEyes: new Set(), seenRelics: new Set(), seenLenses: new Set() },
+        true,
+      );
+      const floorStamped = Boolean(hardFloor.hardMode);
+
+      const ok =
+        lockedBefore &&
+        perBeholderGated &&
+        hardCrownEarned &&
+        mobRatio >= 1.27 &&
+        mobRatio <= 1.33 &&
+        bossRatio >= 1.33 &&
+        bossRatio <= 1.37 &&
+        budgetRatio >= 1.28 &&
+        capsExpanded &&
+        floorStamped;
+      out.push({
+        id: 'v3_hard_mode_unlock_and_scaling',
+        category: 'core',
+        label: 'Per-Beholder Hard Mode (NG+) Unlock Gating, Ascended Crown & Scaling (+30% Mob / +35% Boss / +32% Budget)',
+        passed: ok,
+        detail: `perCharGate=${lockedBefore && perBeholderGated}, hardCrown=${hardCrownEarned}, mob=${mobRatio.toFixed(2)}x, boss=${bossRatio.toFixed(2)}x, budget=${budgetRatio.toFixed(2)}x, caps=${capsExpanded}`,
+      });
+    } finally {
+      progression.restoreState(snap);
+      progression.setTrackingEnabled(false);
+    }
+  } catch (err) {
+    out.push({
+      id: 'v3_hard_mode_unlock_and_scaling',
+      category: 'core',
+      label: 'Per-Beholder Hard Mode (NG+)',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  // 6. All 9 Unique Beholder Game-Clear Ending Cinematics (Step, Offscreen 640x360 Render, Uniqueness & Completion)
+  try {
+    const offscreen = document.createElement('canvas');
+    offscreen.width = 640;
+    offscreen.height = 360;
+    const octx = offscreen.getContext('2d')!;
+    const silentSound = new SoundEngine();
+    silentSound.toggleMute();
+    const titles = new Set<string>();
+    const failures: string[] = [];
+
+    for (const v of BEHOLDER_VARIANTS) {
+      const script = ENDING_SCRIPTS[v.id];
+      if (!script || script.captions.length !== 3) {
+        failures.push(`${v.id}:missingScript`);
+        continue;
+      }
+      titles.add(script.title);
+      let completedCount = 0;
+      const cut = new EndingCutscene(v.id, v.id === 'specter', silentSound, () => {
+        completedCount++;
+      });
+      // Step through Beat 1, Beat 2, Beat 3 and render key moments onto the offscreen canvas
+      for (const targetT of [1.2, 4.6, 8.2, ENDING_DURATION + 0.1]) {
+        while (!cut.isFinished() && cut.getTime() < targetT) {
+          cut.update(0.1);
+        }
+        cut.render(octx);
+      }
+      if (!cut.isFinished() || completedCount !== 1) {
+        failures.push(`${v.id}:didNotFinish(${completedCount})`);
+      }
+    }
+
+    // Verify skip() triggers onComplete exactly once
+    let skipCalls = 0;
+    const skipCut = new EndingCutscene('oculus', false, silentSound, () => {
+      skipCalls++;
+    });
+    skipCut.update(0.2);
+    skipCut.skip();
+    skipCut.skip();
+    if (!skipCut.isFinished() || skipCalls !== 1) {
+      failures.push(`skipOnce(${skipCalls})`);
+    }
+
+    const ok = failures.length === 0 && titles.size === BEHOLDER_VARIANTS.length;
+    out.push({
+      id: 'v3_nine_ending_cinematics',
+      category: 'core',
+      label: '9 Unique Beholder Game-Clear Ending Cinematics (Unique Scripts, 3-Beat Render, Completion & Skip)',
+      passed: ok,
+      detail: ok
+        ? `9/9 unique endings rendered & completed cleanly (${titles.size} distinct titles, skipOnce=true)`
+        : `FAILED: ${failures.join(', ')}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v3_nine_ending_cinematics',
+      category: 'core',
+      label: '9 Unique Beholder Game-Clear Ending Cinematics',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
   }
 
   return out;
@@ -1354,6 +2617,10 @@ export function runFullGameAudit(): FullAuditReport {
   try {
     const assertions: AuditAssertionResult[] = [
       ...runCoreRegressionTests(),
+      ...auditDashSystem(),
+      ...auditMinionsAndSpecterRework(),
+      ...auditEncounterDirectorAndWave1(),
+      ...auditBestiaryWave2AndTuning(),
       ...auditProgressionAndUnlocks(),
       ...auditQuirkyBeholders(),
       ...auditSynergies(),

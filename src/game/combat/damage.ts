@@ -679,7 +679,43 @@ export function damageEnemy(
     ctx.particles.spawnText(enemy.x, enemy.y - 18, 'ICE SHATTERED!', '#99f7ff', 0.8);
   }
 
+  // Depth I Crypt Scarab: curled bone-shell deflects 1 hit cleanly (bypassed by armor-piercing eyes or armor melt!)
+  const bypassesShell =
+    sourceEye === 'void' ||
+    sourceEye === 'bile' ||
+    sourceEye === 'wraith' ||
+    sourceEye === 'prism_lance' ||
+    sourceEye === 'seraph' ||
+    sourceEye === 'midas' ||
+    enemy.armorMeltTimer > 0;
+  if (enemy.kind === 'crypt_scarab' && enemy.shellTimer > 0 && !bypassesShell) {
+    enemy.shellTimer = 0; // Deflect consumes the 1-hit bone shell!
+    enemy.hitFlash = 0.09;
+    ctx.sound.playShieldBlock(false);
+    ctx.particles.spawnBurst(enemy.x, enemy.y, 7, '#f0e6d2', 28, 78, 0.12, 0.28, 2);
+    ctx.particles.spawnText(enemy.x, enemy.y - 14, 'SHELL DEFLECT!', '#f0e6d2', 0.52);
+    return;
+  }
+
   let dmg = rawDamage;
+  // Depth IV Molten Anvil Colossus: exposed glowing Cooling Vent weak-spot takes +55% bonus damage!
+  const hitCoolingVent = enemy.kind === 'forge_behemoth' && (enemy.coolingTimer ?? 0) > 0;
+  if (hitCoolingVent) {
+    dmg *= 1.55;
+    if (enemy.hitFlash <= 0) {
+      ctx.particles.spawnBurst(enemy.x, enemy.y - 6, 5, '#fff5b8', 25, 78, 0.12, 0.28, 2);
+      ctx.particles.spawnText(enemy.x, enemy.y - 24, 'VENT CRIT!', '#fff2a6', 0.55);
+    }
+  }
+  // Depth VIII Dread Eye-Colossus (Abyssal Beholder Hulk): brief Antimagic Ward reduces non-piercing damage by 55%!
+  if (enemy.kind === 'abyssal_beholder_hulk' && (enemy.wardTimer ?? 0) > 0 && !bypassesShell) {
+    dmg *= 0.45;
+    if (enemy.hitFlash <= 0) {
+      ctx.particles.spawnBurst(enemy.x, enemy.y, 4, '#d699ff', 22, 62, 0.1, 0.24, 1.5);
+      ctx.particles.spawnText(enemy.x, enemy.y - 24, 'WARD!', '#d699ff', 0.45);
+      ctx.sound.playShieldBlock(false);
+    }
+  }
   if (enemy.nullifiedTimer > 0) dmg *= 1.3;
   if (enemy.petrifiedTimer > 0) dmg *= 1.5;
   if (enemy.armorMeltTimer > 0) dmg *= 1.25;
@@ -750,13 +786,21 @@ export function damageEnemy(
 
   // Critical Death Glare scaled by Paranoia (Luck)
   const critChance = 0.05 + ctx.player.stats.luck * 0.05;
-  const isCrit = ctx.rng.chance(critChance);
-  if (isCrit) dmg *= 1.65;
+  const isCrit = hitCoolingVent || ctx.rng.chance(critChance);
+  if (isCrit && !hitCoolingVent) dmg *= 1.65;
 
   const finalDmg = Math.max(1, Math.round(dmg));
   enemy.hp -= finalDmg;
   enemy.hitFlash = 0.12;
   ctx.sound.playHit(finalDmg >= 20 || isCrit, isCrit);
+
+  // Depth I Crypt Scarab: first hit while uncurled triggers its brief 1-hit defensive shell curl!
+  if (enemy.kind === 'crypt_scarab' && enemy.hp > 0 && enemy.shellHits <= 0 && enemy.shellTimer <= 0) {
+    enemy.shellHits = 1;
+    enemy.shellTimer = 1.35;
+    ctx.sound.playShieldBlock(false);
+    ctx.particles.spawnBurst(enemy.x, enemy.y, 6, '#e8dec8', 20, 58, 0.12, 0.24, 1.5);
+  }
 
   // Chronarch Chrono Singularity: record all damage dealt during Time-Stop for +30% Time-Echo Burst!
   if (ctx.player.centralLens === 'chronostasis' && ctx.player.centralActiveTimer > 0 && enemy.hp > 0) {
@@ -874,28 +918,45 @@ export function onEnemyKilled(ctx: CombatContext, enemy: Enemy, sourceEye?: EyeI
   ctx.shake = Math.max(ctx.shake, enemy.isBoss ? 10 : 2.5);
 
   const splatterColor =
-    enemy.kind === 'slime' || enemy.kind === 'boss_matriarch'
-      ? '#2d9941'
-      : enemy.kind === 'mire_lurker' || enemy.kind === 'shellback'
+    enemy.kind === 'slime' ||
+    enemy.kind === 'boss_matriarch' ||
+    enemy.kind === 'bloated_toad' ||
+    enemy.kind === 'spore_mite' ||
+    enemy.kind === 'mycelial_behemoth'
+      ? '#4ce668'
+      : enemy.kind === 'mire_lurker' || enemy.kind === 'shellback' || enemy.kind === 'leech_tadpole'
         ? '#3ba878'
-        : enemy.kind === 'automaton' || enemy.kind === 'chest_mimic'
+        : enemy.kind === 'automaton' || enemy.kind === 'chest_mimic' || enemy.kind === 'gravity_monolith'
           ? '#dba06b'
           : enemy.kind === 'alchemist' ||
+              enemy.kind === 'homunculus' ||
+              enemy.kind === 'tesla_coil_golem' ||
               enemy.kind === 'oculus_drone' ||
               enemy.kind === 'rime_specter' ||
               enemy.kind === 'glacier_sentinel' ||
               enemy.kind === 'frost_weaver' ||
+              enemy.kind === 'frost_mote' ||
+              enemy.kind === 'glacier_mammoth' ||
               enemy.kind === 'ice_mirror' ||
               enemy.kind === 'boss_velora'
             ? '#8ce8ff'
             : enemy.kind === 'cinder_gargoyle' ||
                 enemy.kind === 'slag_juggernaut' ||
                 enemy.kind === 'censer_priest' ||
-                enemy.kind === 'boss_ignis'
-              ? '#ff6a1f'
-              : enemy.kind === 'crawler' || enemy.kind === 'boss_ossuary'
-                ? '#cfc6b4'
-                : '#321c3d';
+                enemy.kind === 'ember_imp' ||
+                enemy.kind === 'forge_behemoth' ||
+                enemy.kind === 'boss_ignis' ||
+                enemy.kind === 'blood_cherub' ||
+                enemy.kind === 'abyssal_beholder_hulk'
+              ? '#ff5247'
+              : enemy.kind === 'void_moth'
+                ? '#d996ff'
+                : enemy.kind === 'crawler' ||
+                    enemy.kind === 'crypt_scarab' ||
+                    enemy.kind === 'ossuary_hulk' ||
+                    enemy.kind === 'boss_ossuary'
+                  ? '#cfc6b4'
+                  : '#321c3d';
 
   ctx.particles.spawnBurst(
     enemy.x,
@@ -1541,6 +1602,88 @@ export function onEnemyKilled(ctx: CombatContext, enemy: Enemy, sourceEye?: EyeI
     }
   }
 
+  // Depth I Bone Reliquary Hulk: shatters on death and spills 2 fragile Skeletal Crawlers!
+  if (enemy.kind === 'ossuary_hulk') {
+    ctx.particles.spawnShockwave(enemy.x, enemy.y, 44, '#e8dcc4', 0.3);
+    ctx.particles.spawnBurst(enemy.x, enemy.y, 18, '#d9cdb4', 35, 115, 0.2, 0.48, 2.5);
+    ctx.particles.spawnText(enemy.x, enemy.y - 20, 'HULK SHATTERED!', '#f0e2c6', 0.85);
+    for (const side of [-1, 1]) {
+      const sx = clamp(enemy.x + side * 14, ROOM_OFFSET_X + 18, ROOM_OFFSET_X + ROOM_INNER_W - 18);
+      const sy = clamp(enemy.y + ctx.rng.range(-8, 8), ROOM_OFFSET_Y + 18, ROOM_OFFSET_Y + ROOM_INNER_H - 18);
+      const child = spawnEnemy('crawler', sx, sy, enemy.floorLevel, 'none', ctx.rng);
+      child.maxHp = Math.max(12, Math.round(child.maxHp * 0.55));
+      child.hp = child.maxHp;
+      child.spawnTimer = 0.42;
+      child.vx = side * 65;
+      ctx.room.enemies.push(child);
+    }
+  }
+
+  // Depth III Vial Homunculus: volatile alchemical splash hurts BOTH nearby enemies (living grenade!) and point-blank players!
+  if (enemy.kind === 'homunculus') {
+    const blastR = 52;
+    ctx.sound.playBombExplode();
+    ctx.shake = Math.max(ctx.shake, 3.8);
+    ctx.particles.spawnShockwave(enemy.x, enemy.y, blastR, '#66f2cc', 0.28);
+    ctx.particles.spawnBurst(enemy.x, enemy.y, 20, '#8cf5e1', 35, 130, 0.18, 0.46, 2);
+    ctx.particles.spawnText(enemy.x, enemy.y - 16, 'ALCHEMICAL BURST!', '#99ffea', 0.8);
+    ctx.pools.push({
+      x: enemy.x,
+      y: enemy.y,
+      radius: 26,
+      kind: 'acid',
+      life: 2.8,
+      maxLife: 2.8,
+      damagePerSec: 12 * getEffectiveDamageMult(ctx.player),
+      fromPlayer: false,
+      neutral: true,
+      tickTimer: 0.25,
+    });
+    const splashDmg = Math.round(30 * getEffectiveDamageMult(ctx.player));
+    for (const other of [...ctx.room.enemies]) {
+      if (other.id === enemy.id || other.hp <= 0) continue;
+      if (dist(enemy.x, enemy.y, other.x, other.y) <= blastR + other.radius) {
+        other.armorMeltTimer = Math.max(other.armorMeltTimer, 3.2);
+        damageEnemy(
+          ctx,
+          other,
+          splashDmg,
+          '#66f2cc',
+          angleBetween(enemy.x, enemy.y, other.x, other.y),
+          65,
+          'bile',
+        );
+      }
+    }
+    if (dist(enemy.x, enemy.y, ctx.player.x, ctx.player.y) <= 34 + ctx.player.radius) {
+      hitPlayer(ctx, 1);
+    }
+  }
+
+  // Depth V Rime Wisp-Shard (Frost Mote): shatters into 4 short-lived frost crystal flecks!
+  if (enemy.kind === 'frost_mote') {
+    ctx.particles.spawnShockwave(enemy.x, enemy.y, 26, '#80f5ff', 0.22);
+    for (let k = 0; k < 4; k++) {
+      fireEnemyBolt(ctx, enemy.x, enemy.y, (k * Math.PI) / 2 + Math.PI / 4, 108, '#80f5ff', '#ffffff', 3.0, undefined, false, 0, 0.72);
+    }
+  }
+
+  // Depth VI Cordyceps Hopper (Spore Mite): pops into a brief lingering toxic spore puff!
+  if (enemy.kind === 'spore_mite') {
+    ctx.particles.spawnShockwave(enemy.x, enemy.y, 20, '#b8ff57', 0.2);
+    ctx.pools.push({
+      x: enemy.x,
+      y: enemy.y,
+      radius: 17,
+      kind: 'spore',
+      life: 2.4,
+      maxLife: 2.4,
+      damagePerSec: 12,
+      fromPlayer: false,
+      tickTimer: 0.25,
+    });
+  }
+
   // Slain Chest Mimic bursts into hoarded teeth + rare chance to reclaim a swallowed Eye/Relic!
   if (enemy.kind === 'chest_mimic') {
     const isGilded = Boolean(enemy.isGildedMimic);
@@ -1608,7 +1751,11 @@ export function onEnemyKilled(ctx: CombatContext, enemy: Enemy, sourceEye?: EyeI
     });
     ctx.particles.spawnShockwave(enemy.x, enemy.y, 110, '#ffe073', 0.55);
     if (ctx.floor.level >= MAX_FLOOR_LEVEL) {
-      progression.recordEvent({ type: 'victory', variantId: ctx.player.variantId });
+      progression.recordEvent({
+        type: 'victory',
+        variantId: ctx.player.variantId,
+        hardMode: Boolean(ctx.floor.hardMode),
+      });
       ctx.room.cleared = true;
       ctx.onVictory();
     } else {

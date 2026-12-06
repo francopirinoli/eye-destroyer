@@ -315,8 +315,9 @@ export function updateBossAI(
     return;
   }
 
-  const spd = b.speed * speedMult * (b.phase >= 2 ? 1.18 : 1);
-  b.attackCooldown -= dt * speedMult;
+  const hard = Boolean(ctx.floor.hardMode);
+  const spd = b.speed * speedMult * (b.phase >= 2 ? 1.18 : 1) * (hard ? 1.08 : 1);
+  b.attackCooldown -= dt * speedMult * (hard ? 1.15 : 1);
 
   // =========================================================================
   // BOSS 1: THE OSSUARY WARDEN (Bone-Charge + Crypt Slam + Phase II Rib-Guard!)

@@ -824,29 +824,36 @@ export function drawStylizedCentralCone(
     return;
   }
 
-  // 2. PALE SPECTER — Spectral Phase: Rotating phantom Ghostwalk halo around invulnerable Beholder!
-  if (player.centralLens === 'phase_rift') {
-    const py = Math.round(player.y - 4);
+  // 2. PALE SPECTER — Gravecaller's Gaze: Rotating violet-cyan Necromantic Summoning Circle!
+  if (player.centralLens === 'necrotic_legion') {
+    const py = Math.round(player.y + 2);
+    const elapsed = Math.max(0, player.centralMaxActiveTimer - player.centralActiveTimer);
+    const burstFade = clamp(1 - elapsed / 2.2, 0.25, 1);
+    const ringR = elapsed < 1.8 ? 28 + Math.sin(time * 8) * 2 : 18;
     ctx.save();
-    ctx.globalAlpha = 0.22 + 0.08 * Math.sin(time * 18);
-    ctx.fillStyle = '#c77dff';
+    ctx.globalAlpha = 0.22 * burstFade;
+    ctx.fillStyle = '#8b38d9';
     ctx.beginPath();
-    ctx.arc(ox, py, 24, 0, Math.PI * 2);
+    ctx.ellipse(ox, py, ringR, Math.round(ringR * 0.56), 0, 0, Math.PI * 2);
     ctx.fill();
-    ctx.globalAlpha = 0.9;
-    ctx.strokeStyle = '#78f5d6';
+    ctx.globalAlpha = 0.85 * burstFade;
+    ctx.strokeStyle = '#d28aff';
     ctx.lineWidth = 1.5;
-    for (let k = 0; k < 2; k++) {
-      const start = time * 6.5 + k * Math.PI;
-      ctx.beginPath();
-      ctx.arc(ox, py, 22, start, start + Math.PI * 0.65);
-      ctx.stroke();
-    }
-    ctx.strokeStyle = '#f2d9ff';
-    ctx.lineWidth = 1;
+    ctx.setLineDash([4, 3]);
+    ctx.lineDashOffset = -time * 18;
     ctx.beginPath();
-    ctx.arc(ox, py, 17, -time * 5, -time * 5 + Math.PI * 1.3);
+    ctx.ellipse(ox, py, ringR, Math.round(ringR * 0.56), 0, 0, Math.PI * 2);
     ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.strokeStyle = '#78f5d6';
+    ctx.lineWidth = 1;
+    for (let k = 0; k < 3; k++) {
+      const a = time * 2.2 + (k * Math.PI * 2) / 3;
+      const rx = Math.round(ox + Math.cos(a) * ringR);
+      const ry = Math.round(py + Math.sin(a) * ringR * 0.56);
+      ctx.fillStyle = '#78f5d6';
+      ctx.fillRect(rx - 1, ry - 1, 2, 2);
+    }
     ctx.restore();
     return;
   }

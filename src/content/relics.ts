@@ -384,6 +384,116 @@ export const RELICS: RelicDefinition[] = [
       p.stats.luck += 2;
     },
   },
+  // =========================================================================
+  // 10 NEW v3.0 DASH-INTERACTING RELICS (46 TOTAL!)
+  // =========================================================================
+  {
+    id: 'quicksilver_gland',
+    name: 'Quicksilver Gland',
+    subtitle: '+1 Max Dash Charge & +8% Move Speed',
+    color: '#7cf0ff',
+    apply: (p) => {
+      p.stats.bonusDashCharges += 1;
+      p.dashCharges += 1;
+      p.stats.speed *= 1.08;
+    },
+  },
+  {
+    id: 'chronos_spur',
+    name: 'Chronos Escapement',
+    subtitle: '-28% Dash Cooldown & dashing grants +25% Blink Rate for 1.2s',
+    color: '#5ee6d0',
+    apply: (p) => {
+      p.stats.dashCooldownMult *= 0.72;
+      p.stats.chronosSpur = true;
+    },
+  },
+  {
+    id: 'strider_tendon',
+    name: 'Abyssal Strider Tendon',
+    subtitle: '+35% Dash Distance & Speed; dashes glide safely over Pits & Spikes',
+    color: '#7dff9b',
+    apply: (p) => {
+      p.stats.dashDistanceMult *= 1.35;
+      p.stats.striderTendon = true;
+    },
+  },
+  {
+    id: 'phantom_membrane',
+    name: 'Phantom Membrane',
+    subtitle: 'PACT: Upgrades Dash to phase through bullets for 0.10s (+0.6s CD); on Pale Specter grants +1 Blink Charge!',
+    color: '#d28aff',
+    pactOnly: true,
+    apply: (p) => {
+      p.stats.phantomMembrane = true;
+      if (p.dashStyle === 'blink') {
+        p.stats.bonusDashCharges += 1;
+        p.dashCharges += 1;
+      } else {
+        p.stats.dashFlatCooldownAdd += 0.6;
+      }
+    },
+  },
+  {
+    id: 'cinder_thrusters',
+    name: 'Brimstone Wake',
+    subtitle: 'Dashing leaves a blazing Napalm trail & erupts a fiery shock-pop at landing',
+    color: '#ff6a24',
+    apply: (p) => {
+      p.stats.cinderThrusters = true;
+    },
+  },
+  {
+    id: 'frost_wake',
+    name: 'Hoarfrost Slipstream',
+    subtitle: 'Dashing fires 3 trailing Frost Shards backward & Chills nearby foes',
+    color: '#8cf0ff',
+    apply: (p) => {
+      p.stats.frostWake = true;
+    },
+  },
+  {
+    id: 'static_capacitor',
+    name: 'Voltaic Dash-Coil',
+    subtitle: 'Dashing arcs a crackling Tempest lightning tether between departure & arrival',
+    color: '#5ca8ff',
+    apply: (p) => {
+      p.stats.staticCapacitor = true;
+    },
+  },
+  {
+    id: 'afterimage_lens',
+    name: 'Mirage Decoy',
+    subtitle: 'Dashing leaves a 2.5s Spectral Decoy that draws enemy fire & bursts into prism bolts when struck',
+    color: '#c799ff',
+    apply: (p) => {
+      p.stats.afterimageLens = true;
+    },
+  },
+  {
+    id: 'kinetic_iris',
+    name: 'Kinetic Reload',
+    subtitle: 'Dashing instantly resets all 8 Eye Stalk cooldowns & grants +35% Damage on the immediate volley',
+    color: '#ffe066',
+    apply: (p) => {
+      p.stats.kineticIris = true;
+    },
+  },
+  {
+    id: 'vanguard_aegis',
+    name: 'Bulwark Shock',
+    subtitle: 'PACT: Ending a dash emits a 38px bullet-vaporizing pulse (-1 Max Blood Heart, +1 Astral Heart)',
+    color: '#ffd54f',
+    pactOnly: true,
+    apply: (p) => {
+      p.stats.vanguardAegis = true;
+      if (p.maxRedHp > 2) {
+        p.maxRedHp -= 2;
+        p.redHp = Math.min(p.redHp, p.maxRedHp);
+      }
+      p.astralHp = Math.min(12, p.astralHp + 2);
+    },
+  },
 ];
 
 export const RELIC_BY_ID: Record<string, RelicDefinition> = Object.fromEntries(

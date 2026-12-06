@@ -11,11 +11,14 @@ import {
   getConduitPairs,
   getConduitPhase,
   getEffectiveDamageMult,
+  getEffectiveDashMaxCharges,
   getEffectiveShopPrice,
   getToggleSpikePhase,
   getVigilanceSweepAngle,
   getWarpSigilPairs,
   grantCentralCharge,
+  needsEyeSocketSwap,
+  replaceEyeInSlot,
   reportWheelProgression,
 } from '../beholder';
 import { snapTentaclesToPlayer } from '../tentacles';
@@ -35,6 +38,7 @@ import {
   CentralLensId,
   EyeId,
   MAX_FLOOR_LEVEL,
+  Pedestal,
   ROOM_COLS,
   ROOM_INNER_H,
   ROOM_INNER_W,
@@ -44,12 +48,14 @@ import {
   TILE_SIZE,
 } from '../types';
 import { damageEnemy, hitPlayer, openSarcophagus, raycastBeam } from './damage';
+import { spawnFriendlyMinion } from './minions';
 import { fireEnemyBolt, getTileAtWorld, spawnPlayerProjectile } from './projectiles';
 import { CombatContext, showBanner } from './types';
 
 export function spawnArenaWave(ctx: CombatContext, wave: number): void {
+  const hard = Boolean(ctx.floor.hardMode);
   const pool = getFloorEnemyPool(Math.min(MAX_FLOOR_LEVEL, ctx.floor.level + (wave === 3 ? 1 : 0)));
-  const count = 2 + wave + ctx.floor.level;
+  const count = 2 + wave + ctx.floor.level + (hard ? 1 : 0);
   const corners = [
     [ROOM_OFFSET_X + 64, ROOM_OFFSET_Y + 48],
     [ROOM_OFFSET_X + ROOM_INNER_W - 64, ROOM_OFFSET_Y + 48],
@@ -60,7 +66,7 @@ export function spawnArenaWave(ctx: CombatContext, wave: number): void {
   ];
   for (let i = 0; i < Math.min(count, corners.length); i++) {
     const [sx, sy] = corners[(i + wave) % corners.length];
-    const enemy = spawnEnemy(ctx.rng.pick(pool), sx, sy, ctx.floor.level, undefined, ctx.rng);
+    const enemy = spawnEnemy(ctx.rng.pick(pool), sx, sy, ctx.floor.level, undefined, ctx.rng, hard);
     ctx.room.enemies.push(enemy);
     ctx.particles.spawnShockwave(sx, sy, 26, '#ff8c42', 0.3);
     ctx.particles.spawnBurst(sx, sy, 8, '#ffaa59', 20, 70, 0.18, 0.38, 2);
@@ -562,6 +568,51 @@ export function interactRoomFeature(ctx: CombatContext): boolean {
     return true;
   }
 
+  // -0.5. Explicit [E] Socket Swap for Eye Pedestals when all 8 sockets are full (non-fusing Eye!)
+  let closestEyeIdx = -1;
+  let closestEyeDist = 44;
+  for (let i = 0; i < ctx.room.pedestals.length; i++) {
+    const ped = ctx.room.pedestals[i];
+    if (ped.taken || ped.itemType !== 'eye') continue;
+    if (!needsEyeSocketSwap(p, ped.itemId as EyeId)) continue;
+    const d = dist(p.x, p.y, ped.x, ped.y);
+    if (d < closestEyeDist) {
+      closestEyeDist = d;
+      closestEyeIdx = i;
+    }
+  }
+  if (closestEyeIdx !== -1) {
+    const ped = ctx.room.pedestals[closestEyeIdx];
+    const effPrice = ped.priceTeeth ? getEffectiveShopPrice(p, ped.priceTeeth) : undefined;
+    if (effPrice && p.teeth < effPrice) {
+      ctx.sound.playHit(false);
+      ctx.particles.spawnText(ped.x, ped.y - 18, `NEED ${effPrice}T`, '#ff7878', 0.85);
+      return true;
+    }
+    if (ped.priceHearts) {
+      const pactToothCost = ped.priceHearts * 5;
+      const canGoldPact = p.greedScale && p.teeth >= pactToothCost;
+      const canBloodPact = p.maxRedHp >= ped.priceHearts && (p.maxRedHp - ped.priceHearts > 0 || p.astralHp > 0);
+      if (!canGoldPact && !canBloodPact) {
+        ctx.sound.playHit(false);
+        ctx.particles.spawnText(
+          ped.x,
+          ped.y - 18,
+          p.greedScale ? `NEED ${pactToothCost}T OR HEARTS` : 'NEED MORE HEARTS',
+          '#ff7878',
+          0.85,
+        );
+        return true;
+      }
+    }
+    if (ctx.onRequestEyeSwap) {
+      ctx.onRequestEyeSwap(ped);
+      return true;
+    }
+    // Headless/audit fallback if no UI modal handler is attached
+    return completeEyeSocketSwap(ctx, ped, 0);
+  }
+
   // 0. Clean [E] Swap for Floor Scrolls & Runes
   let closestScrollIdx = -1;
   let closestScrollDist = 38;
@@ -987,6 +1038,7 @@ export function useHeldScroll(ctx: CombatContext): boolean {
             nextEye = pickEyeFromPool(ctx.rng, ctx.lootPool, false);
           }
           ped.itemId = nextEye;
+          ped.storedTier = undefined;
         } else if (ped.itemType === 'relic') {
           let nextRelic = pickRelicFromPool(ctx.rng, ctx.lootPool, false);
           for (let tries = 0; tries < 4 && nextRelic === prevId; tries++) {
@@ -1288,6 +1340,26 @@ export function useHeldScroll(ctx: CombatContext): boolean {
       ctx.particles.spawnText(p.x, p.y - 24, 'VEILED — NEXT VOLLEY 2.5X!', '#e0b8ff', 1.0);
       break;
     }
+    case 'scroll_haste': {
+      // Rune of Quicksilver: 7.0s unlimited instant Dash charges & +25% Move Speed!
+      p.quicksilverTimer = 7.0;
+      p.dashCharges = getEffectiveDashMaxCharges(p);
+      p.dashRechargeProgress = 0;
+      ctx.particles.spawnShockwave(p.x, p.y - 4, 62, '#7cf0ff', 0.34);
+      ctx.particles.spawnBurst(p.x, p.y - 4, 18, '#b8faff', 30, 120, 0.16, 0.42, 2);
+      ctx.particles.spawnText(p.x, p.y - 24, 'QUICKSILVER: INFINITE DASH!', '#8cf5ff', 1.0);
+      break;
+    }
+    case 'scroll_necromancy': {
+      // Scroll of the Ossuary: raises 3 friendly Risen Skeleton Warriors (14s) to fight, taunt & block bullets!
+      for (let k = 0; k < 3; k++) {
+        const a = p.aimAngle + (k * Math.PI * 2) / 3;
+        spawnFriendlyMinion(ctx, 'skeleton_warrior', p.x + Math.cos(a) * 28, p.y + Math.sin(a) * 24, 14.0);
+      }
+      ctx.particles.spawnShockwave(p.x, p.y - 4, 64, '#d28aff', 0.36);
+      ctx.particles.spawnText(p.x, p.y - 24, '3 SKELETONS RISEN!', '#e0b8ff', 1.0);
+      break;
+    }
   }
   return true;
 }
@@ -1433,12 +1505,13 @@ export function updatePickupsAndPedestals(ctx: CombatContext, dt: number): void 
     }
   }
 
-  // Pedestals (Eyes & Passive Relics auto-collect on touch; Central Eye Lenses require explicit [E] Swap!)
+  // Pedestals (Eyes with empty slot/fusion & Passive Relics auto-collect on touch; Lenses & Full-Wheel Eyes require [E] Swap!)
   for (const ped of ctx.room.pedestals) {
     if (ped.taken) continue;
     ped.bobPhase += dt * 3.4;
 
     if (ped.itemType === 'lens') continue;
+    if (ped.itemType === 'eye' && needsEyeSocketSwap(p, ped.itemId as EyeId)) continue;
 
     if (dist(p.x, p.y, ped.x, ped.y) <= p.radius + 14) {
       const effPedPrice = ped.priceTeeth ? getEffectiveShopPrice(p, ped.priceTeeth) : undefined;
@@ -1470,7 +1543,8 @@ export function updatePickupsAndPedestals(ctx: CombatContext, dt: number): void 
 
       if (ped.itemType === 'eye') {
         const eyeId = ped.itemId as EyeId;
-        const res = acquireEye(p, eyeId);
+        const res = acquireEye(p, eyeId, ped.storedTier ?? 1);
+        ped.storedTier = undefined;
         const def = EYE_DEFINITIONS[eyeId];
         ctx.particles.spawnShockwave(p.x, p.y - 6, 60, def.color, 0.35);
         ctx.particles.spawnBurst(ped.x, ped.y - 8, 20, def.color, 35, 110, 0.25, 0.55, 2);
@@ -1543,4 +1617,100 @@ export function updatePickupsAndPedestals(ctx: CombatContext, dt: number): void 
       ctx.onEnterPactRoom();
     }
   }
+}
+
+/**
+ * Completes an explicit full-wheel Eye Socket Swap chosen from the Eye Socket Swap Modal.
+ * Pays any Shop/Pact cost, grafts the pedestal Eye into `slotIndex`, and drops the replaced Eye
+ * (preserving its Tier!) back onto the pedestal so nothing is irreversibly lost.
+ */
+export function completeEyeSocketSwap(ctx: CombatContext, ped: Pedestal, slotIndex: number): boolean {
+  if (ped.taken || ped.itemType !== 'eye') return false;
+  const p = ctx.player;
+  const effPrice = ped.priceTeeth ? getEffectiveShopPrice(p, ped.priceTeeth) : undefined;
+  if (effPrice && p.teeth < effPrice) {
+    ctx.sound.playHit(false);
+    ctx.particles.spawnText(ped.x, ped.y - 18, `NEED ${effPrice}T`, '#ff7878', 0.85);
+    return false;
+  }
+  if (ped.priceHearts) {
+    const pactToothCost = ped.priceHearts * 5;
+    if (p.greedScale && p.teeth >= pactToothCost) {
+      p.teeth -= pactToothCost;
+      ped.priceHearts = undefined;
+      p.runPactDeals += 1;
+      progression.recordEvent({ type: 'pact_deal_taken', runPactDeals: p.runPactDeals, variantId: p.variantId });
+      ctx.particles.spawnText(ped.x, ped.y - 26, `PAID ${pactToothCost}T PACT!`, '#ffd54f', 0.9);
+    } else {
+      if (p.maxRedHp < ped.priceHearts || (p.maxRedHp - ped.priceHearts <= 0 && p.astralHp <= 0)) {
+        ctx.sound.playHit(false);
+        ctx.particles.spawnText(ped.x, ped.y - 18, 'NEED MORE HEARTS', '#ff7878', 0.85);
+        return false;
+      }
+      p.maxRedHp -= ped.priceHearts;
+      p.redHp = Math.min(p.redHp, p.maxRedHp);
+      ped.priceHearts = undefined;
+      p.runPactDeals += 1;
+      progression.recordEvent({ type: 'pact_deal_taken', runPactDeals: p.runPactDeals, variantId: p.variantId });
+    }
+  }
+  if (effPrice) {
+    p.teeth -= effPrice;
+    ped.priceTeeth = undefined;
+    progression.recordEvent({ type: 'shop_purchase' });
+  }
+
+  const incomingEyeId = ped.itemId as EyeId;
+  const incomingTier = ped.storedTier ?? 1;
+  const res = replaceEyeInSlot(p, slotIndex, incomingEyeId, incomingTier);
+  const def = EYE_DEFINITIONS[incomingEyeId];
+
+  // Drop the replaced Eye cleanly onto the pedestal (preserving its Tier!) so player can swap back or reroll!
+  if (res.replaced && res.replaced.id !== incomingEyeId) {
+    ped.itemId = res.replaced.id;
+    ped.storedTier = res.replaced.tier;
+    ped.taken = false;
+  } else {
+    ped.storedTier = undefined;
+    ped.taken = true;
+  }
+
+  ctx.sound.playPickup(true);
+  ctx.shake = Math.max(ctx.shake, 3.5);
+  ctx.particles.spawnShockwave(p.x, p.y - 6, 62, def.color, 0.36);
+  ctx.particles.spawnBurst(ped.x, ped.y - 8, 20, def.color, 35, 110, 0.25, 0.55, 2);
+
+  // Mycelia Symbiotic Overgrowth triggers its Spore Mutation on explicit swaps too!
+  if (p.fungalColony) {
+    ctx.particles.spawnShockwave(p.x, p.y - 4, 72, '#b8ff57', 0.34);
+    ctx.particles.spawnBurst(p.x, p.y - 4, 16, '#f580d8', 28, 95, 0.2, 0.48, 2);
+    ctx.pools.push({
+      x: p.x,
+      y: p.y,
+      radius: 40,
+      kind: 'spore',
+      life: 4.5,
+      maxLife: 4.5,
+      damagePerSec: 10 * getEffectiveDamageMult(p),
+      fromPlayer: true,
+      tickTimer: 0.12,
+    });
+    if (p.redHp < p.maxRedHp) {
+      p.redHp = Math.min(p.maxRedHp, p.redHp + 1);
+      ctx.particles.spawnText(p.x, p.y - 26, 'SPORE MUTATION +HP!', '#b8ff57', 0.95);
+    } else if (p.boneArmor < 6) {
+      p.boneArmor += 1;
+      ctx.particles.spawnText(p.x, p.y - 26, 'SPORE MUTATION +ARMOR!', '#b8ff57', 0.95);
+    } else {
+      grantCentralCharge(p, 1);
+      ctx.particles.spawnText(p.x, p.y - 26, 'SPORE MUTATION +CHG!', '#b8ff57', 0.95);
+    }
+  }
+
+  const replacedName = res.replaced ? EYE_DEFINITIONS[res.replaced.id].name.toUpperCase() : '';
+  const sub = replacedName
+    ? `${def.archetype} · ${replacedName} LEFT ON PEDESTAL`
+    : `${def.archetype} · ${p.synergies.length} SYNERGY ACTIVE`;
+  showBanner(ctx, res.title, sub, def.color, 3.0, 'eye', incomingEyeId);
+  return true;
 }

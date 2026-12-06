@@ -8,6 +8,7 @@ export interface InputState {
   aimAngle: number;
   firing: boolean;
   useArrowAim: boolean;
+  dashPressed: boolean;
   centralEyePressed: boolean;
   bombPressed: boolean;
   useScrollPressed: boolean;
@@ -31,6 +32,7 @@ export class InputManager {
   private virtualH: number;
   private restartHold = 0;
   private lastAimAngle = 0;
+  private prevGpDash = false;
   private prevGpCentral = false;
   private prevGpBomb = false;
 
@@ -76,6 +78,7 @@ export class InputManager {
     this.keys.clear();
     this.justPressed.clear();
     this.mouseDown = false;
+    this.prevGpDash = false;
     this.prevGpCentral = false;
     this.prevGpBomb = false;
   };
@@ -119,6 +122,7 @@ export class InputManager {
     if (this.keys.has('ArrowDown')) arrowY += 1;
 
     let gpFire = false;
+    let gpDashHeld = false;
     let gpCentralHeld = false;
     let gpBombHeld = false;
     let gpAimActive = false;
@@ -141,12 +145,15 @@ export class InputManager {
         gpFire = true;
       }
       if (pad.buttons[7]?.pressed) gpFire = true;
+      if (pad.buttons[1]?.pressed || pad.buttons[6]?.pressed) gpDashHeld = true;
       if (pad.buttons[4]?.pressed || pad.buttons[0]?.pressed) gpCentralHeld = true;
       if (pad.buttons[5]?.pressed || pad.buttons[2]?.pressed) gpBombHeld = true;
     }
 
+    const gpDash = gpDashHeld && !this.prevGpDash;
     const gpCentral = gpCentralHeld && !this.prevGpCentral;
     const gpBomb = gpBombHeld && !this.prevGpBomb;
+    this.prevGpDash = gpDashHeld;
     this.prevGpCentral = gpCentralHeld;
     this.prevGpBomb = gpBombHeld;
 
@@ -188,10 +195,15 @@ export class InputManager {
       aimAngle,
       firing: this.mouseDown || useArrowAim || gpFire,
       useArrowAim,
+      dashPressed:
+        this.justPressed.has('ShiftLeft') ||
+        this.justPressed.has('ShiftRight') ||
+        this.justPressed.has('KeyC') ||
+        gpDash,
       centralEyePressed:
         this.justPressed.has('Space') || this.rightMouseJustPressed || gpCentral,
       bombPressed:
-        this.justPressed.has('KeyQ') || this.justPressed.has('ShiftLeft') || this.justPressed.has('KeyB') || gpBomb,
+        this.justPressed.has('KeyQ') || this.justPressed.has('KeyB') || gpBomb,
       useScrollPressed: this.justPressed.has('KeyF'),
       wheelTogglePressed:
         this.justPressed.has('Tab') || this.justPressed.has('KeyI'),

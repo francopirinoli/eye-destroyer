@@ -43,9 +43,10 @@ export function updateHeroAI(
   const hs = h.heroState;
   if (!hs) return;
   const lv = Math.min(4, Math.max(1, h.floorLevel));
+  const hard = Boolean(ctx.floor.hardMode);
   const blindWobble = h.blindTimer > 0 ? Math.sin(h.animTimer * 12) * 1.4 : 0;
-  const cadence = 1 + (lv - 1) * 0.14;
-  const bulletScale = 1 + (lv - 1) * 0.08;
+  const cadence = (1 + (lv - 1) * 0.14) * (hard ? 1.14 : 1);
+  const bulletScale = (1 + (lv - 1) * 0.08) * (hard ? 1.08 : 1);
   const spd = h.speed * speedMult * (hs.enraged ? 1.38 : 1);
 
   hs.radiantShieldTimer = Math.max(0, hs.radiantShieldTimer - dt);

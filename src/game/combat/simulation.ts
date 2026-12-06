@@ -30,9 +30,11 @@ import {
   updatePickupsAndPedestals,
   updateRoomHazardsAndArena,
 } from './interactions';
-import { getTileAtWorld, spawnPlayerProjectile } from './projectiles';
+import { fireEnemyBolt, getTileAtWorld, spawnPlayerProjectile } from './projectiles';
 import { CombatContext } from './types';
 import { updateCentralEyeActive, updatePlayerWeapons } from './weapons';
+import { updatePlayerDashEffects } from './dash';
+import { damageFriendlyMinion, updateFriendlyMinions } from './minions';
 
 function updateProjectiles(ctx: CombatContext, dt: number, chronoActive: boolean): void {
   const p = ctx.player;
@@ -54,6 +56,12 @@ function updateProjectiles(ctx: CombatContext, dt: number, chronoActive: boolean
         detonateMortar(ctx, pr.x, pr.y, pr.damage, pr.explosive.blastRadius, pr.explosive.breaksRocks, pr.explosive.clusters ?? 0, pr.tier ?? 1);
       } else if (pr.dropsStasis && pr.fromPlayer) {
         spawnStasisPool(ctx, pr.x, pr.y, pr.tier ?? 1);
+      } else if (pr.starMine && !pr.fromPlayer) {
+        ctx.particles.spawnShockwave(pr.x, pr.y, 22, '#ffe382', 0.22);
+        ctx.particles.spawnBurst(pr.x, pr.y, 9, '#d996ff', 22, 78, 0.14, 0.3, 2);
+        for (let k = 0; k < 4; k++) {
+          fireEnemyBolt(ctx, pr.x, pr.y, (k * Math.PI) / 2 + Math.PI / 4, 122, '#ffe382', '#ffffff', 3.4);
+        }
       }
       ctx.projectiles.splice(i, 1);
       continue;
@@ -1004,6 +1012,24 @@ function updateProjectiles(ctx: CombatContext, dt: number, chronoActive: boolean
         ctx.projectiles.splice(i, 1);
       }
     } else {
+      // Friendly Undead Minions physically intercept & block incoming enemy bullets!
+      if (!pr.lobArc && ctx.minions.length > 0) {
+        let blockedByMinion = false;
+        for (const m of ctx.minions) {
+          if (m.hp <= 0) continue;
+          if (dist(pr.x, pr.y, m.x, m.y) <= pr.radius + m.radius + 2.0) {
+            damageFriendlyMinion(ctx, m, 12 * Math.max(1, Math.round(pr.damage || 1)), '#e8dec8');
+            ctx.sound.playShieldBlock(true);
+            ctx.particles.spawnBurst(pr.x, pr.y, 6, '#e8dec8', 22, 78, 0.12, 0.26, 2);
+            ctx.particles.spawnShockwave(pr.x, pr.y, 12, '#d28aff', 0.14);
+            ctx.projectiles.splice(i, 1);
+            blockedByMinion = true;
+            break;
+          }
+        }
+        if (blockedByMinion) continue;
+      }
+
       // Generous bullet-hell graze forgiveness around the Beholder's core hurtbox!
       if (dist(pr.x, pr.y, p.x, p.y) <= pr.radius + p.radius - 2.0) {
         if (pr.vampiricOwnerId !== undefined) {
@@ -1161,6 +1187,8 @@ function updateBombs(ctx: CombatContext, dt: number): void {
 export function updateCombat(ctx: CombatContext, isFiring: boolean, dt: number): void {
   const chronoActive = ctx.player.centralLens === 'chronostasis' && ctx.player.centralActiveTimer > 0;
   const enemyDt = chronoActive ? dt * 0.2 : dt;
+  updatePlayerDashEffects(ctx, dt);
+  updateFriendlyMinions(ctx, dt);
   updateCentralEyeActive(ctx, dt);
   updatePlayerWeapons(ctx, isFiring, dt);
   updateProjectiles(ctx, dt, chronoActive);

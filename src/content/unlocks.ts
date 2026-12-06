@@ -27,6 +27,7 @@ export interface CompletionMarks {
   depth4: boolean;
   depth6: boolean;
   victory: boolean;
+  hardVictory: boolean;
   heroParty: boolean;
   flawlessBoss: boolean;
   pactMaster: boolean;
@@ -64,6 +65,14 @@ export const COMPLETION_MARK_DEFS: CompletionMarkDef[] = [
     glyph: '★',
     desc: 'Vanquish Xanathos on Depth VIII',
     color: '#ffe066',
+  },
+  {
+    key: 'hardVictory',
+    label: 'Ascended Crown',
+    shortTag: 'HARD',
+    glyph: '♛',
+    desc: 'Vanquish Xanathos on Hard Mode (NG+)',
+    color: '#ff596c',
   },
   {
     key: 'heroParty',
@@ -600,6 +609,100 @@ export const UNLOCK_DEFINITIONS: UnlockDefinition[] = [
     rewardId: 'crown_of_xanathos',
     rewardName: 'Secret Relic: Xanathos\'s Shattered Crown',
     color: '#fff2a6',
+  },
+  // =========================================================================
+  // 9 NEW v3.0 DASH & NECROMANCY SECRETS (58 SECRETS TOTAL!)
+  // (Basic starters quicksilver_gland, chronos_spur & scroll_haste are unlocked from Run 1!)
+  // =========================================================================
+  {
+    id: 'unlock_relic_strider_tendon',
+    name: 'SILK & SINEW',
+    category: 'combat',
+    conditionText: 'Perform 25 Dashes or Blinks across runs',
+    rewardType: 'relic',
+    rewardId: 'strider_tendon',
+    rewardName: 'Relic: Abyssal Strider Tendon',
+    color: '#7dff9b',
+  },
+  {
+    id: 'unlock_relic_frost_wake',
+    name: 'GLACIAL SLIPSTREAM',
+    category: 'combat',
+    conditionText: 'Perform 60 Dashes or Blinks across runs',
+    rewardType: 'relic',
+    rewardId: 'frost_wake',
+    rewardName: 'Relic: Hoarfrost Slipstream',
+    color: '#8cf0ff',
+  },
+  {
+    id: 'unlock_relic_cinder_thrusters',
+    name: 'SCORCHED EARTH',
+    category: 'depths',
+    conditionText: 'Defeat Ignis-Kar on Depth IV OR perform 100 Dashes',
+    rewardType: 'relic',
+    rewardId: 'cinder_thrusters',
+    rewardName: 'Relic: Brimstone Wake',
+    color: '#ff6a24',
+  },
+  {
+    id: 'unlock_relic_static_capacitor',
+    name: 'ARC CONDUCTOR',
+    category: 'depths',
+    conditionText: "Reach Depth III (Alchemist's Crucible) & perform 40 Dashes",
+    rewardType: 'relic',
+    rewardId: 'static_capacitor',
+    rewardName: 'Relic: Voltaic Dash-Coil',
+    color: '#5ca8ff',
+  },
+  {
+    id: 'unlock_relic_afterimage_lens',
+    name: 'PHANTOM DECOY',
+    category: 'mastery',
+    conditionText: 'Perform 150 Dashes or Blinks across runs',
+    rewardType: 'relic',
+    rewardId: 'afterimage_lens',
+    rewardName: 'Relic: Mirage Decoy',
+    color: '#c799ff',
+  },
+  {
+    id: 'unlock_relic_kinetic_iris',
+    name: 'LIGHTNING RELOAD',
+    category: 'mastery',
+    conditionText: 'Clear 2 Gaze Challenge Arenas OR perform 200 Dashes',
+    rewardType: 'relic',
+    rewardId: 'kinetic_iris',
+    rewardName: 'Relic: Kinetic Reload',
+    color: '#ffe066',
+  },
+  {
+    id: 'unlock_relic_phantom_membrane',
+    name: 'VEIL OF THE BLINK',
+    category: 'secrets',
+    conditionText: 'Reach Depth IV as Pale Specter OR accept 5 Pact Deals across runs',
+    rewardType: 'relic',
+    rewardId: 'phantom_membrane',
+    rewardName: 'PACT Relic: Phantom Membrane',
+    color: '#d28aff',
+  },
+  {
+    id: 'unlock_relic_vanguard_aegis',
+    name: 'BULWARK OF ASH',
+    category: 'secrets',
+    conditionText: 'Defeat 2 Flawless Bosses across runs',
+    rewardType: 'relic',
+    rewardId: 'vanguard_aegis',
+    rewardName: 'PACT Relic: Bulwark Shock',
+    color: '#ffd54f',
+  },
+  {
+    id: 'unlock_scroll_necromancy',
+    name: "GRAVECALLER'S PACT",
+    category: 'combat',
+    conditionText: 'Raise 12 Friendly Undead Minions across runs',
+    rewardType: 'scroll',
+    rewardId: 'scroll_necromancy',
+    rewardName: 'Scroll: Scroll of the Ossuary',
+    color: '#d28aff',
   },
 ];
 

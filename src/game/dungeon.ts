@@ -8,6 +8,7 @@ import { SeededRNG } from '../engine/rng';
 import { progression } from './progression';
 import {
   CentralLensId,
+  ChampionKind,
   Direction,
   EnemyKind,
   EyeId,
@@ -912,16 +913,16 @@ export function pickLensFromPool(
   return chosen;
 }
 
-// Biome-curated weighted enemy rosters so every depth has a distinct combat identity!
+// Biome-curated enemy rosters so every depth has a rich mix of Swarm, Skirmisher, Ranged, Heavy, and Weird monsters!
 const FLOOR_ENEMY_ROSTERS: Record<number, EnemyKind[]> = {
-  1: ['crawler', 'crawler', 'bone_archer', 'bone_archer', 'grave_wisp', 'cultist', 'bat', 'slime'],
-  2: ['mire_lurker', 'mire_lurker', 'shellback', 'shellback', 'slime', 'myconid', 'knight', 'bat'],
-  3: ['alchemist', 'alchemist', 'automaton', 'automaton', 'cultist', 'knight', 'gazer', 'warlock'],
-  4: ['cinder_gargoyle', 'cinder_gargoyle', 'slag_juggernaut', 'slag_juggernaut', 'censer_priest', 'censer_priest', 'knight', 'cultist'],
-  5: ['rime_specter', 'rime_specter', 'glacier_sentinel', 'glacier_sentinel', 'frost_weaver', 'frost_weaver', 'gazer', 'warlock'],
-  6: ['spore_husk', 'spore_husk', 'mind_leech', 'mind_leech', 'fungal_shaman', 'fungal_shaman', 'myconid', 'slime'],
-  7: ['chronomancer', 'chronomancer', 'prismatic_phantom', 'prismatic_phantom', 'elder_gazer', 'elder_gazer', 'warlock', 'gazer'],
-  8: ['tyrant_knight', 'tyrant_knight', 'death_kiss', 'death_kiss', 'void_herald', 'void_herald', 'elder_gazer', 'chronomancer'],
+  1: ['crawler', 'crypt_scarab', 'bat', 'slime', 'bone_archer', 'cultist', 'grave_wisp', 'ossuary_hulk'],
+  2: ['leech_tadpole', 'slime', 'bat', 'mire_lurker', 'myconid', 'shellback', 'knight', 'bloated_toad'],
+  3: ['homunculus', 'cultist', 'alchemist', 'gazer', 'warlock', 'automaton', 'knight', 'tesla_coil_golem'],
+  4: ['ember_imp', 'cinder_gargoyle', 'censer_priest', 'cultist', 'slag_juggernaut', 'knight', 'forge_behemoth'],
+  5: ['frost_mote', 'rime_specter', 'glacier_sentinel', 'frost_weaver', 'glacier_mammoth', 'gazer', 'warlock'],
+  6: ['spore_mite', 'spore_husk', 'mind_leech', 'fungal_shaman', 'mycelial_behemoth', 'myconid', 'slime'],
+  7: ['void_moth', 'chronomancer', 'prismatic_phantom', 'elder_gazer', 'gravity_monolith', 'warlock', 'gazer'],
+  8: ['blood_cherub', 'tyrant_knight', 'death_kiss', 'void_herald', 'abyssal_beholder_hulk', 'elder_gazer', 'chronomancer'],
 };
 
 export function getFloorEnemyPool(floorLevel: number): EnemyKind[] {
@@ -936,12 +937,229 @@ export function getFloorEnemyPool(floorLevel: number): EnemyKind[] {
   return kinds;
 }
 
+export type EncounterArchetype =
+  | 'heavy_escorts'
+  | 'twin_anchors'
+  | 'swarm_rush'
+  | 'tactical_crossfire'
+  | 'mixed_garrison'
+  | 'champion_guard';
+
+export interface EncounterSpawnSpec {
+  kind: EnemyKind;
+  forcedChampion?: ChampionKind;
+}
+
+export interface EncounterPlan {
+  archetype: EncounterArchetype;
+  budget: number;
+  spentThreat: number;
+  spawns: EncounterSpawnSpec[];
+  maxTotalCap: number;
+  maxRangedCap: number;
+  maxAnchorCap: number;
+}
+
+/**
+ * Threat-Budget Encounter Director (v3.0):
+ * Replaces raw flat room-scaling counts (up to 20 ranged spammers!) with curated, role-balanced
+ * encounter archetypes and strict per-room caps on total enemies, ranged shooters, and giant anchors.
+ */
+export function buildEncounterPlan(
+  floorLevel: number,
+  rng: SeededRNG,
+  prevArchetype?: EncounterArchetype,
+  hardMode = false,
+): EncounterPlan {
+  const fl = Math.max(1, Math.min(MAX_FLOOR_LEVEL, floorLevel));
+  const pool = getFloorEnemyPool(fl);
+
+  const byRole = {
+    swarm: pool.filter((k) => ENEMY_ARCHETYPES[k].role === 'swarm'),
+    skirmisher: pool.filter((k) => ENEMY_ARCHETYPES[k].role === 'skirmisher'),
+    ranged: pool.filter((k) => ENEMY_ARCHETYPES[k].role === 'ranged'),
+    heavy: pool.filter((k) => ENEMY_ARCHETYPES[k].role === 'heavy'),
+    weird: pool.filter((k) => ENEMY_ARCHETYPES[k].role === 'weird'),
+  };
+
+  const lightMeleePool: EnemyKind[] = [...byRole.swarm, ...byRole.skirmisher];
+  const anchorPool: EnemyKind[] = [...byRole.heavy, ...byRole.weird];
+  const nonRangedPool: EnemyKind[] =
+    lightMeleePool.length > 0 ? lightMeleePool : pool.filter((k) => ENEMY_ARCHETYPES[k].role !== 'ranged');
+
+  // Prefer native current-floor anchors slightly so players frequently meet each biome's signature giant!
+  const pickWeightedAnchor = (exclude?: EnemyKind): EnemyKind | null => {
+    const candidates = anchorPool.filter((k) => k !== exclude);
+    const list = candidates.length > 0 ? candidates : anchorPool;
+    if (list.length === 0) return null;
+    const native = list.filter((k) => ENEMY_ARCHETYPES[k].minFloor === fl);
+    if (native.length > 0 && rng.chance(0.68)) return rng.pick(native);
+    return rng.pick(list);
+  };
+
+  const pickWeightedLight = (): EnemyKind => {
+    const list = lightMeleePool.length > 0 ? lightMeleePool : pool;
+    const native = list.filter((k) => ENEMY_ARCHETYPES[k].minFloor === fl);
+    if (native.length > 0 && rng.chance(0.55)) return rng.pick(native);
+    return rng.pick(list);
+  };
+
+  // Controlled threat budget scaling from Depth I (~5.5-7.0) to Depth VIII (~14.2-16.0); Hard Mode (NG+) +32% budget & wider caps!
+  const baseBudget = 5.4 + (fl - 1) * 1.3;
+  const budget = Math.round((baseBudget + rng.range(-0.35, 1.35)) * (hardMode ? 1.32 : 1) * 10) / 10;
+
+  // Pick a varied Encounter Archetype appropriate to this floor's roster
+  const availableArchetypes: EncounterArchetype[] = ['mixed_garrison'];
+  if (anchorPool.length > 0 && lightMeleePool.length > 0) availableArchetypes.push('heavy_escorts');
+  if (anchorPool.length > 0 && fl >= 2) availableArchetypes.push('twin_anchors');
+  if (lightMeleePool.length > 0) availableArchetypes.push('swarm_rush');
+  if (byRole.ranged.length > 0) availableArchetypes.push('tactical_crossfire');
+  if (fl >= 3 && (anchorPool.length > 0 || byRole.skirmisher.length > 0)) availableArchetypes.push('champion_guard');
+
+  const nonRepeating =
+    prevArchetype && availableArchetypes.length > 1
+      ? availableArchetypes.filter((a) => a !== prevArchetype)
+      : availableArchetypes;
+  const archetype = rng.pick(nonRepeating);
+
+  const baseTotalCap =
+    archetype === 'swarm_rush'
+      ? fl <= 1
+        ? 6
+        : fl <= 2
+          ? 7
+          : fl <= 4
+            ? 8
+            : 9
+      : fl <= 1
+        ? 5
+        : fl <= 2
+          ? 6
+          : fl <= 4
+            ? 7
+            : 8;
+  const maxTotalCap = baseTotalCap + (hardMode ? 2 : 0);
+  const maxRangedCap = (fl <= 2 ? 2 : fl <= 5 ? 3 : 4) + (hardMode ? 1 : 0);
+  const maxAnchorCap = hardMode
+    ? fl <= 4
+      ? 2
+      : 3
+    : archetype === 'twin_anchors'
+      ? 2
+      : fl <= 2
+        ? 1
+        : 2;
+
+  const spawns: EncounterSpawnSpec[] = [];
+  let spentThreat = 0;
+  let rangedCount = 0;
+  let anchorCount = 0;
+
+  const tryAdd = (kind: EnemyKind, forcedChampion?: ChampionKind, ignoreBudget = false): boolean => {
+    if (spawns.length >= maxTotalCap) return false;
+    const arch = ENEMY_ARCHETYPES[kind];
+    const isRanged = arch.role === 'ranged';
+    const isAnchor = arch.role === 'heavy' || arch.role === 'weird';
+    if (isRanged && rangedCount >= maxRangedCap) return false;
+    if (isAnchor && anchorCount >= maxAnchorCap) return false;
+    const cost = arch.threatCost + (forcedChampion && forcedChampion !== 'none' ? 1.5 : 0);
+    if (!ignoreBudget && spentThreat + cost > budget + 0.85 && spawns.length >= 2) return false;
+    spawns.push({ kind, forcedChampion });
+    spentThreat += cost;
+    if (isRanged) rangedCount++;
+    if (isAnchor) anchorCount++;
+    return true;
+  };
+
+  if (archetype === 'heavy_escorts') {
+    const anchor = pickWeightedAnchor();
+    if (anchor) tryAdd(anchor, undefined, true);
+    let safety = 0;
+    while (spentThreat < budget - 0.3 && spawns.length < maxTotalCap && safety++ < 16) {
+      if (!tryAdd(pickWeightedLight())) break;
+    }
+  } else if (archetype === 'twin_anchors') {
+    const first = pickWeightedAnchor();
+    if (first) tryAdd(first, undefined, true);
+    const second = pickWeightedAnchor(first ?? undefined);
+    if (second) tryAdd(second, undefined, true);
+    let safety = 0;
+    while (spentThreat < budget - 0.4 && spawns.length < Math.min(maxTotalCap, hardMode ? 7 : 5) && safety++ < 12) {
+      const k = lightMeleePool.length > 0 ? pickWeightedLight() : rng.pick(pool);
+      if (!tryAdd(k)) break;
+    }
+  } else if (archetype === 'swarm_rush') {
+    const rushPool = nonRangedPool.length > 0 ? nonRangedPool : pool;
+    const packKind = rng.pick(rushPool);
+    // Spawn a cohesive pack + 1-2 mixed flankers for crisp Dash-kiting!
+    let safety = 0;
+    while (spentThreat < budget - 0.2 && spawns.length < maxTotalCap && safety++ < 18) {
+      const k = rng.chance(0.58) ? packKind : rng.pick(rushPool);
+      if (!tryAdd(k)) break;
+    }
+  } else if (archetype === 'tactical_crossfire') {
+    const targetRanged = Math.min(maxRangedCap, (fl <= 2 ? 2 : 3) + (hardMode ? 1 : 0));
+    for (let i = 0; i < targetRanged; i++) {
+      if (byRole.ranged.length > 0) tryAdd(rng.pick(byRole.ranged), undefined, i < 2);
+    }
+    // Add frontline screeners so snipers aren't alone
+    if (byRole.heavy.length > 0 && spentThreat + 2.5 <= budget + 0.6) {
+      tryAdd(rng.pick(byRole.heavy));
+    }
+    let safety = 0;
+    while (spentThreat < budget - 0.3 && spawns.length < maxTotalCap && safety++ < 14) {
+      const k = lightMeleePool.length > 0 ? pickWeightedLight() : rng.pick(pool);
+      if (!tryAdd(k)) break;
+    }
+  } else if (archetype === 'champion_guard') {
+    const champs: ChampionKind[] = ['crimson', 'swift', 'arcane', 'gilded'];
+    const champKind = rng.pick(champs);
+    const center = pickWeightedAnchor() ?? rng.pick(pool);
+    tryAdd(center, champKind, true);
+    let safety = 0;
+    while (spentThreat < budget - 0.3 && spawns.length < Math.min(maxTotalCap, hardMode ? 8 : 6) && safety++ < 14) {
+      const k = rng.chance(0.35) && byRole.ranged.length > 0 ? rng.pick(byRole.ranged) : pickWeightedLight();
+      if (!tryAdd(k)) break;
+    }
+  } else {
+    // 'mixed_garrison': 1 anchor + 1-2 ranged + melee/skirmisher escort
+    const anchor = pickWeightedAnchor();
+    if (anchor) tryAdd(anchor, undefined, true);
+    if (byRole.ranged.length > 0) tryAdd(rng.pick(byRole.ranged), undefined, true);
+    let safety = 0;
+    while (spentThreat < budget - 0.3 && spawns.length < maxTotalCap && safety++ < 16) {
+      const pickRanged = byRole.ranged.length > 0 && rangedCount < maxRangedCap && rng.chance(0.34);
+      const k = pickRanged ? rng.pick(byRole.ranged) : pickWeightedLight();
+      if (!tryAdd(k)) break;
+    }
+  }
+
+  // Guarantee at least 2 enemies in any combat room
+  while (spawns.length < 2) {
+    const fallback = lightMeleePool.length > 0 ? rng.pick(lightMeleePool) : rng.pick(pool);
+    spawns.push({ kind: fallback });
+    spentThreat += ENEMY_ARCHETYPES[fallback].threatCost;
+  }
+
+  return {
+    archetype,
+    budget,
+    spentThreat: Math.round(spentThreat * 10) / 10,
+    spawns,
+    maxTotalCap,
+    maxRangedCap,
+    maxAnchorCap,
+  };
+}
+
 function populateCombatRoom(
   room: RoomData,
   rng: SeededRNG,
   floorLevel: number,
   curse: FloorCurse,
   chestBudget: { remaining: number },
+  directorState?: { lastArchetype?: EncounterArchetype },
+  hardMode = false,
 ): void {
   const biomeSet = BIOME_TEMPLATES[floorLevel];
   const template = biomeSet && biomeSet.length > 0 && rng.chance(0.62) ? rng.pick(biomeSet) : rng.pick(COMBAT_TEMPLATES);
@@ -991,18 +1209,36 @@ function populateCombatRoom(
   }
   rng.shuffle(spawnCandidates);
 
-  const pool = getFloorEnemyPool(floorLevel);
-  const count = Math.min(spawnCandidates.length, rng.int(3 + floorLevel, 4 + floorLevel * 2));
+  const plan = buildEncounterPlan(floorLevel, rng, directorState?.lastArchetype, hardMode);
+  if (directorState) directorState.lastArchetype = plan.archetype;
+
+  // Prefer room-interior tiles for large Anchors (radius >= 12) so giant beasts never wedge into tight wall corners!
+  const openInterior: [number, number][] = [];
+  const perimeterTiles: [number, number][] = [];
+  for (const tileCoord of spawnCandidates) {
+    const [r, c] = tileCoord;
+    if (r >= 2 && r <= ROOM_ROWS - 3 && c >= 3 && c <= ROOM_COLS - 4) {
+      openInterior.push(tileCoord);
+    } else {
+      perimeterTiles.push(tileCoord);
+    }
+  }
+  const orderedSpots: [number, number][] = [...openInterior, ...perimeterTiles];
+  const sortedSpawns = [...plan.spawns].sort(
+    (a, b) => ENEMY_ARCHETYPES[b.kind].radius - ENEMY_ARCHETYPES[a.kind].radius,
+  );
+
+  const count = Math.min(orderedSpots.length, sortedSpawns.length);
   for (let i = 0; i < count; i++) {
-    const [r, c] = spawnCandidates[i];
+    const [r, c] = orderedSpots[i];
     const pos = tileCenter(c, r);
-    const kind = rng.pick(pool);
-    room.enemies.push(spawnEnemy(kind, pos.x, pos.y, floorLevel, undefined, rng));
+    const spec = sortedSpawns[i];
+    room.enemies.push(spawnEnemy(spec.kind, pos.x, pos.y, floorLevel, spec.forcedChampion, rng, hardMode));
   }
 
   // Scarce Combat Room Locked Chest (capped per floor so upgrades & Keys stay precious!)
   if (chestBudget.remaining > 0 && rng.chance(0.22)) {
-    const chestSpot = spawnCandidates.find(
+    const chestSpot = orderedSpots.find(
       ([r, c], idx) => idx >= count && tiles[r][c] === 'floor' && r >= 1 && r <= ROOM_ROWS - 2 && c >= 2 && c <= ROOM_COLS - 3,
     );
     if (chestSpot) {
@@ -1020,6 +1256,7 @@ function populateSpecialRoom(
   rng: SeededRNG,
   floorLevel: number,
   lootPool: LootPoolState,
+  hardMode = false,
 ): void {
   const cx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
   const cy = ROOM_OFFSET_Y + ROOM_INNER_H / 2;
@@ -1255,7 +1492,7 @@ function populateSpecialRoom(
     room.tiles = tiles;
 
     const bossInfo = FLOOR_BOSSES[Math.min(MAX_FLOOR_LEVEL, floorLevel)];
-    const boss = spawnEnemy(bossInfo.kind, cx, cy - 12, floorLevel, undefined, rng);
+    const boss = spawnEnemy(bossInfo.kind, cx, cy - 12, floorLevel, undefined, rng, hardMode);
     room.enemies.push(boss);
     room.bossName = boss.name;
     room.bossSubtitle = bossInfo.subtitle;
@@ -1293,7 +1530,7 @@ function populateSpecialRoom(
     for (let i = 0; i < plan.members.length; i++) {
       const kind = plan.members[i];
       const [hx, hy] = formation[i];
-      const hero = spawnEnemy(kind, hx, hy, plan.level, undefined, rng);
+      const hero = spawnEnemy(kind, hx, hy, plan.level, undefined, rng, hardMode);
       room.enemies.push(hero);
       const meta = HERO_CLASS_META[kind];
       room.heroPartyRoster.push({
@@ -1328,6 +1565,7 @@ export function generateFloor(
   floorLevel: number,
   baseRng: SeededRNG,
   lootPool: LootPoolState,
+  hardMode = false,
 ): FloorData {
   const rng = baseRng.fork(floorLevel * 7919);
 
@@ -1503,6 +1741,7 @@ export function generateFloor(
   }
 
   const chestBudget = { remaining: floorLevel <= 2 ? 1 : 2 };
+  const directorState: { lastArchetype?: EncounterArchetype } = {};
   for (const room of rooms.values()) {
     for (const dir of ALL_DIRS) {
       const off = DIR_OFFSETS[dir];
@@ -1530,9 +1769,9 @@ export function generateFloor(
     }
 
     if (room.type === 'combat') {
-      populateCombatRoom(room, rng, floorLevel, curse, chestBudget);
+      populateCombatRoom(room, rng, floorLevel, curse, chestBudget, directorState, hardMode);
     } else {
-      populateSpecialRoom(room, rng, floorLevel, lootPool);
+      populateSpecialRoom(room, rng, floorLevel, lootPool, hardMode);
     }
   }
 
@@ -1540,6 +1779,7 @@ export function generateFloor(
     level: floorLevel,
     biomeName: getBiome(floorLevel).name,
     curse,
+    hardMode,
     mapRevealed: false,
     rooms,
     currentGx: startGx,
