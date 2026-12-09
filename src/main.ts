@@ -6,6 +6,7 @@ import { CURSE_LABELS } from './content/scrolls';
 import { ALL_ARCADE_GAMES } from './content/treasury';
 import { UnlockDefinition } from './content/unlocks';
 import { MusicTrackId, RoomAudioMood, SoundEngine } from './engine/audio';
+import { GamepadUINavigator } from './engine/gamepadNav';
 import { InputManager } from './engine/input';
 import { dist } from './engine/math';
 import { ParticleSystem } from './engine/particles';
@@ -17,6 +18,7 @@ import {
   activateCentralEye,
   CombatBanner,
   CombatContext,
+  completeAltarReroll,
   completeEyeSocketSwap,
   hitPlayer,
   interactRoomFeature,
@@ -28,12 +30,15 @@ import {
   useHeldScroll,
 } from './game/combat';
 import {
+  awardArcadeCabinetResult,
   depositToDonationCoffer,
   redeemArcadePrize,
   resolveFortuneWheel,
   resolveShellGameResult,
 } from './game/casino';
 import {
+  ALL_SECRET_COMBAT_VARIANTS,
+  ALL_SECRET_VAULT_VARIANTS,
   createPactRoom,
   generateFloor,
   generateSecretFloor,
@@ -41,6 +46,9 @@ import {
   makeChest,
   makePedestal,
   makePickup,
+  populateSecretCombatRoom,
+  populateSecretVault,
+  promoteBarrelsInRoom,
   roomKey,
   syncRoomDoorStates,
 } from './game/dungeon';
@@ -49,7 +57,7 @@ import { EndingCutscene } from './game/endingCutscene';
 import { OverlayUI } from './game/overlayUI';
 import { ActiveNpcSpeech, GameRenderer } from './game/renderer';
 import { clearActiveRunSave, loadActiveRun, saveActiveRun } from './game/runSave';
-import { GameSettings, loadSettings, saveSettings } from './game/settings';
+import { buildControlPrompts, cloneSettings, GameSettings, loadSettings, saveSettings } from './game/settings';
 import { createTentacleRigs, snapTentaclesToPlayer, updateTentacles } from './game/tentacles';
 import {
   BeamEffect,
@@ -63,12 +71,15 @@ import {
   MAX_FLOOR_LEVEL,
   PlayerState,
   Projectile,
+  ROOM_ENTRY_SPAWN_DELAY,
   ROOM_INNER_H,
   ROOM_INNER_W,
   ROOM_OFFSET_X,
   ROOM_OFFSET_Y,
   RoomData,
+  SecretCombatVariant,
   SecretFloorId,
+  SecretVaultVariant,
   TentacleRig,
   VIRTUAL_H,
   VIRTUAL_W,
@@ -78,6 +89,7 @@ class EyeDestroyerGame {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
   private input: InputManager;
+  private gamepadNav: GamepadUINavigator;
   private sound: SoundEngine;
   private renderer: GameRenderer;
   private overlay: OverlayUI;
@@ -98,6 +110,7 @@ class EyeDestroyerGame {
   private currentRoom!: RoomData;
   private pactRoom: RoomData | null = null;
   private inPactRoom = false;
+  private pactExitGraceTimer = 0;
   private pactReturnGx = 5;
   private pactReturnGy = 5;
   private hardMode = false;
@@ -136,6 +149,7 @@ class EyeDestroyerGame {
     const overlayRoot = document.getElementById('overlay-root') as HTMLElement;
 
     this.input = new InputManager(this.canvas, VIRTUAL_W, VIRTUAL_H);
+    this.gamepadNav = new GamepadUINavigator();
     this.sound = new SoundEngine();
     this.renderer = new GameRenderer();
     this.particles = new ParticleSystem();
@@ -241,6 +255,9 @@ class EyeDestroyerGame {
         musicEnabled: this.sound.isMusicEnabled(),
         trackTitle: this.sound.getTrackTitle(),
       }),
+      getGamepadInfo: () => this.input.getConnectedGamepadInfo(),
+      onTestRumble: () => this.input.triggerRumble(220, 0.55, 0.8, true),
+      onRebindStateChanged: (listening) => this.input.setRebindListening(listening),
     });
 
     // Unlock Web Audio cleanly on the very first user gesture so Title Dungeon-Synth breathes immediately!
@@ -312,7 +329,8 @@ class EyeDestroyerGame {
           this.endingCutscene.skip();
           return;
         }
-        if ((e.code === 'Tab' || e.code === 'KeyI') && this.overlay.isWheelOpen()) {
+        const [wPrim, wSec] = this.settings.keybinds.wheel;
+        if ((e.code === wPrim || (wSec !== null && e.code === wSec)) && this.overlay.isWheelOpen()) {
           e.preventDefault();
           this.overlay.closeWheel();
         }
@@ -360,9 +378,24 @@ class EyeDestroyerGame {
       initialShowcase === 'guildhall' ||
       initialShowcase === 'aldric' ||
       initialShowcase === 'mindflayer' ||
-      initialShowcase === 'xyrath'
+      initialShowcase === 'xyrath' ||
+      initialShowcase === 'pact' ||
+      initialShowcase === 'v41_phase2' ||
+      initialShowcase === 'v41_phase3_vault' ||
+      initialShowcase === 'v41_phase3_combat'
     ) {
       this.launchGameplayRun(undefined, this.selectedVariant);
+    } else if (initialShowcase === 'options_keys' || initialShowcase === 'options_gamepad') {
+      this.screen = 'title';
+      this.overlay.showTitleScreen(undefined, this.selectedVariant, 'main');
+      this.overlay.openOptionsMenu(false, initialShowcase === 'options_keys' ? 'keyboard' : 'gamepad');
+    } else if (initialShowcase === 'codex') {
+      this.screen = 'title';
+      this.overlay.showTitleScreen(undefined, this.selectedVariant, 'main');
+      this.overlay.openCodex('eyes', false);
+    } else if (initialShowcase === 'wheel') {
+      this.launchGameplayRun(undefined, this.selectedVariant);
+      this.overlay.openWheel(this.player, this.floor);
     } else if (initialShowcase === 'music') {
       const trackParam = new URLSearchParams(window.location.search).get('track') as MusicTrackId | null;
       const startTrack = trackParam ?? 'title';
@@ -379,8 +412,9 @@ class EyeDestroyerGame {
   }
 
   private applySettings(next: GameSettings, persist: boolean): void {
-    this.settings = { ...next };
+    this.settings = cloneSettings(next);
     if (persist) saveSettings(this.settings);
+    this.input.applyControlSettings(this.settings.keybinds, this.settings.gamepad);
     this.sound.applyVolumes(this.settings.masterVolume, this.settings.musicVolume, this.settings.sfxVolume);
     this.stageShell.classList.toggle('crt-enabled', this.settings.crtScanlines);
   }
@@ -1393,9 +1427,9 @@ class EyeDestroyerGame {
       this.currentRoom.enemies = [];
       this.currentRoom.npc = { id: 'grisk', x: cx, y: cy - 66, spokeCount: 0 };
       this.currentRoom.machines = [
-        { id: 901, kind: 'slot_machine', x: cx - 92, y: cy + 4, usesLeft: 12, cooldown: 0, costTeeth: 5, lastReels: ['tooth', 'eye', 'crown'], spinTimer: 0 },
-        { id: 902, kind: 'shell_game', x: cx, y: cy + 6, usesLeft: 5, cooldown: 0, costTeeth: 10 },
-        { id: 903, kind: 'fortune_wheel', x: cx + 92, y: cy + 4, usesLeft: 3, cooldown: 0, costTeeth: 18 },
+        { id: 901, kind: 'slot_machine', x: cx - 92, y: cy + 4, usesLeft: 8, maxUses: 8, playsUsed: 0, cooldown: 0, costTeeth: 5, lastReels: ['tooth', 'eye', 'crown'], spinTimer: 0, spinDuration: 1.45, pendingSlotSpin: null },
+        { id: 902, kind: 'shell_game', x: cx, y: cy + 6, usesLeft: 3, maxUses: 3, playsUsed: 0, cooldown: 0, costTeeth: 10 },
+        { id: 903, kind: 'fortune_wheel', x: cx + 92, y: cy + 4, usesLeft: 2, maxUses: 2, playsUsed: 0, cooldown: 0, costTeeth: 18 },
       ];
       this.player.x = cx - 92;
       this.player.y = cy + 36;
@@ -1414,9 +1448,9 @@ class EyeDestroyerGame {
       this.currentRoom.npc = { id: 'tink', x: cx - 118, y: cy - 58, spokeCount: 0 };
       const picked = this.rng.shuffle([...ALL_ARCADE_GAMES]).slice(0, 3);
       this.currentRoom.machines = [
-        { id: 911, kind: 'arcade_cabinet', cabinetGame: picked[0], x: cx - 88, y: cy + 12, usesLeft: 99, cooldown: 0, costTeeth: 8 },
-        { id: 912, kind: 'arcade_cabinet', cabinetGame: picked[1], x: cx, y: cy + 12, usesLeft: 99, cooldown: 0, costTeeth: 8 },
-        { id: 913, kind: 'arcade_cabinet', cabinetGame: picked[2], x: cx + 88, y: cy + 12, usesLeft: 99, cooldown: 0, costTeeth: 8 },
+        { id: 911, kind: 'arcade_cabinet', cabinetGame: picked[0], x: cx - 88, y: cy + 12, usesLeft: 3, maxUses: 3, playsUsed: 0, cooldown: 0, costTeeth: 8 },
+        { id: 912, kind: 'arcade_cabinet', cabinetGame: picked[1], x: cx, y: cy + 12, usesLeft: 3, maxUses: 3, playsUsed: 0, cooldown: 0, costTeeth: 8 },
+        { id: 913, kind: 'arcade_cabinet', cabinetGame: picked[2], x: cx + 88, y: cy + 12, usesLeft: 3, maxUses: 3, playsUsed: 0, cooldown: 0, costTeeth: 8 },
         { id: 914, kind: 'prize_counter', x: cx + 114, y: cy - 56, usesLeft: 99, cooldown: 0 },
       ];
       this.player.x = cx;
@@ -1534,6 +1568,75 @@ class EyeDestroyerGame {
         radius: 8,
         fromPlayer: true,
       });
+    } else if (showcase === 'pact') {
+      this.enterPactRoom();
+    } else if (showcase === 'v41_phase2') {
+      // Phase 2 QA Arena: Pushable Live Bombs, Heavy Dynamic Powder Barrels & Selectable Reroll Crucible Altar!
+      acquireEye(this.player, 'cinder');
+      acquireEye(this.player, 'rime');
+      this.player.teeth = 25;
+      this.player.bombs = 5;
+      const cx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
+      const cy = ROOM_OFFSET_Y + ROOM_INNER_H / 2;
+      this.currentRoom.tiles[3][7] = 'barrel';
+      this.currentRoom.tiles[3][9] = 'barrel';
+      this.currentRoom.tiles[4][8] = 'cracked_rock';
+      promoteBarrelsInRoom(this.currentRoom);
+      this.currentRoom.machines.push({
+        id: 9901,
+        kind: 'reroll',
+        x: cx - 78,
+        y: cy - 18,
+        usesLeft: 2,
+        cooldown: 0,
+        costTeeth: 7,
+      });
+      this.player.x = cx - 44;
+      this.player.y = cy - 12;
+      snapTentaclesToPlayer(this.tentacles, this.player.x, this.player.y);
+      syncRoomDoorStates(this.currentRoom, this.floor.rooms);
+    } else if (showcase === 'v41_phase3_vault' || showcase === 'v41_phase3_combat') {
+      // Phase 3 Dual Secret Room Showcase (?showcase=v41_phase3_vault&vault=smuggler_pantry OR ?showcase=v41_phase3_combat&combat=apex_miniboss)
+      acquireEye(this.player, 'cinder');
+      acquireEye(this.player, 'rime');
+      acquireEye(this.player, 'tempest');
+      this.player.teeth = 32;
+      this.player.keys = 3;
+      this.player.bombs = 4;
+      this.player.astralHp = 4;
+      this.floor.mapRevealed = true;
+      for (const rm of this.floor.rooms.values()) {
+        for (const d of Object.values(rm.doors)) {
+          if (d && d.secretHidden) {
+            d.secretHidden = false;
+            d.locked = false;
+          }
+        }
+        syncRoomDoorStates(rm, this.floor.rooms);
+      }
+      const targetType = showcase === 'v41_phase3_vault' ? 'secret' : 'secret_combat';
+      const targetRoom = Array.from(this.floor.rooms.values()).find((r) => r.type === targetType);
+      if (targetRoom) {
+        if (targetType === 'secret') {
+          const vParam = params.get('vault') as SecretVaultVariant | null;
+          const chosenVault =
+            vParam && ALL_SECRET_VAULT_VARIANTS.includes(vParam) ? vParam : 'smuggler_pantry';
+          populateSecretVault(targetRoom, this.rng, this.floor.level, this.lootPool, chosenVault);
+        } else {
+          const cParam = params.get('combat') as SecretCombatVariant | null;
+          const chosenCombat =
+            cParam && ALL_SECRET_COMBAT_VARIANTS.includes(cParam) ? cParam : 'apex_miniboss';
+          populateSecretCombatRoom(targetRoom, this.rng, this.floor.level, this.hardMode, chosenCombat);
+        }
+        this.floor.currentGx = targetRoom.gx;
+        this.floor.currentGy = targetRoom.gy;
+        this.currentRoom = targetRoom;
+        targetRoom.visited = true;
+        this.player.x = ROOM_OFFSET_X + ROOM_INNER_W / 2;
+        this.player.y = ROOM_OFFSET_Y + ROOM_INNER_H - 36;
+        snapTentaclesToPlayer(this.tentacles, this.player.x, this.player.y);
+        syncRoomDoorStates(targetRoom, this.floor.rooms);
+      }
     }
     this.kills = 0;
     this.hitStop = 0;
@@ -1619,9 +1722,14 @@ class EyeDestroyerGame {
     this.sound.playPickup(true);
     this.syncDynamicMusic(true);
     this.autosaveRun();
-    if ((this.currentRoom.type === 'boss' || this.currentRoom.type === 'hero_party') && !this.currentRoom.bossIntroShown) {
+    if (
+      (this.currentRoom.type === 'boss' ||
+        this.currentRoom.type === 'hero_party' ||
+        this.currentRoom.type === 'secret_combat') &&
+      !this.currentRoom.bossIntroShown
+    ) {
       this.currentRoom.bossIntroShown = true;
-      this.bossIntroTimer = this.currentRoom.type === 'hero_party' ? 2.1 : 1.75;
+      this.bossIntroTimer = this.currentRoom.type === 'hero_party' ? 2.1 : 1.65;
       this.bossIntroName = this.currentRoom.bossName ?? 'FLOOR GUARDIAN';
       this.bossIntroSub = this.currentRoom.bossSubtitle ?? '';
       this.sound.playBossIntro();
@@ -1681,6 +1789,7 @@ class EyeDestroyerGame {
     this.floor = restored.floor;
     this.hardMode = restored.hardMode;
     this.inPactRoom = restored.inPactRoom;
+    this.pactExitGraceTimer = restored.inPactRoom ? 0.35 : 0;
     this.pactRoom = restored.pactRoom;
     this.pactReturnGx = restored.pactReturnGx;
     this.pactReturnGy = restored.pactReturnGy;
@@ -1843,9 +1952,10 @@ class EyeDestroyerGame {
     }
     this.player.tookDamageInRoom = false;
     this.inPactRoom = true;
+    this.pactExitGraceTimer = 0.38;
     this.currentRoom = this.pactRoom;
     this.player.x = ROOM_OFFSET_X + ROOM_INNER_W / 2;
-    this.player.y = ROOM_OFFSET_Y + ROOM_INNER_H - 28;
+    this.player.y = ROOM_OFFSET_Y + ROOM_INNER_H - 34;
     this.player.vx = 0;
     this.player.vy = 0;
     snapTentaclesToPlayer(this.tentacles, this.player.x, this.player.y);
@@ -1865,8 +1975,13 @@ class EyeDestroyerGame {
     const cx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
     const cy = ROOM_OFFSET_Y + ROOM_INNER_H / 2;
 
-    // Return from Pact Shrine via south edge
-    if (this.inPactRoom && Math.abs(p.x - cx) < 22 && p.y > ROOM_OFFSET_Y + ROOM_INNER_H - 12) {
+    // Return from Pact Shrine cleanly through the visible South Return Archway
+    if (
+      this.inPactRoom &&
+      this.pactExitGraceTimer <= 0 &&
+      Math.abs(p.x - cx) < 20 &&
+      p.y > ROOM_OFFSET_Y + ROOM_INNER_H + 1
+    ) {
       this.inPactRoom = false;
       this.currentRoom =
         this.floor.rooms.get(roomKey(this.pactReturnGx, this.pactReturnGy)) ??
@@ -1957,14 +2072,15 @@ class EyeDestroyerGame {
         snapTentaclesToPlayer(this.tentacles, p.x, p.y);
         this.clearRoomTransients();
 
-        // Give player a crisp 0.65s reaction grace window when entering an uncleared room
+        // Give player a generous 1.60s tactical preparation window when entering an uncleared room
         // and guarantee no enemy materializes right on top of the entry doorway!
         if (!nextRoom.cleared && nextRoom.enemies.length > 0) {
           const roomMidX = ROOM_OFFSET_X + ROOM_INNER_W / 2;
           const roomMidY = ROOM_OFFSET_Y + ROOM_INNER_H / 2;
           for (const e of nextRoom.enemies) {
             if (e.hp <= 0) continue;
-            e.spawnTimer = 0.65;
+            e.spawnTimer = ROOM_ENTRY_SPAWN_DELAY;
+            e.spawnMaxTimer = ROOM_ENTRY_SPAWN_DELAY;
             e.telegraphTimer = 0;
             const dDoor = dist(e.x, e.y, c.spawnX, c.spawnY);
             if (dDoor < 78 && !e.isBoss) {
@@ -2026,7 +2142,11 @@ class EyeDestroyerGame {
           this.particles.spawnShockwave(p.x, p.y - 8, 44, '#ffe382', 0.3);
           this.particles.spawnText(p.x, p.y - 26, 'ASTRAL DYNAMO FULL!', '#ffe382', 1.0);
         }
-        if ((nextRoom.type === 'boss' || nextRoom.type === 'hero_party') && !nextRoom.cleared && !nextRoom.bossIntroShown) {
+        if (
+          (nextRoom.type === 'boss' || nextRoom.type === 'hero_party' || nextRoom.type === 'secret_combat') &&
+          !nextRoom.cleared &&
+          !nextRoom.bossIntroShown
+        ) {
           nextRoom.bossIntroShown = true;
           if (nextRoom.type === 'hero_party') {
             nextRoom.heroPartyQuip = getHeroPartyIntroQuip(
@@ -2036,7 +2156,7 @@ class EyeDestroyerGame {
               this.player.lastSlainCompanyName,
             );
           }
-          this.bossIntroTimer = nextRoom.type === 'hero_party' ? 2.5 : 1.65;
+          this.bossIntroTimer = nextRoom.type === 'hero_party' ? 2.5 : 1.6;
           this.bossIntroName = nextRoom.bossName ?? 'FLOOR GUARDIAN';
           this.bossIntroSub = nextRoom.bossSubtitle ?? '';
           this.sound.playBossIntro();
@@ -2122,6 +2242,22 @@ class EyeDestroyerGame {
           this.autosaveRun();
         });
       },
+      onRequestAltarReroll: (machine) => {
+        this.input.clearTransient();
+        this.sound.playUiClick();
+        this.sound.setMusicMuffled(true);
+        this.overlay.openAltarRerollModal(this.player, machine, (slotIndex) => {
+          const rerollCtx = this.buildCombatContext();
+          if (completeAltarReroll(rerollCtx, machine, slotIndex)) {
+            this.hitStop = rerollCtx.hitStop;
+            this.shake = Math.max(this.shake, rerollCtx.shake);
+            this.banner = rerollCtx.banner;
+            this.kills = rerollCtx.kills;
+          }
+          snapTentaclesToPlayer(this.tentacles, this.player.x, this.player.y);
+          this.autosaveRun();
+        });
+      },
       onTalkNpc: (npc) => {
         const def = UNDERDARK_NPCS[npc.id];
         if (!def) return;
@@ -2155,8 +2291,10 @@ class EyeDestroyerGame {
       },
       onOpenShellGame: (machine) => {
         const cost = machine.costTeeth ?? 10;
-        if (this.player.teeth < cost) return;
+        if (machine.usesLeft <= 0 || this.player.teeth < cost) return;
         this.player.teeth -= cost;
+        const roundNum = (machine.playsUsed ?? 0) + 1;
+        machine.playsUsed = roundNum;
         machine.usesLeft = Math.max(0, machine.usesLeft - 1);
         this.input.clearTransient();
         this.sound.playUiClick();
@@ -2165,12 +2303,13 @@ class EyeDestroyerGame {
           cost,
           (won) => {
             const cCtx = this.buildCombatContext();
-            const res = resolveShellGameResult(cCtx, machine, won);
+            const res = resolveShellGameResult(cCtx, machine, won, roundNum);
             this.banner = cCtx.banner;
             this.shake = Math.max(this.shake, cCtx.shake);
             return res;
           },
           () => this.autosaveRun(),
+          roundNum,
         );
       },
       onOpenFortuneWheel: (machine) => {
@@ -2196,8 +2335,10 @@ class EyeDestroyerGame {
       },
       onOpenArcadeCabinet: (machine) => {
         const cost = machine.costTeeth ?? 8;
-        if (this.player.teeth < cost || !machine.cabinetGame) return;
+        if (machine.usesLeft <= 0 || this.player.teeth < cost || !machine.cabinetGame) return;
         this.player.teeth -= cost;
+        machine.usesLeft = Math.max(0, machine.usesLeft - 1);
+        machine.playsUsed = (machine.playsUsed ?? 0) + 1;
         this.input.clearTransient();
         this.sound.playUiClick();
         this.sound.setMusicMuffled(true);
@@ -2205,22 +2346,22 @@ class EyeDestroyerGame {
           machine.cabinetGame,
           this.sound,
           (result) => {
-            this.player.arcadeTickets = (this.player.arcadeTickets ?? 0) + result.ticketsEarned;
-            this.particles.spawnText(
-              machine.x,
-              machine.y - 24,
-              `+${result.ticketsEarned} TICKETS!`,
-              '#6ef0d4',
-              1.1,
-            );
+            const cCtx = this.buildCombatContext();
+            const award = awardArcadeCabinetResult(cCtx, machine, result.ticketsEarned);
+            this.banner = cCtx.banner;
+            this.shake = Math.max(this.shake, cCtx.shake);
+            return award;
           },
           () => this.autosaveRun(),
           {
             costTeeth: cost,
-            canAffordReplay: () => this.player.teeth >= cost,
+            playsLeft: () => machine.usesLeft,
+            canAffordReplay: () => machine.usesLeft > 0 && this.player.teeth >= cost,
             onPayReplay: () => {
-              if (this.player.teeth < cost) return false;
+              if (machine.usesLeft <= 0 || this.player.teeth < cost) return false;
               this.player.teeth -= cost;
+              machine.usesLeft = Math.max(0, machine.usesLeft - 1);
+              machine.playsUsed = (machine.playsUsed ?? 0) + 1;
               return true;
             },
           },
@@ -2274,8 +2415,10 @@ class EyeDestroyerGame {
       if (liveBoss) {
         track = liveBoss.kind === 'boss_xanathos' ? 'final_boss' : 'boss';
         bossEnraged = liveBoss.phase >= 2;
-      } else if (this.currentRoom.type === 'hero_party' && liveHero) {
+      } else if ((this.currentRoom.type === 'hero_party' || this.currentRoom.type === 'secret_combat') && liveHero) {
         track = 'hero_party';
+      } else if (this.currentRoom.type === 'secret_combat' && inCombat) {
+        track = 'boss';
       } else {
         track = getBiome(this.floor.level, this.player.variantId, this.floor.secretFloorId).musicTrack;
       }
@@ -2288,7 +2431,8 @@ class EyeDestroyerGame {
         this.currentRoom.type === 'reliquary' ||
         this.currentRoom.type === 'casino' ||
         this.currentRoom.type === 'arcade' ||
-        this.currentRoom.type === 'treasury'
+        this.currentRoom.type === 'treasury' ||
+        this.currentRoom.type === 'secret'
       ) {
         mood = 'sanctum';
       }
@@ -2327,6 +2471,21 @@ class EyeDestroyerGame {
       return;
     }
 
+    // Poll spatial Gamepad UI navigation on menus, title screens, and modals!
+    const menuActive = this.screen !== 'playing' || this.overlay.isAnyModalOpen();
+    this.gamepadNav.update(
+      dt,
+      menuActive,
+      this.settings.gamepad.enabled,
+      this.overlay.isRebinding(),
+      () => this.sound.playUiClick(),
+      () => {
+        if (this.overlay.isAnyModalOpen()) {
+          this.overlay.closeTopModalForGamepad();
+        }
+      },
+    );
+
     // Gentle idle animation on title screen / soundtrack studio
     if (this.screen !== 'playing') {
       if (this.screen !== 'music_studio') {
@@ -2359,6 +2518,9 @@ class EyeDestroyerGame {
 
     if (this.introSkipPauseGuard > 0) {
       this.introSkipPauseGuard = Math.max(0, this.introSkipPauseGuard - dt);
+    }
+    if (this.pactExitGraceTimer > 0) {
+      this.pactExitGraceTimer = Math.max(0, this.pactExitGraceTimer - dt);
     }
 
     if (input.pauseTogglePressed && this.introSkipPauseGuard <= 0) {
@@ -2448,7 +2610,11 @@ class EyeDestroyerGame {
     const combatCtx = this.buildCombatContext();
 
     if (input.dashPressed) {
+      const prevDashCharges = this.player.dashCharges;
       triggerPlayerDash(combatCtx, input.moveX, input.moveY);
+      if (this.player.dashCharges < prevDashCharges || this.player.dashTimer > 0) {
+        this.input.triggerRumble(70, 0.28, 0.18);
+      }
     }
 
     const { steppedSpikes, touchedBrazier } = updatePlayerMovement(this.player, input, this.currentRoom, dt);
@@ -2456,14 +2622,20 @@ class EyeDestroyerGame {
 
     if (steppedSpikes) {
       hitPlayer(combatCtx, 1);
+      this.input.triggerRumble(140, 0.4, 0.65);
     } else if (touchedBrazier) {
       hitPlayer(combatCtx, 1);
+      this.input.triggerRumble(140, 0.4, 0.65);
       this.particles.spawnBurst(this.player.x, this.player.y, 10, '#ff8533', 28, 90, 0.14, 0.34, 2);
       this.particles.spawnText(this.player.x, this.player.y - 16, 'SCORCHED!', '#ffaa44', 0.65);
     }
 
     if (input.centralEyePressed) {
+      const prevCentralActive = this.player.centralActiveTimer;
       activateCentralEye(combatCtx);
+      if (this.player.centralActiveTimer > prevCentralActive) {
+        this.input.triggerRumble(190, 0.5, 0.72);
+      }
     }
 
     if (input.useScrollPressed) {
@@ -2552,6 +2724,11 @@ class EyeDestroyerGame {
       showItemTooltips: this.settings.showItemTooltips,
       hostileOutlines: this.settings.hostileOutlines,
       playerShotOpacity: this.settings.playerShotOpacity / 100,
+      controlPrompts: buildControlPrompts(
+        this.settings,
+        this.input.getActiveDevice(),
+        this.input.getDetectedGlyphFamily(),
+      ),
     });
   }
 

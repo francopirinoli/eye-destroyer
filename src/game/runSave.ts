@@ -1,13 +1,14 @@
 import { evaluateSynergies } from '../content/eyes';
 import { VARIANT_BY_ID } from '../content/variants';
 import { SeededRNG } from '../engine/rng';
-import { LootPoolState } from './dungeon';
+import { LootPoolState, promoteBarrelsInRoom } from './dungeon';
 import {
   BeholderVariantId,
   CentralLensId,
   EyeId,
   FloorData,
   PlayerState,
+  ROOM_ENTRY_SPAWN_DELAY,
   ROOM_INNER_H,
   ROOM_INNER_W,
   ROOM_OFFSET_X,
@@ -219,7 +220,8 @@ export function deserializeActiveRun(raw: SerializedRunSave | null | undefined):
           e.hp = e.maxHp;
           e.vx = 0;
           e.vy = 0;
-          e.spawnTimer = 0.65;
+          e.spawnTimer = ROOM_ENTRY_SPAWN_DELAY;
+          e.spawnMaxTimer = ROOM_ENTRY_SPAWN_DELAY;
           e.telegraphTimer = 0;
           e.beamActiveTimer = 0;
           e.submergeTimer = 0;
@@ -255,6 +257,7 @@ export function deserializeActiveRun(raw: SerializedRunSave | null | undefined):
         }
       }
     }
+    promoteBarrelsInRoom(restoredRoom);
     rooms.set(key, restoredRoom);
   }
 

@@ -21,6 +21,8 @@ const SPECIAL_INTERIOR_TYPES = new Set<RoomType>([
   'altar',
   'reliquary',
   'pact',
+  'secret',
+  'secret_combat',
 ]);
 
 export function hasCustomSpecialInterior(type: RoomType): boolean {
@@ -465,10 +467,157 @@ export function drawSpecialRoomFloorInterior(
     }
     ctx.restore();
 
+    // Crimson-violet velvet runner carpet leading smoothly from the ritual circle to the South Return Archway!
+    const runTop = Math.round(cy + 62);
+    const runH = Math.max(12, oy + ih - runTop);
+    px(ctx, cx - 18, runTop, 36, runH, INK);
+    px(ctx, cx - 16, runTop, 32, runH, '#421032');
+    px(ctx, cx - 13, runTop, 26, runH, '#611647');
+    px(ctx, cx - 15, runTop, 1, runH, '#d482e8');
+    px(ctx, cx + 14, runTop, 1, runH, '#d482e8');
+    for (let ry = runTop + 6; ry < oy + ih - 4; ry += 10) {
+      px(ctx, cx - 4, ry, 2, 1, '#f0a6ff');
+      px(ctx, cx + 2, ry, 2, 1, '#f0a6ff');
+      px(ctx, cx - 2, ry + 1, 4, 1, '#ff7be8');
+      px(ctx, cx - 1, ry + 2, 2, 1, '#ffd6ff');
+    }
+
     drawCandleGlow(ctx, ox + 32, oy + 30, time, '#ff6be0', '224, 60, 180');
     drawCandleGlow(ctx, ox + iw - 32, oy + 30, time + 1.3, '#ff6be0', '224, 60, 180');
     drawCandleGlow(ctx, ox + 32, oy + ih - 24, time + 2.6, '#ff6be0', '224, 60, 180');
     drawCandleGlow(ctx, ox + iw - 32, oy + ih - 24, time + 3.9, '#ff6be0', '224, 60, 180');
+    return;
+  }
+
+  // 8. SECRET TREASURE VAULT — Hidden Smuggler Sanctum with Archetype Floor Inlay!
+  if (room.type === 'secret') {
+    const v = room.secretVaultVariant ?? 'gilded_cache';
+    for (let y = 0; y < ih; y += 16) {
+      for (let x = 0; x < iw; x += 16) {
+        const alt = ((x >> 4) + (y >> 4)) % 2 === 0;
+        const base =
+          v === 'smuggler_pantry'
+            ? alt
+              ? '#241a15'
+              : '#1d1410'
+            : v === 'arcade_alcove'
+              ? alt
+                ? '#14172b'
+                : '#101224'
+              : alt
+                ? '#1c152b'
+                : '#161024';
+        px(ctx, ox + x, oy + y, 16, 16, base);
+        px(ctx, ox + x, oy + y, 16, 1, 'rgba(210, 175, 255, 0.05)');
+      }
+    }
+    // Recessed brass-rimmed inner border
+    ctx.strokeStyle = v === 'arcade_alcove' ? '#2c7d85' : '#6e5294';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(ox + 10.5, oy + 10.5, iw - 21, ih - 21);
+
+    // Centerpiece rug / inlay per archetype
+    if (v === 'gilded_cache') {
+      px(ctx, cx - 56, cy - 34, 112, 68, INK);
+      px(ctx, cx - 54, cy - 32, 108, 64, '#2a1a42');
+      ctx.strokeStyle = '#d4a64a';
+      ctx.strokeRect(cx - 52.5, cy - 30.5, 105, 61);
+      drawGoldMound(ctx, ox + 54, oy + ih - 26, time, 11);
+      drawGoldMound(ctx, ox + iw - 54, oy + ih - 26, time, 27);
+    } else if (v === 'arcade_alcove') {
+      px(ctx, cx - 58, cy - 34, 116, 68, '#0c0d1f');
+      ctx.strokeStyle = '#6ef0d4';
+      ctx.strokeRect(cx - 57.5, cy - 33.5, 115, 67);
+      ctx.strokeStyle = '#ff6be0';
+      ctx.strokeRect(cx - 53.5, cy - 29.5, 107, 59);
+    } else if (v === 'slot_parlor') {
+      px(ctx, cx - 58, cy - 34, 116, 68, INK);
+      px(ctx, cx - 56, cy - 32, 112, 64, '#471227');
+      ctx.strokeStyle = '#f2c249';
+      ctx.strokeRect(cx - 54.5, cy - 30.5, 109, 61);
+    } else if (v === 'smuggler_pantry') {
+      // Warm cellar wooden plank mat under the Feast Pedestal
+      px(ctx, cx - 54, cy - 34, 108, 68, INK);
+      for (let py = -32; py < 32; py += 8) {
+        px(ctx, cx - 52, cy + py, 104, 7, py % 16 === 0 ? '#4d3320' : '#402919');
+      }
+      ctx.strokeStyle = '#b88644';
+      ctx.strokeRect(cx - 52.5, cy - 32.5, 105, 65);
+    } else if (v === 'alchemist_stash') {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(130, 235, 255, 0.45)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(cx, cy + 4, 52, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(210, 150, 255, 0.35)';
+      ctx.beginPath();
+      ctx.arc(cx, cy + 4, 38, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    } else if (v === 'forgotten_forge') {
+      // Smoldering ember floor grate beneath the discounted Forge/Crucible
+      px(ctx, cx - 44, cy - 32, 88, 64, INK);
+      px(ctx, cx - 42, cy - 30, 84, 60, '#291518');
+      const glow = 0.45 + 0.25 * Math.sin(time * 4.5);
+      ctx.fillStyle = `rgba(255, 118, 42, ${glow})`;
+      ctx.fillRect(cx - 38, cy - 26, 76, 52);
+      for (let gx = cx - 34; gx <= cx + 34; gx += 8) {
+        px(ctx, gx, cy - 28, 3, 56, '#231e2b');
+      }
+    }
+
+    drawCandleGlow(ctx, ox + 28, oy + 26, time, '#ffe066', '255, 196, 82');
+    drawCandleGlow(ctx, ox + iw - 28, oy + 26, time + 1.1, '#ffe066', '255, 196, 82');
+    drawCandleGlow(ctx, ox + 28, oy + ih - 22, time + 2.2, '#d896ff', '196, 118, 255');
+    drawCandleGlow(ctx, ox + iw - 28, oy + ih - 22, time + 3.3, '#d896ff', '196, 118, 255');
+    return;
+  }
+
+  // 9. HIDDEN COMBAT MINIBOSS DEN — Blood-Etched Pit-Fighting Arena!
+  if (room.type === 'secret_combat') {
+    for (let y = 0; y < ih; y += 16) {
+      for (let x = 0; x < iw; x += 16) {
+        const alt = ((x >> 4) + (y >> 4)) % 2 === 0;
+        px(ctx, ox + x, oy + y, 16, 16, alt ? '#1f1218' : '#180d12');
+        px(ctx, ox + x, oy + y, 16, 1, 'rgba(255, 92, 114, 0.06)');
+      }
+    }
+    // Scorched dark-iron octagonal pit ring + glowing crimson runes
+    ctx.save();
+    const pulse = 0.42 + 0.16 * Math.sin(time * 4.2);
+    ctx.strokeStyle = `rgba(255, 78, 98, ${pulse})`;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 74, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(255, 210, 102, 0.25)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 56, 0, Math.PI * 2);
+    ctx.stroke();
+    // Crossed arena sightlines
+    ctx.strokeStyle = 'rgba(180, 42, 62, 0.28)';
+    for (let k = 0; k < 4; k++) {
+      const a = (k * Math.PI) / 4;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(a) * 18, cy + Math.sin(a) * 18);
+      ctx.lineTo(cx + Math.cos(a) * 72, cy + Math.sin(a) * 72);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // Central brass skull medallion inlay
+    px(ctx, cx - 7, cy - 7, 14, 14, INK);
+    px(ctx, cx - 6, cy - 6, 12, 10, '#4f202c');
+    px(ctx, cx - 4, cy - 4, 8, 6, '#9e3b4a');
+    px(ctx, cx - 3, cy - 2, 2, 2, '#ff6e7c');
+    px(ctx, cx + 1, cy - 2, 2, 2, '#ff6e7c');
+
+    drawCandleGlow(ctx, ox + 26, oy + 26, time, '#ff6e7c', '255, 72, 96');
+    drawCandleGlow(ctx, ox + iw - 26, oy + 26, time + 0.9, '#ff6e7c', '255, 72, 96');
+    drawCandleGlow(ctx, ox + 26, oy + ih - 22, time + 1.8, '#ff6e7c', '255, 72, 96');
+    drawCandleGlow(ctx, ox + iw - 26, oy + ih - 22, time + 2.7, '#ff6e7c', '255, 72, 96');
   }
 }
 
@@ -615,6 +764,47 @@ export function drawSpecialRoomWallDecor(
       // Glowing violet spider-eye sigil
       px(ctx, sx + 6, wy + 8, 4, 4, '#e07aff');
       px(ctx, sx + 7, wy + 9, 2, 2, '#ffffff');
+    }
+    return;
+  }
+
+  if (room.type === 'secret') {
+    const labelMap: Record<NonNullable<RoomData['secretVaultVariant']>, { left: string; right: string; col: string }> = {
+      gilded_cache: { left: 'SECRET', right: 'VAULT', col: '#ffd54f' },
+      arcade_alcove: { left: 'HIDDEN', right: 'ARCADE', col: '#6ef0d4' },
+      slot_parlor: { left: 'SECRET', right: 'SLOTS', col: '#ff8ad8' },
+      smuggler_pantry: { left: 'FEAST', right: 'PANTRY', col: '#ffae5c' },
+      alchemist_stash: { left: 'ARCANE', right: 'STASH', col: '#8cf0ff' },
+      forgotten_forge: { left: 'FORGE', right: 'VAULT', col: '#ff8a5c' },
+    };
+    const meta = labelMap[room.secretVaultVariant ?? 'gilded_cache'];
+    for (const [sx, txt] of [
+      [leftSpanX + 10, meta.left],
+      [rightSpanX + 22, meta.right],
+    ] as const) {
+      px(ctx, sx, wy + 3, 66, 15, INK);
+      px(ctx, sx + 1, wy + 4, 64, 13, '#1e1630');
+      ctx.strokeStyle = meta.col;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(sx + 1.5, wy + 4.5, 63, 12);
+      drawPixelText(ctx, txt, sx + 33, wy + 7, meta.col, 1, 'center');
+    }
+    return;
+  }
+
+  if (room.type === 'secret_combat') {
+    // Iron-Barred Pit Arena Warning Plaques!
+    const blink = Math.floor(time * 4) % 2 === 0;
+    for (const [sx, txt] of [
+      [leftSpanX + 8, 'HIDDEN'],
+      [rightSpanX + 20, 'GAUNTLET'],
+    ] as const) {
+      px(ctx, sx, wy + 3, 72, 15, INK);
+      px(ctx, sx + 1, wy + 4, 70, 13, '#2b0f18');
+      ctx.strokeStyle = blink ? '#ff596c' : '#9e283b';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(sx + 1.5, wy + 4.5, 69, 12);
+      drawPixelText(ctx, txt, sx + 36, wy + 7, '#ff9aa6', 1, 'center');
     }
   }
 }

@@ -53,6 +53,7 @@ export interface CombatContext {
   onEnterSecretFloor?: (secretId: SecretFloorId) => void;
   onTeleportBlink: () => void;
   onRequestEyeSwap?: (pedestal: Pedestal) => void;
+  onRequestAltarReroll?: (machine: AltarMachine) => void;
   onTalkNpc?: (npc: RoomNpc) => void;
   onOpenShellGame?: (machine: AltarMachine) => void;
   onOpenFortuneWheel?: (machine: AltarMachine) => void;

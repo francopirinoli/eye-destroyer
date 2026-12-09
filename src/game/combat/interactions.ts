@@ -22,7 +22,7 @@ import {
   replaceEyeInSlot,
   reportWheelProgression,
 } from '../beholder';
-import { spinOcularSlot } from '../casino';
+import { spinOcularSlot, tickSlotMachines } from '../casino';
 import { snapTentaclesToPlayer } from '../tentacles';
 import {
   getFloorEnemyPool,
@@ -38,6 +38,7 @@ import {
 } from '../dungeon';
 import { progression } from '../progression';
 import {
+  AltarMachine,
   CentralLensId,
   EyeId,
   MAX_FLOOR_LEVEL,
@@ -82,10 +83,11 @@ export function updateRoomHazardsAndArena(ctx: CombatContext, dt: number): void 
   const room = ctx.room;
   room.hazardClock += dt;
 
-  // Cooldown altar machines
+  // Cooldown altar machines & tick Ocular Slot Machine reel animations (payout strictly after all 3 reels lock!)
   for (const m of room.machines) {
     m.cooldown = Math.max(0, m.cooldown - dt);
   }
+  tickSlotMachines(ctx, dt);
 
   // Active Gaze Challenge Arena wave delay countdown
   if (room.arena && room.arena.active && room.arena.waveDelayTimer > 0) {
@@ -469,6 +471,61 @@ export function checkRoomClear(ctx: CombatContext): void {
         ? `${ctx.room.heroPartyName ?? 'SQUAD'} SLAIN · 2+ SEALS READY FOR GUILDHALL!`
         : `${ctx.room.heroPartyName ?? 'SQUAD'} SLAIN · GUILD SEAL #${ctx.player.guildSeals} CLAIMED (NEED 2)`;
     showBanner(ctx, 'HERO PARTY VANQUISHED!', sealSub, '#ffe066', 3.4);
+  } else if (ctx.room.type === 'secret_combat') {
+    const cx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
+    const cy = ROOM_OFFSET_Y + ROOM_INNER_H / 2;
+    const variant = ctx.room.secretCombatVariant ?? 'apex_miniboss';
+    ctx.sound.playPickup(true);
+    ctx.particles.spawnShockwave(cx, cy, 92, '#ff6373', 0.42);
+    ctx.particles.spawnBurst(cx, cy, 30, '#ffe066', 35, 135, 0.25, 0.65, 3);
+
+    if (variant === 'apex_miniboss') {
+      ctx.room.pedestals.push(
+        makePedestal(cx, cy - 6, 'relic', pickRelicFromPool(ctx.rng, ctx.lootPool, false), undefined, undefined, ctx.rng),
+      );
+      ctx.room.pickups.push(
+        makePickup('tooth_pile', cx - 34, cy + 32, -10, 8, undefined, undefined, ctx.rng),
+        makePickup('tooth_pile', cx + 34, cy + 32, 10, 8, undefined, undefined, ctx.rng),
+        makePickup('half_heart', cx, cy + 44, 0, 12, undefined, undefined, ctx.rng),
+      );
+      showBanner(ctx, 'APEX MINIBOSS SLAIN!', 'ELITE RELIC & HOARD UNSEALED', '#ffe066', 3.2);
+    } else if (variant === 'rogue_champion') {
+      ctx.player.guildSeals = (ctx.player.guildSeals ?? 0) + 1;
+      if (ctx.rng.chance(0.45)) {
+        ctx.room.pedestals.push(
+          makePedestal(cx, cy - 6, 'eye', pickEyeFromPool(ctx.rng, ctx.lootPool, true), undefined, undefined, ctx.rng),
+        );
+      } else {
+        ctx.room.pedestals.push(
+          makePedestal(cx, cy - 6, 'relic', pickRelicFromPool(ctx.rng, ctx.lootPool, false), undefined, undefined, ctx.rng),
+        );
+      }
+      ctx.room.pickups.push(makePickup('tooth_pile', cx, cy + 34, 0, 10, undefined, undefined, ctx.rng));
+      ctx.particles.spawnText(cx, cy - 28, `+1 GUILD SEAL (${ctx.player.guildSeals}/2)!`, '#ffe066', 1.4);
+      showBanner(
+        ctx,
+        'BOUNTY CHAMPION VANQUISHED!',
+        `+1 GUILD SEAL (${ctx.player.guildSeals}/2) & CHAMPION SPOILS`,
+        '#78b4ff',
+        3.3,
+      );
+    } else if (variant === 'mimic_nest') {
+      ctx.room.pickups.push(
+        makePickup('scroll', cx - 36, cy + 28, -12, 6, undefined, pickScrollFromPool(ctx.rng), ctx.rng),
+        makePickup('astral_heart', cx + 36, cy + 28, 12, 6, undefined, undefined, ctx.rng),
+        makePickup('tooth_pile', cx, cy + 40, 0, 10, undefined, undefined, ctx.rng),
+      );
+      showBanner(ctx, 'MIMIC BROOD EXTERMINATED!', 'GENUINE GILDED CHEST & BONUS SPOILS CLAIMABLE', '#ffd54f', 3.2);
+    } else {
+      ctx.room.pedestals.push(
+        makePedestal(cx, cy - 6, 'eye', pickEyeFromPool(ctx.rng, ctx.lootPool, true), undefined, undefined, ctx.rng),
+      );
+      ctx.room.pickups.push(
+        makePickup('tooth', cx - 26, cy + 34, -8, 8, undefined, undefined, ctx.rng),
+        makePickup('tooth', cx + 26, cy + 34, 8, 8, undefined, undefined, ctx.rng),
+      );
+      showBanner(ctx, 'CURSED RELIQUARY CLEARED!', 'FREE OCULAR STALK UNSEALED', '#d699ff', 3.2);
+    }
   } else if (ctx.room.type === 'combat') {
     const dropChance = Math.min(0.46, 0.3 + ctx.player.stats.luck * 0.014);
     if (ctx.rng.chance(dropChance)) {
@@ -986,24 +1043,12 @@ export function interactRoomFeature(ctx: CombatContext): boolean {
       const filledIndices = p.slots.map((s, idx) => (s ? idx : -1)).filter((idx) => idx !== -1);
       if (filledIndices.length === 0) return true;
 
-      p.teeth -= cost;
-      m.usesLeft -= 1;
-      m.cooldown = 0.5;
-      const targetSlot = ctx.rng.pick(filledIndices);
-      const oldEye = p.slots[targetSlot]!;
-      const newEyeId = pickEyeFromPool(ctx.rng, ctx.lootPool, true);
-      p.slots[targetSlot] = {
-        ...oldEye,
-        id: newEyeId,
-        graftFlash: 1.2,
-      };
-      p.synergies = evaluateSynergies(p.slots, p.crossWheelSynergies);
-      progression.recordEvent({ type: 'altar_used' });
-      reportWheelProgression(p);
-      ctx.sound.playAltarUse('reroll');
-      ctx.particles.spawnShockwave(m.x, m.y, 44, '#c77dff', 0.3);
-      const def = EYE_DEFINITIONS[newEyeId];
-      showBanner(ctx, `TRANSMUTED: ${def.name}`, `SLOT ${targetSlot + 1} REFORGED`, def.color, 2.5, 'eye', newEyeId);
+      if (ctx.onRequestAltarReroll) {
+        ctx.onRequestAltarReroll(m);
+        return true;
+      }
+      // Headless / audit fallback when no UI picker modal is attached
+      completeAltarReroll(ctx, m, ctx.rng.pick(filledIndices));
       return true;
     }
 
@@ -1267,6 +1312,15 @@ export function useHeldScroll(ctx: CombatContext): boolean {
           }
         }
       }
+      if (ctx.room.barrels && ctx.room.barrels.length > 0) {
+        for (const bar of ctx.room.barrels) {
+          if (ctx.rng.chance(0.7)) {
+            ctx.room.pickups.push(makePickup('tooth', bar.x, bar.y, 0, 0, undefined, undefined, ctx.rng));
+          }
+          ctx.particles.spawnBurst(bar.x, bar.y, 8, '#ffe066', 25, 80, 0.2, 0.4, 2);
+        }
+        ctx.room.barrels = [];
+      }
       break;
     }
     case 'scroll_forge': {
@@ -1371,6 +1425,18 @@ export function useHeldScroll(ctx: CombatContext): boolean {
             }
           }
         }
+      }
+      if (ctx.room.barrels && ctx.room.barrels.length > 0) {
+        for (const bar of ctx.room.barrels) {
+          crumbled++;
+          ctx.particles.spawnBurst(bar.x, bar.y, 8, '#ff8547', 25, 85, 0.16, 0.38, 2);
+          if (ctx.rng.chance(0.72)) {
+            const roll = ctx.rng.next();
+            const kind = roll < 0.36 ? 'tooth' : roll < 0.68 ? 'half_heart' : roll < 0.88 ? 'charge_mote' : 'red_heart';
+            ctx.room.pickups.push(makePickup(kind, bar.x, bar.y, ctx.rng.range(-18, 18), ctx.rng.range(-18, 18), undefined, undefined, ctx.rng));
+          }
+        }
+        ctx.room.barrels = [];
       }
       if (crumbled === 0) {
         // Always conjure 2 tasty morsels if the chamber had no rocks/urns!
@@ -1897,5 +1963,62 @@ export function completeEyeSocketSwap(ctx: CombatContext, ped: Pedestal, slotInd
     ? `${def.archetype} · ${replacedName} LEFT ON PEDESTAL`
     : `${def.archetype} · ${p.synergies.length} SYNERGY ACTIVE`;
   showBanner(ctx, res.title, sub, def.color, 3.0, 'eye', incomingEyeId);
+  return true;
+}
+
+/**
+ * Completes a targeted Reroll Crucible transmutation on the exact Eye Stalk socket chosen by the player.
+ * Guarantees a fresh different Eye Stalk while preserving the chosen stalk's Tier (T1/T2/T3).
+ */
+export function completeAltarReroll(
+  ctx: CombatContext,
+  machine: AltarMachine,
+  slotIndex: number,
+): boolean {
+  if (machine.kind !== 'reroll' || machine.usesLeft <= 0) return false;
+  const p = ctx.player;
+  const cost = machine.costTeeth ?? 7;
+  if (p.teeth < cost) {
+    ctx.sound.playHit(false);
+    ctx.particles.spawnText(machine.x, machine.y - 18, `NEED ${cost} TEETH`, '#ff7878', 0.8);
+    return false;
+  }
+  const idx = clamp(Math.floor(slotIndex), 0, 7);
+  const oldEye = p.slots[idx];
+  if (!oldEye) return false;
+
+  let newEyeId = pickEyeFromPool(ctx.rng, ctx.lootPool, true);
+  for (let tries = 0; tries < 6 && newEyeId === oldEye.id; tries++) {
+    newEyeId = pickEyeFromPool(ctx.rng, ctx.lootPool, false);
+  }
+
+  p.teeth -= cost;
+  machine.usesLeft -= 1;
+  machine.cooldown = 0.5;
+  p.slots[idx] = {
+    ...oldEye,
+    id: newEyeId,
+    graftFlash: 1.35,
+  };
+  p.synergies = evaluateSynergies(p.slots, p.crossWheelSynergies);
+  progression.recordEvent({ type: 'altar_used' });
+  reportWheelProgression(p);
+
+  const oldDef = EYE_DEFINITIONS[oldEye.id];
+  const def = EYE_DEFINITIONS[newEyeId];
+  ctx.sound.playAltarUse('reroll');
+  ctx.shake = Math.max(ctx.shake, 3.5);
+  ctx.particles.spawnShockwave(machine.x, machine.y, 48, '#c77dff', 0.32);
+  ctx.particles.spawnBurst(p.x, p.y - 6, 18, def.color, 28, 100, 0.2, 0.48, 2);
+  const displayName = oldEye.tier >= 2 ? `${def.tierNames[oldEye.tier - 1]} (T${oldEye.tier})` : def.name;
+  showBanner(
+    ctx,
+    `TRANSMUTED: ${displayName}`,
+    `STALK ${idx + 1} REFORGED FROM ${oldDef.name.toUpperCase()}`,
+    def.color,
+    2.7,
+    'eye',
+    newEyeId,
+  );
   return true;
 }

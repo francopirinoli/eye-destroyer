@@ -14,6 +14,7 @@ import { ALL_SCROLL_IDS, CURSE_LABELS, SCROLL_DEFINITIONS } from '../content/scr
 import { COMPLETION_MARK_DEFS, getUnlockForReward, UNLOCK_DEFINITIONS, UnlockCategory } from '../content/unlocks';
 import { BEHOLDER_VARIANTS, VARIANT_BY_ID } from '../content/variants';
 import { ALL_MUSIC_TRACK_IDS, MusicPlaybackInfo, MusicTrackId, SoundEngine, TRACK_ROLES, TRACK_TITLES } from '../engine/audio';
+import { getActiveStandardGamepad } from '../engine/input';
 import { SeededRNG } from '../engine/rng';
 import { ArcadeGameResult } from './arcadeMinigames';
 import { ArcadePrizeId } from './casino';
@@ -29,7 +30,27 @@ import {
 } from './beholder';
 import { progression } from './progression';
 import { getSavedRunSummary } from './runSave';
-import { DEFAULT_SETTINGS, GameSettings } from './settings';
+import {
+  BINDABLE_ACTION_META,
+  BindableAction,
+  cloneGamepadSettings,
+  cloneKeybinds,
+  cloneSettings,
+  DEFAULT_GAMEPAD_SETTINGS,
+  DEFAULT_KEYBINDS,
+  DEFAULT_SETTINGS,
+  formatGamepadButton,
+  formatKeyCode,
+  GAMEPAD_ACTION_META,
+  GamepadAction,
+  GamepadAimMode,
+  GamepadGlyphFamily,
+  GamepadGlyphPreference,
+  GameSettings,
+  rebindGamepadAction,
+  rebindKeyAction,
+  resolveGlyphFamily,
+} from './settings';
 import {
   mountArcadeCabinetModal,
   mountDonationCofferModal,
@@ -64,9 +85,13 @@ export interface OverlayCallbacks {
   getComposedSections: (trackId: MusicTrackId) => { id: string; label: string; bars: number; startBar: number }[];
   isComposedTrack: (trackId: MusicTrackId) => boolean;
   getAudioStatus: () => { muted: boolean; musicEnabled: boolean; trackTitle: string };
+  getGamepadInfo?: () => { connected: boolean; name: string | null; family: GamepadGlyphFamily };
+  onTestRumble?: () => void;
+  onRebindStateChanged?: (listening: boolean) => void;
 }
 
 type CodexTab = 'eyes' | 'relics' | 'synergies' | 'lenses' | 'bestiary' | 'secrets';
+type OptionsTab = 'audio_video' | 'keyboard' | 'gamepad' | 'save';
 type BestiaryFilter = 'all' | 'bosses' | 'anchors' | 'depths14' | 'depths58' | 'heroes';
 
 const bestiarySpriteUrlCache = new Map<EnemyKind, string>();
@@ -168,11 +193,17 @@ export class OverlayUI {
   private activeKills = 0;
   private activeSeed = '';
   private codexTab: CodexTab = 'eyes';
+  private codexSearchQuery = '';
   private bestiaryFilter: BestiaryFilter = 'all';
   private secretsFilter: 'all' | UnlockCategory = 'all';
   private resetConfirmArmed = false;
   private onRefreshTitleView: (() => void) | null = null;
   private wheelTab: 'build' | 'recipes' = 'build';
+  private optionsTab: OptionsTab = 'audio_video';
+  private listeningKeyBind: { action: BindableAction; slot: 0 | 1 } | null = null;
+  private listeningGpBind: GamepadAction | null = null;
+  private rebindKeyHandler: ((e: KeyboardEvent) => void) | null = null;
+  private rebindGpRafId = 0;
   private returnToPauseAfterSubdialog = false;
 
   // Track ARIA-owned toggletip triggers for capturing `toggle` sync
@@ -181,7 +212,7 @@ export class OverlayUI {
 
   constructor(root: HTMLElement, initialSettings: GameSettings, callbacks: OverlayCallbacks) {
     this.root = root;
-    this.settings = { ...initialSettings };
+    this.settings = cloneSettings(initialSettings);
     this.callbacks = callbacks;
 
     this.wheelDialog = this.createRpgDialog('ocular-wheel-dialog', 'wheel-dialog-title', 'rpg-dialog ocular-dialog rpg-scroll');
@@ -570,7 +601,7 @@ export class OverlayUI {
                   <span class="mm-logo-line">EYE</span>
                   <span class="mm-logo-line">DESTROYER</span>
                 </h1>
-                <p class="mm-byline">A game by <strong>Beholdr</strong> <span class="mm-version-pill">v4.0</span></p>
+                <p class="mm-byline">A game by <strong>Beholdr</strong> <span class="mm-version-pill">v4.1</span></p>
               </header>
 
               <nav class="main-menu-nav" aria-label="Main Menu">
@@ -999,18 +1030,27 @@ export class OverlayUI {
         currentSeed = seedInput.value.trim();
       });
 
-      const selectVariantById = (nextId: BeholderVariantId) => {
+      const selectVariantById = (nextId: BeholderVariantId, keepCrestFocus = false) => {
         this.selectedVariant = nextId;
         this.callbacks.onPreviewVariant(nextId);
         renderView();
         this.titleBeholder?.setVariant(nextId, true);
+        if (keepCrestFocus) {
+          const crest = host.querySelector<HTMLButtonElement>(`.variant-crest[data-variant="${nextId}"]`);
+          if (crest) {
+            crest.focus({ preventScroll: true });
+            if (document.body?.dataset.gpNav === 'true') {
+              crest.classList.add('gp-focused');
+            }
+          }
+        }
       };
 
       host.querySelectorAll<HTMLButtonElement>('.variant-crest').forEach((btn) => {
         btn.addEventListener('click', () => {
           const nextId = btn.dataset.variant as BeholderVariantId;
           if (!nextId) return;
-          selectVariantById(nextId);
+          selectVariantById(nextId, true);
         });
       });
 
@@ -1112,33 +1152,166 @@ export class OverlayUI {
   }
 
   // =========================================================================
-  // 2. OPTIONS MENU DIALOG (Audio Sliders, Display Toggles & Controls Ledger)
+  // 2. OPTIONS MENU DIALOG (4 Tabs: Audio & Video | Keyboard | Gamepad | Save)
   // =========================================================================
-  openOptionsMenu(fromPause = false): void {
+  isRebinding(): boolean {
+    return this.listeningKeyBind !== null || this.listeningGpBind !== null;
+  }
+
+  private cancelRebindListening(): void {
+    const wasListening = this.isRebinding();
+    this.listeningKeyBind = null;
+    this.listeningGpBind = null;
+    if (this.rebindKeyHandler) {
+      window.removeEventListener('keydown', this.rebindKeyHandler, true);
+      this.rebindKeyHandler = null;
+    }
+    if (this.rebindGpRafId) {
+      cancelAnimationFrame(this.rebindGpRafId);
+      this.rebindGpRafId = 0;
+    }
+    if (wasListening) {
+      this.callbacks.onRebindStateChanged?.(false);
+    }
+  }
+
+  closeTopModalForGamepad(): boolean {
+    if (this.isRebinding()) {
+      this.cancelRebindListening();
+      this.renderOptionsContents();
+      return true;
+    }
+    const order = [
+      this.specialDialog,
+      this.npcDialog,
+      this.eyeSwapDialog,
+      this.optionsDialog,
+      this.codexDialog,
+      this.wheelDialog,
+      this.pauseDialog,
+    ];
+    for (const dlg of order) {
+      if (dlg.open) {
+        this.callbacks.onUiClick();
+        void this.closeTopLayer(dlg);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  openOptionsMenu(fromPause = false, initialTab?: OptionsTab): void {
     this.returnToPauseAfterSubdialog = fromPause;
+    if (initialTab) this.optionsTab = initialTab;
+    this.cancelRebindListening();
     if (this.pauseDialog.open) this.pauseDialog.close();
     this.renderOptionsContents();
     if (!this.optionsDialog.open) {
+      this.optionsDialog.addEventListener('close', () => this.cancelRebindListening(), { once: true });
       this.optionsDialog.showModal();
     }
+  }
+
+  private startKeyRebind(action: BindableAction, slot: 0 | 1): void {
+    this.cancelRebindListening();
+    this.listeningKeyBind = { action, slot };
+    this.callbacks.onRebindStateChanged?.(true);
+    this.renderOptionsContents();
+
+    this.rebindKeyHandler = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (e.code === 'Escape') {
+        this.cancelRebindListening();
+        this.renderOptionsContents();
+        return;
+      }
+      const nextCode = e.code === 'Backspace' && slot === 1 ? null : e.code;
+      this.settings = {
+        ...this.settings,
+        keybinds: rebindKeyAction(this.settings.keybinds, action, slot, nextCode),
+      };
+      this.callbacks.onSettingsChanged(cloneSettings(this.settings));
+      this.callbacks.onUiClick();
+      this.cancelRebindListening();
+      this.renderOptionsContents();
+    };
+    window.addEventListener('keydown', this.rebindKeyHandler, true);
+  }
+
+  private startGamepadRebind(action: GamepadAction): void {
+    this.cancelRebindListening();
+    this.listeningGpBind = action;
+    this.callbacks.onRebindStateChanged?.(true);
+    this.renderOptionsContents();
+
+    // Allow Escape on keyboard to cancel controller capture cleanly
+    this.rebindKeyHandler = (e: KeyboardEvent) => {
+      if (e.code === 'Escape') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        this.cancelRebindListening();
+        this.renderOptionsContents();
+      }
+    };
+    window.addEventListener('keydown', this.rebindKeyHandler, true);
+
+    const startPad = getActiveStandardGamepad();
+    const initialPressed = new Set<number>();
+    if (startPad) {
+      startPad.buttons.forEach((b, idx) => {
+        if (b && (b.pressed || b.value > 0.45)) initialPressed.add(idx);
+      });
+    }
+
+    const poll = () => {
+      if (this.listeningGpBind !== action || !this.optionsDialog.open) return;
+      const pad = getActiveStandardGamepad();
+      if (pad) {
+        for (let i = 0; i < Math.min(16, pad.buttons.length); i++) {
+          const b = pad.buttons[i];
+          const down = Boolean(b && (b.pressed || b.value > 0.45));
+          if (!down) {
+            initialPressed.delete(i);
+          } else if (!initialPressed.has(i)) {
+            this.settings = {
+              ...this.settings,
+              gamepad: {
+                ...this.settings.gamepad,
+                bindings: rebindGamepadAction(this.settings.gamepad.bindings, action, i),
+              },
+            };
+            this.callbacks.onSettingsChanged(cloneSettings(this.settings));
+            this.callbacks.onUiClick();
+            this.cancelRebindListening();
+            this.renderOptionsContents();
+            return;
+          }
+        }
+      }
+      this.rebindGpRafId = requestAnimationFrame(poll);
+    };
+    this.rebindGpRafId = requestAnimationFrame(poll);
   }
 
   private renderOptionsContents(): void {
     const s = this.settings;
     const audio = this.callbacks.getAudioStatus();
+    const gpInfo = this.callbacks.getGamepadInfo?.() ?? { connected: false, name: null, family: 'xbox' as GamepadGlyphFamily };
+    const effectiveFamily = resolveGlyphFamily(s.gamepad.glyphStyle, gpInfo.family);
 
-    this.optionsDialog.innerHTML = `
-      <div class="dialog-shell rpg-scroll">
-        <header class="dialog-header">
-          <div>
-            <h1 id="options-dialog-title">GRIMOIRE OF OPTIONS</h1>
-            <p class="dialog-sub">Tune Dungeon-Synth Acoustics, Visual Comfort &amp; Bindings</p>
-          </div>
-          <form method="dialog">
-            <button type="submit" class="rpg-btn" autofocus>CLOSE [ESC]</button>
-          </form>
-        </header>
+    const tabsHtml = `
+      <nav class="options-tabs-bar" role="tablist" aria-label="Options Categories">
+        <button type="button" role="tab" aria-selected="${this.optionsTab === 'audio_video'}" class="options-tab-btn ${this.optionsTab === 'audio_video' ? 'active' : ''}" data-opt-tab="audio_video">AUDIO &amp; VIDEO</button>
+        <button type="button" role="tab" aria-selected="${this.optionsTab === 'keyboard'}" class="options-tab-btn ${this.optionsTab === 'keyboard' ? 'active' : ''}" data-opt-tab="keyboard">KEYBOARD</button>
+        <button type="button" role="tab" aria-selected="${this.optionsTab === 'gamepad'}" class="options-tab-btn ${this.optionsTab === 'gamepad' ? 'active' : ''}" data-opt-tab="gamepad">GAMEPAD ${gpInfo.connected ? '●' : ''}</button>
+        <button type="button" role="tab" aria-selected="${this.optionsTab === 'save'}" class="options-tab-btn ${this.optionsTab === 'save' ? 'active' : ''}" data-opt-tab="save">SAVE &amp; SANDBOX</button>
+      </nav>
+    `;
 
+    let tabBodyHtml = '';
+    if (this.optionsTab === 'audio_video') {
+      tabBodyHtml = `
         <div class="options-grid">
           <section class="options-panel">
             <h2>AUDIO &amp; DUNGEON-SYNTH</h2>
@@ -1174,7 +1347,7 @@ export class OverlayUI {
 
             <div class="audio-quick-btns">
               <button id="opt-test-sfx" type="button" class="rpg-btn tiny">TEST SFX CHIME</button>
-              <button id="opt-toggle-mute" type="button" class="rpg-btn tiny">${audio.muted ? 'UNMUTE ALL [M]' : 'MUTE ALL [M]'}</button>
+              <button id="opt-toggle-mute" type="button" class="rpg-btn tiny">${audio.muted ? 'UNMUTE ALL' : 'MUTE ALL'}</button>
             </div>
           </section>
 
@@ -1224,7 +1397,132 @@ export class OverlayUI {
             </label>
           </section>
         </div>
+      `;
+    } else if (this.optionsTab === 'keyboard') {
+      const renderGroup = (group: 'movement' | 'combat' | 'menus', heading: string) => {
+        const rows = BINDABLE_ACTION_META.filter((m) => m.group === group)
+          .map((m) => {
+            const [prim, sec] = s.keybinds[m.id];
+            const listenP = this.listeningKeyBind?.action === m.id && this.listeningKeyBind.slot === 0;
+            const listenS = this.listeningKeyBind?.action === m.id && this.listeningKeyBind.slot === 1;
+            return `
+              <div class="keybind-row">
+                <span class="keybind-label">${m.label}</span>
+                <div class="keybind-slots">
+                  <button type="button" class="keybind-btn ${listenP ? 'listening' : ''}" data-rebind-action="${m.id}" data-rebind-slot="0">
+                    ${listenP ? 'PRESS KEY...' : formatKeyCode(prim)}
+                  </button>
+                  <button type="button" class="keybind-btn secondary ${listenS ? 'listening' : ''}" data-rebind-action="${m.id}" data-rebind-slot="1">
+                    ${listenS ? 'PRESS KEY...' : formatKeyCode(sec)}
+                  </button>
+                </div>
+              </div>`;
+          })
+          .join('');
+        return `<section class="options-panel"><h2>${heading}</h2><div class="keybind-list">${rows}</div></section>`;
+      };
 
+      tabBodyHtml = `
+        <div class="rebind-hint-bar">
+          <span>Click any key slot to rebind (conflicts swap automatically). Press <kbd>ESC</kbd> to cancel, or <kbd>BACKSPACE</kbd> on a secondary slot to clear.</span>
+          <button id="opt-reset-keys" type="button" class="rpg-btn tiny">RESET KEYBINDS</button>
+        </div>
+        <div class="options-grid three-col">
+          ${renderGroup('movement', 'MOVEMENT & 8-WAY AIM')}
+          ${renderGroup('combat', 'COMBAT & ACTIONS')}
+          ${renderGroup('menus', 'MENUS & SHORTCUTS')}
+        </div>
+      `;
+    } else if (this.optionsTab === 'gamepad') {
+      const gp = s.gamepad;
+      const gpRows = GAMEPAD_ACTION_META.map((m) => {
+        const listening = this.listeningGpBind === m.id;
+        return `
+          <div class="keybind-row">
+            <div>
+              <span class="keybind-label">${m.label}</span>
+              <small class="keybind-sub">${m.hint}</small>
+            </div>
+            <button type="button" class="keybind-btn gp-btn ${listening ? 'listening' : ''}" data-rebind-gp="${m.id}">
+              ${listening ? 'PRESS BTN...' : formatGamepadButton(gp.bindings[m.id], effectiveFamily)}
+            </button>
+          </div>`;
+      }).join('');
+
+      tabBodyHtml = `
+        <div class="gp-status-banner ${gpInfo.connected ? 'connected' : ''}">
+          <span class="gp-dot"></span>
+          <div>
+            <strong>${gpInfo.connected ? `CONTROLLER CONNECTED (${gpInfo.family.toUpperCase()})` : 'NO CONTROLLER DETECTED'}</strong>
+            <span>${gpInfo.connected ? (gpInfo.name ?? 'Standard Gamepad') : 'Plug in any Xbox, PlayStation, or Switch Pro controller and press a button.'}</span>
+          </div>
+          <button id="opt-reset-gp" type="button" class="rpg-btn tiny">RESET GAMEPAD</button>
+        </div>
+
+        <div class="options-grid">
+          <section class="options-panel">
+            <h2>CONTROLLER FEEL &amp; GLYPHS</h2>
+            <label class="rpg-check-row">
+              <input id="opt-gp-enabled" type="checkbox" ${gp.enabled ? 'checked' : ''} />
+              <div>
+                <strong>Enable Gamepad Support</strong>
+                <span>Twin-stick combat, menus, Casino &amp; all 6 Arcade cabinets</span>
+              </div>
+            </label>
+
+            <div class="gp-option-block">
+              <span class="gp-option-title">RIGHT-STICK AIM &amp; FIRE MODE</span>
+              <div class="gp-mode-group">
+                <button type="button" class="gp-mode-btn ${gp.aimMode === 'auto_fire' ? 'active' : ''}" data-gp-aim="auto_fire">
+                  AUTO-FIRE ON TILT (DEFAULT)
+                </button>
+                <button type="button" class="gp-mode-btn ${gp.aimMode === 'trigger_fire' ? 'active' : ''}" data-gp-aim="trigger_fire">
+                  MANUAL TRIGGER (${formatGamepadButton(gp.bindings.fire, effectiveFamily)})
+                </button>
+              </div>
+            </div>
+
+            <div class="slider-row">
+              <div class="slider-meta">
+                <label for="opt-gp-deadzone">ANALOG STICK DEADZONE</label>
+                <output id="opt-gp-deadzone-out">${gp.deadzone}%</output>
+              </div>
+              <input id="opt-gp-deadzone" type="range" min="10" max="35" step="1" value="${gp.deadzone}" />
+            </div>
+
+            <div class="gp-option-block">
+              <span class="gp-option-title">HUD BUTTON GLYPH STYLE</span>
+              <div class="gp-mode-group four">
+                ${(['auto', 'xbox', 'playstation', 'nintendo'] as GamepadGlyphPreference[])
+                  .map(
+                    (g) => `<button type="button" class="gp-mode-btn ${gp.glyphStyle === g ? 'active' : ''}" data-gp-glyph="${g}">${g.toUpperCase()}</button>`,
+                  )
+                  .join('')}
+              </div>
+            </div>
+
+            <label class="rpg-check-row">
+              <input id="opt-gp-vibration" type="checkbox" ${gp.vibration ? 'checked' : ''} />
+              <div>
+                <strong>Dual-Rumble Haptic Feedback</strong>
+                <span>Tactile vibration on Dash, Central Eye &amp; incoming damage</span>
+              </div>
+            </label>
+
+            <div class="audio-quick-btns">
+              <button id="opt-test-rumble" type="button" class="rpg-btn tiny">TEST RUMBLE</button>
+            </div>
+          </section>
+
+          <section class="options-panel">
+            <h2>GAMEPAD BUTTON MAPPING</h2>
+            <p class="gp-remap-note">Click an action and press any controller button (conflicts swap automatically). Press <kbd>ESC</kbd> to cancel.</p>
+            <div class="keybind-list">${gpRows}</div>
+          </section>
+        </div>
+      `;
+    } else {
+      tabBodyHtml = `
         <section class="options-panel progression-panel">
           <div class="progression-panel-head">
             <h2>PROGRESSION &amp; SAVE PROFILE</h2>
@@ -1236,7 +1534,7 @@ export class OverlayUI {
             <input id="opt-sandbox-unlock" type="checkbox" ${progression.isSandboxUnlockAll() ? 'checked' : ''} />
             <div>
               <strong>Sandbox Mode: Unlock All Content</strong>
-              <span>Temporarily unlock all v4.0 Beholders, Eyes, Lenses, Scrolls, Relics &amp; Hard Mode for runs without altering earned Secrets</span>
+              <span>Temporarily unlock all Beholders, Eyes, Lenses, Scrolls, Relics &amp; Hard Mode for runs without altering earned Secrets</span>
             </div>
           </label>
           <div class="progression-actions-row">
@@ -1246,29 +1544,48 @@ export class OverlayUI {
             </button>
           </div>
         </section>
+      `;
+    }
 
-        <section class="options-panel controls-ledger">
-          <h2>ADVENTURER'S KEYBINDING LEDGER</h2>
-          <div class="controls-grid">
-            <div><kbd>WASD</kbd> Float (Low Hover)</div>
-            <div><kbd>MOUSE</kbd> / <kbd>ARROWS</kbd> 360&deg; Aim &amp; Fire</div>
-            <div><kbd>SHIFT</kbd> / <kbd>C</kbd> Dash / Spectral Blink</div>
-            <div><kbd>SPACE</kbd> / <kbd>RMB</kbd> Central Eye Active</div>
-            <div><kbd>Q</kbd> / <kbd>B</kbd> Plant Alchemical Bomb</div>
-            <div><kbd>F</kbd> Cast Held Scroll / Rune</div>
-            <div><kbd>E</kbd> Talk to NPCs / Chest / Scroll / Altar</div>
-            <div><kbd>TAB</kbd> / <kbd>I</kbd> 8-Stalk Ocular Wheel &middot; <kbd>ESC</kbd> Pause &middot; <kbd>M</kbd>/<kbd>N</kbd> Audio</div>
+    this.optionsDialog.innerHTML = `
+      <div class="dialog-shell rpg-scroll">
+        <header class="dialog-header">
+          <div>
+            <h1 id="options-dialog-title">GRIMOIRE OF OPTIONS</h1>
+            <p class="dialog-sub">Tune Acoustics, Visuals, Keyboard Remaps &amp; Twin-Stick Controller</p>
           </div>
-        </section>
+          <form method="dialog">
+            <button type="submit" class="rpg-btn" autofocus>CLOSE [ESC]</button>
+          </form>
+        </header>
+
+        ${tabsHtml}
+        <div class="options-tab-panel rpg-scroll">${tabBodyHtml}</div>
 
         <footer class="dialog-footer">
-          <button id="opt-reset-defaults" type="button" class="rpg-btn">RESET DEFAULTS</button>
+          <button id="opt-reset-defaults" type="button" class="rpg-btn">RESET ALL DEFAULTS</button>
           <form method="dialog">
             <button type="submit" class="rpg-btn primary">SAVE &amp; CLOSE</button>
           </form>
         </footer>
+        <div class="modal-control-legend">
+          <span><strong>D-PAD / ARROWS</strong> NAVIGATE</span>
+          <span><strong>LB / RB</strong> SWITCH TAB</span>
+          <span><strong>LEFT / RIGHT</strong> ADJUST SLIDERS</span>
+          <span><strong>ENTER / A</strong> SELECT</span>
+          <span><strong>ESC / B</strong> CLOSE</span>
+        </div>
       </div>
     `;
+
+    this.optionsDialog.querySelectorAll<HTMLButtonElement>('[data-opt-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.callbacks.onUiClick();
+        this.cancelRebindListening();
+        this.optionsTab = (btn.dataset.optTab as OptionsTab) ?? 'audio_video';
+        this.renderOptionsContents();
+      });
+    });
 
     const bindSlider = (
       id: string,
@@ -1283,7 +1600,7 @@ export class OverlayUI {
       input.addEventListener('input', () => {
         this.syncRangeSlider(input, out);
         this.settings = { ...this.settings, [key]: Number(input.value) };
-        this.callbacks.onSettingsChanged({ ...this.settings });
+        this.callbacks.onSettingsChanged(cloneSettings(this.settings));
       });
       if (testOnChange) {
         input.addEventListener('change', () => this.callbacks.onTestSfx());
@@ -1303,7 +1620,7 @@ export class OverlayUI {
       box?.addEventListener('change', () => {
         this.callbacks.onUiClick();
         this.settings = { ...this.settings, [key]: box.checked };
-        this.callbacks.onSettingsChanged({ ...this.settings });
+        this.callbacks.onSettingsChanged(cloneSettings(this.settings));
       });
     };
 
@@ -1324,10 +1641,89 @@ export class OverlayUI {
       this.callbacks.onToggleMute();
       this.renderOptionsContents();
     });
+
+    // Keyboard Remapper bindings
+    this.optionsDialog.querySelectorAll<HTMLButtonElement>('[data-rebind-action]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const action = btn.dataset.rebindAction as BindableAction;
+        const slot = (Number(btn.dataset.rebindSlot) === 1 ? 1 : 0) as 0 | 1;
+        this.callbacks.onUiClick();
+        this.startKeyRebind(action, slot);
+      });
+    });
+    this.optionsDialog.querySelector<HTMLButtonElement>('#opt-reset-keys')?.addEventListener('click', () => {
+      this.callbacks.onUiClick();
+      this.cancelRebindListening();
+      this.settings = { ...this.settings, keybinds: cloneKeybinds(DEFAULT_KEYBINDS) };
+      this.callbacks.onSettingsChanged(cloneSettings(this.settings));
+      this.renderOptionsContents();
+    });
+
+    // Gamepad tab bindings
+    const gpEnabledBox = this.optionsDialog.querySelector<HTMLInputElement>('#opt-gp-enabled');
+    gpEnabledBox?.addEventListener('change', () => {
+      this.callbacks.onUiClick();
+      this.settings = { ...this.settings, gamepad: { ...this.settings.gamepad, enabled: gpEnabledBox.checked } };
+      this.callbacks.onSettingsChanged(cloneSettings(this.settings));
+    });
+    const gpVibBox = this.optionsDialog.querySelector<HTMLInputElement>('#opt-gp-vibration');
+    gpVibBox?.addEventListener('change', () => {
+      this.callbacks.onUiClick();
+      this.settings = { ...this.settings, gamepad: { ...this.settings.gamepad, vibration: gpVibBox.checked } };
+      this.callbacks.onSettingsChanged(cloneSettings(this.settings));
+    });
+    const dzInput = this.optionsDialog.querySelector<HTMLInputElement>('#opt-gp-deadzone');
+    const dzOut = this.optionsDialog.querySelector<HTMLElement>('#opt-gp-deadzone-out');
+    if (dzInput) {
+      this.syncRangeSlider(dzInput, dzOut);
+      dzInput.addEventListener('input', () => {
+        this.syncRangeSlider(dzInput, dzOut);
+        this.settings = { ...this.settings, gamepad: { ...this.settings.gamepad, deadzone: Number(dzInput.value) } };
+        this.callbacks.onSettingsChanged(cloneSettings(this.settings));
+      });
+    }
+    this.optionsDialog.querySelectorAll<HTMLButtonElement>('[data-gp-aim]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.callbacks.onUiClick();
+        const aimMode = (btn.dataset.gpAim as GamepadAimMode) ?? 'auto_fire';
+        this.settings = { ...this.settings, gamepad: { ...this.settings.gamepad, aimMode } };
+        this.callbacks.onSettingsChanged(cloneSettings(this.settings));
+        this.renderOptionsContents();
+      });
+    });
+    this.optionsDialog.querySelectorAll<HTMLButtonElement>('[data-gp-glyph]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.callbacks.onUiClick();
+        const glyphStyle = (btn.dataset.gpGlyph as GamepadGlyphPreference) ?? 'auto';
+        this.settings = { ...this.settings, gamepad: { ...this.settings.gamepad, glyphStyle } };
+        this.callbacks.onSettingsChanged(cloneSettings(this.settings));
+        this.renderOptionsContents();
+      });
+    });
+    this.optionsDialog.querySelector<HTMLButtonElement>('#opt-test-rumble')?.addEventListener('click', () => {
+      this.callbacks.onUiClick();
+      this.callbacks.onTestRumble?.();
+    });
+    this.optionsDialog.querySelectorAll<HTMLButtonElement>('[data-rebind-gp]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const act = btn.dataset.rebindGp as GamepadAction;
+        this.callbacks.onUiClick();
+        this.startGamepadRebind(act);
+      });
+    });
+    this.optionsDialog.querySelector<HTMLButtonElement>('#opt-reset-gp')?.addEventListener('click', () => {
+      this.callbacks.onUiClick();
+      this.cancelRebindListening();
+      this.settings = { ...this.settings, gamepad: cloneGamepadSettings(DEFAULT_GAMEPAD_SETTINGS) };
+      this.callbacks.onSettingsChanged(cloneSettings(this.settings));
+      this.renderOptionsContents();
+    });
+
     this.optionsDialog.querySelector<HTMLButtonElement>('#opt-reset-defaults')?.addEventListener('click', () => {
       this.callbacks.onUiClick();
-      this.settings = { ...DEFAULT_SETTINGS };
-      this.callbacks.onSettingsChanged({ ...this.settings });
+      this.cancelRebindListening();
+      this.settings = cloneSettings(DEFAULT_SETTINGS);
+      this.callbacks.onSettingsChanged(cloneSettings(this.settings));
       this.renderOptionsContents();
     });
 
@@ -1624,14 +2020,14 @@ export class OverlayUI {
           </div>
 
           <footer class="pause-controls-bar">
-            <span><kbd>WASD</kbd> Float</span>
-            <span><kbd>Mouse / Arrows</kbd> Aim &amp; Fire</span>
-            <span><kbd>Shift / C</kbd> Dash</span>
-            <span><kbd>Space / RMB</kbd> Central Eye</span>
-            <span><kbd>Q / B</kbd> Bomb</span>
-            <span><kbd>F</kbd> Scroll</span>
-            <span><kbd>E</kbd> Interact</span>
-            <span><kbd>Tab / I</kbd> Ocular Wheel</span>
+            <span><kbd>${formatKeyCode(this.settings.keybinds.moveUp[0])}${formatKeyCode(this.settings.keybinds.moveLeft[0])}${formatKeyCode(this.settings.keybinds.moveDown[0])}${formatKeyCode(this.settings.keybinds.moveRight[0])}</kbd> Float</span>
+            <span><kbd>Mouse / Stick</kbd> Aim &amp; Fire</span>
+            <span><kbd>${formatKeyCode(this.settings.keybinds.dash[0])}</kbd> Dash</span>
+            <span><kbd>${formatKeyCode(this.settings.keybinds.centralEye[0])}</kbd> Central Eye</span>
+            <span><kbd>${formatKeyCode(this.settings.keybinds.bomb[0])}</kbd> Bomb</span>
+            <span><kbd>${formatKeyCode(this.settings.keybinds.scroll[0])}</kbd> Scroll</span>
+            <span><kbd>${formatKeyCode(this.settings.keybinds.interact[0])}</kbd> Interact</span>
+            <span><kbd>${formatKeyCode(this.settings.keybinds.wheel[0])}</kbd> Ocular Wheel</span>
           </footer>
         </section>
       </div>
@@ -2409,6 +2805,12 @@ export class OverlayUI {
               ${tabPanelContent}
             </div>
           </div>
+
+          <div class="modal-control-legend">
+            <span><strong>CLICK / A</strong> SELECT &amp; SWAP OR FUSE DUPLICATES</span>
+            <span><strong>LB / RB</strong> SWITCH TAB</span>
+            <span><strong>TAB / ESC / B</strong> RESUME</span>
+          </div>
         </section>
       </div>
     `;
@@ -2583,6 +2985,7 @@ export class OverlayUI {
   // =========================================================================
   openCodex(tab: CodexTab = 'eyes', fromPause = false): void {
     this.codexTab = tab;
+    this.codexSearchQuery = '';
     this.returnToPauseAfterSubdialog = fromPause;
     if (this.pauseDialog.open) this.pauseDialog.close();
     this.renderCodexContents();
@@ -2935,9 +3338,66 @@ export class OverlayUI {
           <button type="button" role="tab" aria-selected="${this.codexTab === 'secrets'}" class="codex-tab secrets-tab-btn ${this.codexTab === 'secrets' ? 'active' : ''}" data-tab="secrets">&#9733; SECRETS (${unlockedCount}/${totalCount})</button>
         </nav>
 
+        <div class="codex-search-bar">
+          <span class="codex-search-icon">FILTER</span>
+          <input
+            id="codex-search"
+            class="codex-search-input"
+            type="search"
+            autocomplete="off"
+            placeholder="Search Eyes, Relics, Synergies, Bestiary, Secrets..."
+            value="${escapeAttr(this.codexSearchQuery)}"
+            aria-label="Filter Grimoire Entries"
+          />
+          <span id="codex-search-count" class="codex-search-count"></span>
+          <button type="button" id="codex-search-clear" class="rpg-btn tiny">CLEAR</button>
+        </div>
+
         <div class="codex-body rpg-scroll">${bodyHtml}</div>
+
+        <div class="modal-control-legend">
+          <span><strong>D-PAD / ARROWS</strong> NAVIGATE</span>
+          <span><strong>LB / RB</strong> SWITCH TAB</span>
+          <span><strong>TYPE IN FILTER</strong> INSTANT SEARCH</span>
+          <span><strong>ESC / B</strong> CLOSE</span>
+        </div>
       </div>
     `;
+
+    const searchInput = this.codexDialog.querySelector<HTMLInputElement>('#codex-search');
+    const searchCount = this.codexDialog.querySelector<HTMLElement>('#codex-search-count');
+    const searchClear = this.codexDialog.querySelector<HTMLButtonElement>('#codex-search-clear');
+    const applyCodexSearch = () => {
+      const q = this.codexSearchQuery.trim().toLowerCase();
+      const cards = Array.from(this.codexDialog.querySelectorAll<HTMLElement>('.codex-body .codex-card, .codex-body .secret-card'));
+      let visible = 0;
+      for (const card of cards) {
+        const matched = q.length === 0 || (card.textContent ?? '').toLowerCase().includes(q);
+        card.style.display = matched ? '' : 'none';
+        if (matched) visible += 1;
+      }
+      if (searchCount) {
+        searchCount.textContent = q.length > 0 ? `SHOWING ${visible} / ${cards.length}` : `${cards.length} ENTRIES`;
+      }
+      if (searchClear) {
+        searchClear.disabled = q.length === 0;
+      }
+    };
+    applyCodexSearch();
+
+    searchInput?.addEventListener('input', () => {
+      this.codexSearchQuery = searchInput.value;
+      applyCodexSearch();
+    });
+    searchClear?.addEventListener('click', () => {
+      this.callbacks.onUiClick();
+      this.codexSearchQuery = '';
+      if (searchInput) {
+        searchInput.value = '';
+        searchInput.focus();
+      }
+      applyCodexSearch();
+    });
 
     this.codexDialog.querySelectorAll<HTMLButtonElement>('.codex-tab').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -3521,6 +3981,210 @@ export class OverlayUI {
   }
 
   /**
+   * Opens the interactive 8-Socket Reroll Crucible Selector when the player uses [E] on the Reroll Altar.
+   * Lets the player choose the exact Eye Stalk to transmute (showing synergy risks & preserving Tier!).
+   */
+  openAltarRerollModal(
+    player: PlayerState,
+    machine: AltarMachine,
+    onConfirmSlot: (slotIndex: number) => void,
+  ): void {
+    this.closeAllModals();
+    const cost = machine.costTeeth ?? 7;
+    const filledSlots = player.slots
+      .map((eq, idx) => (eq ? idx : -1))
+      .filter((idx) => idx !== -1);
+    if (filledSlots.length === 0) return;
+
+    // Pre-select a non-synergized lowest-tier eye if one exists so players don't default onto their core synergy!
+    let selectedSlot = filledSlots[0];
+    let bestScore = Infinity;
+    for (const idx of filledSlots) {
+      const eq = player.slots[idx]!;
+      const brokenCount = player.synergies.filter((s) => s.slotA === idx || s.slotB === idx).length;
+      const score = brokenCount * 20 + eq.tier * 5;
+      if (score < bestScore) {
+        bestScore = score;
+        selectedSlot = idx;
+      }
+    }
+
+    const renderRerollBody = () => {
+      const targetEye = player.slots[selectedSlot];
+      const targetDef = targetEye ? EYE_DEFINITIONS[targetEye.id] : null;
+      const affectedSyns = player.synergies.filter((s) => s.slotA === selectedSlot || s.slotB === selectedSlot);
+
+      const slotsHtml = player.slots
+        .map((eq, idx) => {
+          const def = eq ? EYE_DEFINITIONS[eq.id] : null;
+          const synCount = eq ? player.synergies.filter((s) => s.slotA === idx || s.slotB === idx).length : 0;
+          const badge = !eq
+            ? `<span class="swap-syn-delta flat">EMPTY</span>`
+            : synCount > 0
+              ? `<span class="swap-syn-delta loss">-${synCount} SYN</span>`
+              : `<span class="swap-syn-delta gain">SAFE</span>`;
+          const isSel = idx === selectedSlot;
+          return `
+            <button
+              type="button"
+              class="swap-slot-card ${isSel ? 'selected' : ''} ${!eq ? 'is-empty-disabled' : ''}"
+              data-reroll-slot="${idx}"
+              style="--slot-col:${def?.color ?? '#5a506e'};${!eq ? 'opacity:0.42;cursor:not-allowed;' : ''}"
+              ${!eq ? 'disabled' : ''}
+            >
+              <div class="swap-slot-top">
+                <span class="swap-slot-num">[${idx + 1}] ${SLOT_NAMES[idx]}</span>
+                ${badge}
+              </div>
+              <div class="swap-slot-main">
+                ${def ? `<img class="swap-slot-icon" src="${getEyeOrbDataUrl(def.id)}" alt="" />` : ''}
+                <div class="swap-slot-meta">
+                  <div class="swap-slot-name">${def ? (eq!.tier >= 2 ? def.tierNames[eq!.tier - 1] : def.name) : 'Empty Socket'}</div>
+                  <div class="swap-slot-sub">
+                    ${def ? `<strong class="tier-tag t${eq!.tier}">T${eq!.tier}</strong> <span class="swap-slot-arch">${def.archetype}</span>` : 'NO EYE'}
+                  </div>
+                </div>
+              </div>
+            </button>
+          `;
+        })
+        .join('');
+
+      const synImpactHtml =
+        affectedSyns.length > 0
+          ? affectedSyns
+              .map(
+                (s) => `
+              <div class="swap-syn-item loss">
+                <strong>- ${s.name}</strong>
+                <span>Stalk ${selectedSlot + 1} currently anchors this active synergy</span>
+              </div>`,
+              )
+              .join('')
+          : `<div class="swap-syn-empty">Safe choice &mdash; transmuting Stalk ${selectedSlot + 1} will not break any active synergy!</div>`;
+
+      this.eyeSwapDialog.innerHTML = `
+        <div class="rpg-modal-head">
+          <div>
+            <h2 id="eye-swap-dialog-title" class="rpg-modal-title">REROLL CRUCIBLE &mdash; CHOOSE AN EYE TO TRANSMUTE</h2>
+            <div class="rpg-modal-sub">CLICK AN OCCUPIED SOCKET OR PRESS [1&ndash;8] &middot; PRESS [ENTER] TO REFORGE &middot; [ESC] TO CANCEL</div>
+          </div>
+          <button type="button" class="rpg-close-btn" id="reroll-close-btn" aria-label="Cancel Reroll">&times;</button>
+        </div>
+
+        <div class="swap-incoming-banner" style="--inc-col:#c77dff">
+          <div class="swap-incoming-info">
+            <div class="swap-incoming-row">
+              <span class="swap-incoming-label">ALTAR OF GRAFTING</span>
+              <span class="swap-cost-pill gold">COST: ${cost} TEETH (CARRIED: ${player.teeth}T)</span>
+              <span class="swap-cost-pill free">${machine.usesLeft} ${machine.usesLeft === 1 ? 'USE' : 'USES'} LEFT &middot; TIER PRESERVED</span>
+            </div>
+            <div class="swap-incoming-name" style="color:#e6b8ff">Transmute Chosen Stalk into a New Eye</div>
+            <p class="swap-incoming-desc">Reforges your chosen Eye Stalk into a guaranteed different unlocked Eye while keeping its current Tier (T1/T2/T3) intact.</p>
+          </div>
+        </div>
+
+        <div class="swap-workspace">
+          <div class="swap-slots-grid">
+            ${slotsHtml}
+          </div>
+
+          <aside class="swap-preview-panel">
+            <div class="swap-compare-box">
+              <div class="swap-compare-title">TRANSMUTATION TARGET &middot; STALK ${selectedSlot + 1} (${SLOT_NAMES[selectedSlot]})</div>
+              <div class="swap-compare-versus">
+                <div class="swap-vs-item old">
+                  ${targetDef ? `<img src="${getEyeOrbDataUrl(targetDef.id)}" alt="" />` : ''}
+                  <div>
+                    <div class="swap-vs-kicker">REFORGING EYE</div>
+                    <div class="swap-vs-name">${targetDef ? (targetEye!.tier >= 2 ? targetDef.tierNames[targetEye!.tier - 1] : targetDef.name) : 'None'}</div>
+                    <div class="swap-vs-tier">${targetEye ? `TIER ${targetEye.tier} &middot; ${targetDef?.archetype ?? ''}` : ''}</div>
+                  </div>
+                </div>
+                <div class="swap-vs-arrow">&rarr;</div>
+                <div class="swap-vs-item new" style="--inc-col:#c77dff">
+                  <div>
+                    <div class="swap-vs-kicker">RANDOM NEW EYE</div>
+                    <div class="swap-vs-name" style="color:#e6b8ff">Unseen Eye Stalk</div>
+                    <div class="swap-vs-tier">${targetEye ? `KEEPS TIER ${targetEye.tier}` : ''}</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="swap-synergy-box">
+              <div class="swap-compare-title">SYNERGY CHECK</div>
+              ${synImpactHtml}
+            </div>
+
+            <div class="swap-actions-row">
+              <button type="button" class="rpg-btn primary swap-confirm-btn" id="reroll-confirm-btn">
+                TRANSMUTE STALK ${selectedSlot + 1} (${cost}T) [ENTER]
+              </button>
+              <button type="button" class="rpg-btn secondary" id="reroll-cancel-btn">
+                CANCEL [ESC]
+              </button>
+            </div>
+          </aside>
+        </div>
+      `;
+
+      this.eyeSwapDialog.querySelectorAll<HTMLButtonElement>('[data-reroll-slot]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const idx = Number(btn.dataset.rerollSlot);
+          if (!Number.isFinite(idx) || idx < 0 || idx > 7 || !player.slots[idx]) return;
+          this.callbacks.onUiClick();
+          selectedSlot = idx;
+          renderRerollBody();
+        });
+      });
+
+      this.eyeSwapDialog.querySelector<HTMLButtonElement>('#reroll-confirm-btn')?.addEventListener('click', () => {
+        const chosen = selectedSlot;
+        void this.closeTopLayer(this.eyeSwapDialog).then(() => {
+          onConfirmSlot(chosen);
+        });
+      });
+
+      this.eyeSwapDialog.querySelector<HTMLButtonElement>('#reroll-cancel-btn')?.addEventListener('click', () => {
+        this.callbacks.onUiClick();
+        void this.closeTopLayer(this.eyeSwapDialog);
+      });
+
+      this.eyeSwapDialog.querySelector<HTMLButtonElement>('#reroll-close-btn')?.addEventListener('click', () => {
+        this.callbacks.onUiClick();
+        void this.closeTopLayer(this.eyeSwapDialog);
+      });
+    };
+
+    if (this.eyeSwapKeyHandler) {
+      window.removeEventListener('keydown', this.eyeSwapKeyHandler);
+    }
+    this.eyeSwapKeyHandler = (e: KeyboardEvent) => {
+      if (!this.eyeSwapDialog.open) return;
+      if (e.key >= '1' && e.key <= '8') {
+        const idx = Number(e.key) - 1;
+        if (player.slots[idx]) {
+          e.preventDefault();
+          selectedSlot = idx;
+          this.callbacks.onUiClick();
+          renderRerollBody();
+        }
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        const chosen = selectedSlot;
+        void this.closeTopLayer(this.eyeSwapDialog).then(() => {
+          onConfirmSlot(chosen);
+        });
+      }
+    };
+    window.addEventListener('keydown', this.eyeSwapKeyHandler);
+
+    renderRerollBody();
+    this.eyeSwapDialog.showModal();
+  }
+
+  /**
    * Opens the illustrated Underdark NPC RPG Dialogue Modal when pressing [E] near an NPC.
    * Displays personalized Beholder greetings, Tier Boss tactical advice, and rotating Black Loch lore!
    */
@@ -3674,9 +4338,10 @@ export class OverlayUI {
     costTeeth: number,
     onResolve: (won: boolean) => { headline: string; detail: string; color: string },
     onCloseSave?: () => void,
+    roundNumber = 1,
   ): void {
     this.openSpecialModal(
-      (dlg, close) => mountShellGameModal(dlg, costTeeth, () => this.callbacks.onUiClick(), onResolve, close),
+      (dlg, close) => mountShellGameModal(dlg, costTeeth, () => this.callbacks.onUiClick(), onResolve, close, roundNumber),
       onCloseSave,
     );
   }
@@ -3696,9 +4361,9 @@ export class OverlayUI {
   openArcadeCabinetModal(
     gameId: ArcadeGameId,
     sound: SoundEngine,
-    onComplete: (result: ArcadeGameResult) => void,
+    onComplete: (result: ArcadeGameResult) => { ticketsAwarded: number; rank: string; chuteBonusText: string | null } | void,
     onCloseSave?: () => void,
-    replayOptions?: { costTeeth: number; canAffordReplay: () => boolean; onPayReplay: () => boolean },
+    replayOptions?: { costTeeth: number; playsLeft?: () => number; canAffordReplay: () => boolean; onPayReplay: () => boolean },
   ): void {
     this.openSpecialModal(
       (dlg, close) => mountArcadeCabinetModal(dlg, gameId, sound, onComplete, close, replayOptions),

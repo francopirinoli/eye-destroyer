@@ -11,7 +11,10 @@ export const ROOM_OFFSET_X = Math.floor((VIRTUAL_W - ROOM_INNER_W) / 2); // 112
 export const ROOM_OFFSET_Y = Math.floor((VIRTUAL_H - ROOM_INNER_H) / 2); // 68
 export const WALL_THICK_X = 48;
 export const WALL_THICK_Y = 42;
-export const MAX_FLOOR_LEVEL = 8; // Full 8-depth Beholder descent!
+export const MAX_FLOOR_LEVEL = 8;
+
+/** Tactical room-entry preparation window (seconds) before enemies materialize & act. */
+export const ROOM_ENTRY_SPAWN_DELAY = 1.6; // Full 8-depth Beholder descent!
 
 export type Direction = 'N' | 'S' | 'E' | 'W';
 
@@ -133,6 +136,7 @@ export type RoomType =
   | 'reliquary'
   | 'shop'
   | 'secret'
+  | 'secret_combat'
   | 'boss'
   | 'pact'
   | 'altar'
@@ -141,6 +145,20 @@ export type RoomType =
   | 'casino'
   | 'arcade'
   | 'treasury';
+
+export type SecretVaultVariant =
+  | 'gilded_cache'
+  | 'arcade_alcove'
+  | 'slot_parlor'
+  | 'smuggler_pantry'
+  | 'alchemist_stash'
+  | 'forgotten_forge';
+
+export type SecretCombatVariant =
+  | 'apex_miniboss'
+  | 'rogue_champion'
+  | 'mimic_nest'
+  | 'cursed_reliquary';
 
 export type ScrollId =
   | 'scroll_all_seeing'
@@ -176,6 +194,26 @@ export type ArcadeGameId =
 
 export type SlotSymbol = 'tooth' | 'heart' | 'key' | 'skull' | 'eye' | 'crown';
 
+export type SlotSpinTier =
+  | 'jackpot'
+  | 'feast_win'
+  | 'eye_win'
+  | 'teeth_win'
+  | 'heart_win'
+  | 'key_win'
+  | 'pair'
+  | 'skull_trap'
+  | 'miss';
+
+export interface PendingSlotSpin {
+  reels: [SlotSymbol, SlotSymbol, SlotSymbol];
+  tier: SlotSpinTier;
+  headline: string;
+  color: string;
+  /** Number of reels that have already played their lock-in clack (0..3) */
+  locksPlayed: number;
+}
+
 export interface AltarMachine {
   id: number;
   kind:
@@ -193,6 +231,8 @@ export interface AltarMachine {
   x: number;
   y: number;
   usesLeft: number;
+  maxUses?: number;
+  playsUsed?: number;
   cooldown: number;
   costTeeth?: number;
   /** Sunken Arcade cabinet game type */
@@ -200,6 +240,8 @@ export interface AltarMachine {
   /** Casino Ocular Slot Machine reels & visual spin animation */
   lastReels?: [SlotSymbol, SlotSymbol, SlotSymbol];
   spinTimer?: number;
+  spinDuration?: number;
+  pendingSlotSpin?: PendingSlotSpin | null;
   /** Donation Coffer Isaac-style per-floor jam state */
   jammed?: boolean;
   depositsThisFloor?: number;
@@ -596,6 +638,7 @@ export interface Projectile {
   isAbyssFang?: boolean;
   starMine?: boolean; // Depth VII Starlight Moth delayed 4-way star-dust mine
   chromaticEffect?: 'burn' | 'chill' | 'bleed' | 'hex';
+  hitBombIds?: Set<number>; // Prevents a single piercing bolt from nudging the same live bomb every frame
 }
 
 export interface BeamEffect {
@@ -637,6 +680,22 @@ export interface LiveBomb {
   maxFuse: number;
   radius: number;
   fromPlayer: boolean;
+  /** Brief grace right after planting so standing still doesn't immediately shove the bomb away */
+  pushGrace?: number;
+  /** True while the player is still overlapping a freshly planted bomb — must step clear before running into it to push */
+  awaitingOwnerExit?: boolean;
+  /** Cooldown for scuff dust bursts while continuously nudging a bomb */
+  pushVfxCd?: number;
+}
+
+export interface BarrelEntity {
+  id: number;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  pushSoundCd?: number;
 }
 
 export type BossActionKind =
@@ -862,7 +921,8 @@ export interface Enemy {
   phase: number;
   animTimer: number;
   hitFlash: number;
-  spawnTimer: number; // Brief materialization grace on room entry (cannot move/shoot/damage)
+  spawnTimer: number; // Tactical materialization grace on room entry (cannot move/shoot/take damage)
+  spawnMaxTimer?: number; // Initial duration of spawnTimer for accurate summoning-circle progress
   // Status effects
   chillTimer: number;
   igniteTimer: number;
@@ -919,6 +979,8 @@ export interface Enemy {
   repelPulseTimer?: number; // Singularity Obelisk expanding Golden Repulsion Ring visual
   // Gilded Mimic boosted spoils flag
   isGildedMimic?: boolean;
+  // v4.1 Phase 3 Hidden Combat Den Apex Miniboss / Bounty Champion flag (scale, crown aura & miniboss HP bar)
+  isApexMiniboss?: boolean;
   // v4.0 Phase 6 Synapse Node orbit angle around Xyrath
   orbitAngle?: number;
   // Boss & Hero Party extras
@@ -1025,6 +1087,7 @@ export interface RoomData {
   pedestals: Pedestal[];
   machines: AltarMachine[];
   chests: RoomChest[];
+  barrels?: BarrelEntity[];
   npc?: RoomNpc;
   extraNpcs?: RoomNpc[];
   arena?: ArenaChallengeState;
@@ -1038,6 +1101,8 @@ export interface RoomData {
   trapdoorOpen: boolean;
   pactPortalOpen: boolean;
   secretPortal?: SecretFloorId | null;
+  secretVaultVariant?: SecretVaultVariant;
+  secretCombatVariant?: SecretCombatVariant;
   isBannerRoom?: boolean;
   bossName?: string;
   bossSubtitle?: string;

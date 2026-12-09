@@ -632,12 +632,19 @@ export function grantCentralCharge(player: PlayerState, pips: number): void {
 }
 
 export function addCentralMotes(player: PlayerState, amount: number): boolean {
+  if (player.centralCharge >= player.centralMaxCharge) {
+    player.centralMotes = 0;
+    return false;
+  }
   const mult = player.stats.thirdEyeCrown ? 1.5 : 1;
   player.centralMotes += amount * mult;
   if (player.centralMotes >= 100) {
     player.centralMotes -= 100;
     if (player.centralCharge < player.centralMaxCharge) {
       grantCentralCharge(player, 1);
+      if (player.centralCharge >= player.centralMaxCharge) {
+        player.centralMotes = 0;
+      }
       return true;
     }
   }
@@ -1056,7 +1063,9 @@ export function updatePlayerMovement(
   const inVertDoorBand = Math.abs(player.x - centerDoorX) < 16;
 
   const canPassN = inVertDoorBand && Boolean(room.doors.N?.open && !room.doors.N.secretHidden);
-  const canPassS = inVertDoorBand && Boolean(room.doors.S?.open && !room.doors.S.secretHidden);
+  const canPassS =
+    inVertDoorBand &&
+    (room.type === 'pact' || Boolean(room.doors.S?.open && !room.doors.S.secretHidden));
   const canPassW = inHorizDoorBand && Boolean(room.doors.W?.open && !room.doors.W.secretHidden);
   const canPassE = inHorizDoorBand && Boolean(room.doors.E?.open && !room.doors.E.secretHidden);
 

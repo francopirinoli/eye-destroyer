@@ -28,10 +28,39 @@ import {
   RoomData,
   RoomType,
   ScrollId,
+  SecretCombatVariant,
   SecretFloorId,
+  SecretVaultVariant,
   TILE_SIZE,
   TileKind,
 } from './types';
+
+export const ALL_SECRET_VAULT_VARIANTS: SecretVaultVariant[] = [
+  'gilded_cache',
+  'arcade_alcove',
+  'slot_parlor',
+  'smuggler_pantry',
+  'alchemist_stash',
+  'forgotten_forge',
+];
+
+export const ALL_SECRET_COMBAT_VARIANTS: SecretCombatVariant[] = [
+  'apex_miniboss',
+  'rogue_champion',
+  'mimic_nest',
+  'cursed_reliquary',
+];
+
+const TIER_APEX_MINIBOSS_KINDS: Record<number, EnemyKind> = {
+  1: 'ossuary_hulk',
+  2: 'bloated_toad',
+  3: 'tesla_coil_golem',
+  4: 'forge_behemoth',
+  5: 'glacier_mammoth',
+  6: 'mycelial_behemoth',
+  7: 'gravity_monolith',
+  8: 'abyssal_beholder_hulk',
+};
 
 export function roomKey(gx: number, gy: number): string {
   return `${gx},${gy}`;
@@ -808,6 +837,28 @@ let nextPedestalId = 1;
 let nextPickupId = 1;
 let nextMachineId = 1;
 let nextChestId = 1;
+let nextBarrelId = 1;
+
+/** Promotes static `'barrel'` map tiles into heavy body-pushable dynamic BarrelEntity objects. */
+export function promoteBarrelsInRoom(room: RoomData): void {
+  if (!room.barrels) room.barrels = [];
+  for (let r = 0; r < ROOM_ROWS; r++) {
+    for (let c = 0; c < ROOM_COLS; c++) {
+      if (room.tiles[r][c] === 'barrel') {
+        room.tiles[r][c] = 'floor';
+        room.barrels.push({
+          id: nextBarrelId++,
+          x: ROOM_OFFSET_X + c * TILE_SIZE + TILE_SIZE / 2,
+          y: ROOM_OFFSET_Y + r * TILE_SIZE + TILE_SIZE / 2,
+          vx: 0,
+          vy: 0,
+          radius: 11,
+          pushSoundCd: 0,
+        });
+      }
+    }
+  }
+}
 
 export function makeChest(
   x: number,
@@ -1327,6 +1378,280 @@ function populateCombatRoom(
   }
 }
 
+/**
+ * Populates a floor's Treasure Secret Vault (`type: 'secret'`) with 1 of 6 curated Underdark room archetypes.
+ * Always preserves the secret-room smuggler NPC (Grisk/Barnaby) and the Tier IV–VI Psionic Shrine to Mind-Flayer Deep.
+ */
+export function populateSecretVault(
+  room: RoomData,
+  rng: SeededRNG,
+  floorLevel: number,
+  lootPool: LootPoolState,
+  forcedVariant?: SecretVaultVariant,
+): void {
+  const cx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
+  const cy = ROOM_OFFSET_Y + ROOM_INNER_H / 2;
+  const variant = forcedVariant ?? rng.pick(ALL_SECRET_VAULT_VARIANTS);
+
+  room.secretVaultVariant = variant;
+  room.cleared = true;
+  room.enemies = [];
+  room.pickups = [];
+  room.pedestals = [];
+  room.machines = [];
+  room.chests = [];
+  room.barrels = [];
+
+  const tiles = emptyTiles();
+  tiles[1][1] = 'urn';
+  tiles[1][11] = 'urn';
+  tiles[5][1] = 'urn';
+  tiles[5][11] = 'urn';
+
+  room.npc = { id: floorLevel % 2 === 1 ? 'grisk' : 'barnaby', x: cx - 104, y: cy - 52, spokeCount: 0 };
+
+  // v4.0 Phase 6: On Tiers IV–VI, Secret Vaults house a pulsing Psionic Brain-Jar Shrine opening The Mind-Flayer Deep!
+  if (floorLevel >= 4 && floorLevel <= 6) {
+    room.machines.push({
+      id: nextMachineId++,
+      kind: 'psionic_shrine',
+      x: cx + 104,
+      y: cy - 52,
+      usesLeft: 1,
+      cooldown: 0,
+      costTeeth: 25,
+    });
+  }
+
+  switch (variant) {
+    case 'gilded_cache': {
+      tiles[2][3] = 'cracked_rock';
+      tiles[4][9] = 'cracked_rock';
+      room.chests.push(makeChest(cx, cy - 6, 'gilded', rng.chance(0.2), rng));
+      room.pickups.push(
+        makePickup('tooth_pile', cx - 44, cy + 32, 0, 0, undefined, undefined, rng),
+        makePickup(rng.chance(0.55) ? 'bomb' : 'key', cx + 44, cy + 32, 0, 0, undefined, undefined, rng),
+      );
+      break;
+    }
+    case 'arcade_alcove': {
+      const gameId = rng.pick(ALL_ARCADE_GAMES);
+      room.machines.push({
+        id: nextMachineId++,
+        kind: 'arcade_cabinet',
+        cabinetGame: gameId,
+        x: cx,
+        y: cy - 4,
+        usesLeft: 3,
+        cooldown: 0,
+        costTeeth: 5, // Discounted smuggler cabinet!
+      });
+      room.pickups.push(
+        makePickup('tooth_pile', cx - 58, cy + 32, 0, 0, undefined, undefined, rng),
+        makePickup('bomb', cx + 58, cy + 32, 0, 0, undefined, undefined, rng),
+      );
+      break;
+    }
+    case 'slot_parlor': {
+      tiles[1][3] = 'cracked_rock';
+      tiles[5][9] = 'cracked_rock';
+      room.machines.push({
+        id: nextMachineId++,
+        kind: 'slot_machine',
+        x: cx,
+        y: cy - 4,
+        usesLeft: 6,
+        cooldown: 0,
+        costTeeth: 4, // Discounted secret parlor machine!
+        lastReels: ['tooth', 'eye', 'crown'],
+        spinTimer: 0,
+      });
+      room.pickups.push(
+        makePickup('tooth_pile', cx - 56, cy + 34, 0, 0, undefined, undefined, rng),
+        makePickup('tooth', cx + 56, cy + 34, 0, 0, undefined, undefined, rng),
+      );
+      break;
+    }
+    case 'smuggler_pantry': {
+      tiles[2][3] = 'barrel';
+      tiles[4][9] = 'barrel';
+      const feastId = pickFoodRelicFromPool(rng, lootPool);
+      room.pedestals.push(makePedestal(cx, cy - 4, 'relic', feastId, undefined, undefined, rng));
+      room.pickups.push(
+        makePickup('half_heart', cx - 48, cy + 34, 0, 0, undefined, undefined, rng),
+        makePickup('tooth', cx + 48, cy + 34, 0, 0, undefined, undefined, rng),
+      );
+      break;
+    }
+    case 'alchemist_stash': {
+      tiles[2][3] = 'pillar';
+      tiles[4][9] = 'pillar';
+      room.chests.push(makeChest(cx, cy - 22, 'iron', false, rng));
+      room.pickups.push(
+        makePickup('scroll', cx - 54, cy + 8, 0, 0, undefined, pickScrollFromPool(rng), rng),
+        makePickup('scroll', cx + 54, cy + 8, 0, 0, undefined, pickScrollFromPool(rng), rng),
+        makePickup('astral_heart', cx - 26, cy + 38, 0, 0, undefined, undefined, rng),
+        makePickup('bone_armor', cx + 26, cy + 38, 0, 0, undefined, undefined, rng),
+      );
+      break;
+    }
+    case 'forgotten_forge': {
+      tiles[1][3] = 'pillar';
+      tiles[5][9] = 'pillar';
+      tiles[5][3] = 'cracked_rock';
+      tiles[1][9] = 'cracked_rock';
+      const isFusion = rng.chance(0.5);
+      room.machines.push({
+        id: nextMachineId++,
+        kind: isFusion ? 'fusion' : 'reroll',
+        x: cx,
+        y: cy - 4,
+        usesLeft: isFusion ? 1 : 2,
+        cooldown: 0,
+        costTeeth: isFusion ? 10 : 5, // Discounted secret forge!
+      });
+      room.pickups.push(makePickup('tooth_pile', cx, cy + 36, 0, 0, undefined, undefined, rng));
+      break;
+    }
+  }
+
+  clearDoorClearances(tiles);
+  room.tiles = tiles;
+  promoteBarrelsInRoom(room);
+}
+
+/**
+ * Populates a floor's Hidden Combat Miniboss Den (`type: 'secret_combat'`) with 1 of 4 high-reward ambush encounters.
+ */
+export function populateSecretCombatRoom(
+  room: RoomData,
+  rng: SeededRNG,
+  floorLevel: number,
+  hardMode = false,
+  forcedVariant?: SecretCombatVariant,
+): void {
+  const fl = Math.max(1, Math.min(MAX_FLOOR_LEVEL, floorLevel));
+  const cx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
+  const cy = ROOM_OFFSET_Y + ROOM_INNER_H / 2;
+  const variant = forcedVariant ?? rng.pick(ALL_SECRET_COMBAT_VARIANTS);
+
+  room.secretCombatVariant = variant;
+  room.cleared = false;
+  room.clearRewardGiven = false;
+  room.bossIntroShown = false;
+  room.enemies = [];
+  room.pickups = [];
+  room.pedestals = [];
+  room.machines = [];
+  room.chests = [];
+  room.barrels = [];
+
+  const tiles = emptyTiles();
+  tiles[1][2] = 'pillar';
+  tiles[1][10] = 'pillar';
+  tiles[5][2] = 'pillar';
+  tiles[5][10] = 'pillar';
+  tiles[2][4] = 'barrel';
+  tiles[4][8] = 'barrel';
+  tiles[2][1] = 'urn';
+  tiles[4][11] = 'urn';
+  clearDoorClearances(tiles);
+  room.tiles = tiles;
+  promoteBarrelsInRoom(room);
+
+  const pool = getFloorEnemyPool(fl);
+  const escortPool = pool.filter(
+    (k) =>
+      ENEMY_ARCHETYPES[k].role === 'swarm' ||
+      ENEMY_ARCHETYPES[k].role === 'skirmisher' ||
+      ENEMY_ARCHETYPES[k].role === 'ranged',
+  );
+  const pickEscort = (): EnemyKind => rng.pick(escortPool.length > 0 ? escortPool : pool);
+
+  switch (variant) {
+    case 'apex_miniboss': {
+      const apexKind = TIER_APEX_MINIBOSS_KINDS[fl] ?? 'ossuary_hulk';
+      const apex = spawnEnemy(apexKind, cx, cy - 8, fl, rng.chance(0.5) ? 'crimson' : 'gilded', rng, hardMode);
+      apex.isApexMiniboss = true;
+      apex.maxHp = Math.round(apex.maxHp * 1.9);
+      apex.hp = apex.maxHp;
+      apex.radius = Math.min(20, Math.round(apex.radius * 1.15));
+      apex.name = `APEX ${apex.name}`;
+      room.enemies.push(apex);
+      room.enemies.push(
+        spawnEnemy(pickEscort(), cx - 92, cy + 36, fl, 'none', rng, hardMode),
+        spawnEnemy(pickEscort(), cx + 92, cy + 36, fl, 'none', rng, hardMode),
+      );
+      room.bossName = apex.name;
+      room.bossSubtitle = 'HIDDEN APEX MINIBOSS · ELITE RELIC SPOILS';
+      break;
+    }
+    case 'rogue_champion': {
+      const champKinds: HeroEnemyKind[] = [
+        'hero_fighter',
+        'hero_barbarian',
+        'hero_wizard',
+        'hero_ranger',
+        'hero_rogue',
+      ];
+      const chosenHero = rng.pick(champKinds);
+      const heroLv = Math.min(4, Math.max(1, Math.ceil(fl / 2) + (fl >= 2 ? 1 : 0)));
+      const champ = spawnEnemy(chosenHero, cx, cy - 8, heroLv, 'none', rng, hardMode);
+      champ.isApexMiniboss = true;
+      champ.maxHp = Math.round(champ.maxHp * 1.45);
+      champ.hp = champ.maxHp;
+      champ.name = `ROGUE ${champ.name}`;
+      room.enemies.push(champ);
+      room.enemies.push(
+        spawnEnemy(pickEscort(), cx - 92, cy + 32, fl, 'none', rng, hardMode),
+        spawnEnemy(pickEscort(), cx + 92, cy + 32, fl, 'none', rng, hardMode),
+      );
+      room.bossName = champ.name;
+      room.bossSubtitle = 'RENEGADE GUILD CHAMPION · +1 BOUNTY SEAL';
+      break;
+    }
+    case 'mimic_nest': {
+      const alphaMimic = spawnEnemy('chest_mimic', cx - 54, cy + 10, fl, 'gilded', rng, hardMode);
+      alphaMimic.isGildedMimic = true;
+      alphaMimic.isApexMiniboss = true;
+      alphaMimic.maxHp = Math.round(alphaMimic.maxHp * 1.55);
+      alphaMimic.hp = alphaMimic.maxHp;
+      alphaMimic.name = 'GILDED ALPHA MIMIC';
+      const ironMimic = spawnEnemy('chest_mimic', cx + 54, cy + 10, fl, 'none', rng, hardMode);
+      room.enemies.push(alphaMimic, ironMimic);
+      // Genuine vault chest + tooth hoard waiting for the victor!
+      room.chests.push(makeChest(cx, cy - 34, 'gilded', false, rng));
+      room.pickups.push(makePickup('tooth_pile', cx, cy + 46, 0, 0, undefined, undefined, rng));
+      room.bossName = 'GILDED MIMIC BROOD';
+      room.bossSubtitle = 'GUARDING A GENUINE VAULT CHEST';
+      break;
+    }
+    case 'cursed_reliquary': {
+      const anchorPool = pool.filter(
+        (k) => ENEMY_ARCHETYPES[k].role === 'heavy' || ENEMY_ARCHETYPES[k].role === 'weird',
+      );
+      const leaderKind = anchorPool.length > 0 ? rng.pick(anchorPool) : pickEscort();
+      const leader = spawnEnemy(leaderKind, cx, cy - 10, fl, rng.chance(0.5) ? 'arcane' : 'crimson', rng, hardMode);
+      leader.isApexMiniboss = true;
+      leader.maxHp = Math.round(leader.maxHp * 1.4);
+      leader.hp = leader.maxHp;
+      leader.name = `CURSED ${leader.name}`;
+      room.enemies.push(leader);
+      const flankSpots: [number, number][] = [
+        [cx - 94, cy + 28],
+        [cx + 94, cy + 28],
+        [cx, cy + 52],
+      ];
+      for (const [fx, fy] of flankSpots) {
+        room.enemies.push(spawnEnemy(pickEscort(), fx, fy, fl, 'none', rng, hardMode));
+      }
+      room.bossName = 'CURSED RELIQUARY GUARD';
+      room.bossSubtitle = 'VANQUISH TO UNSEAL AN OCULAR STALK';
+      break;
+    }
+  }
+}
+
 function populateSpecialRoom(
   room: RoomData,
   rng: SeededRNG,
@@ -1422,18 +1747,24 @@ function populateSpecialRoom(
         kind: 'slot_machine',
         x: cx - 92,
         y: cy + 4,
-        usesLeft: 12,
+        usesLeft: 8,
+        maxUses: 8,
+        playsUsed: 0,
         cooldown: 0,
         costTeeth: 5,
         lastReels: ['tooth', 'eye', 'crown'],
         spinTimer: 0,
+        spinDuration: 1.45,
+        pendingSlotSpin: null,
       },
       {
         id: nextMachineId++,
         kind: 'shell_game',
         x: cx,
         y: cy + 6,
-        usesLeft: 5,
+        usesLeft: 3,
+        maxUses: 3,
+        playsUsed: 0,
         cooldown: 0,
         costTeeth: 10,
       },
@@ -1442,7 +1773,9 @@ function populateSpecialRoom(
         kind: 'fortune_wheel',
         x: cx + 92,
         y: cy + 4,
-        usesLeft: 3,
+        usesLeft: 2,
+        maxUses: 2,
+        playsUsed: 0,
         cooldown: 0,
         costTeeth: 18,
       },
@@ -1452,7 +1785,7 @@ function populateSpecialRoom(
 
   if (room.type === 'arcade') {
     // THE SUNKEN ARCADE (Svirfneblin Minigame Parlor) — hosted by Old Tink-Spindle!
-    // Randomly selects 3 distinct cabinets from the 6 classic Underdark retro minigames!
+    // Randomly selects 3 distinct cabinets from the 6 classic Underdark retro minigames (capped at 3 plays per cabinet per visit!).
     const tiles = emptyTiles();
     clearDoorClearances(tiles);
     room.tiles = tiles;
@@ -1468,7 +1801,9 @@ function populateSpecialRoom(
         cabinetGame: pickedGames[i],
         x: cabXs[i],
         y: cy + 12,
-        usesLeft: 99,
+        usesLeft: 3,
+        maxUses: 3,
+        playsUsed: 0,
         cooldown: 0,
         costTeeth: 8,
       });
@@ -1559,40 +1894,12 @@ function populateSpecialRoom(
   }
 
   if (room.type === 'secret') {
-    const tiles = emptyTiles();
-    tiles[1][1] = 'urn';
-    tiles[1][11] = 'urn';
-    tiles[5][1] = 'urn';
-    tiles[5][11] = 'urn';
-    tiles[2][3] = 'cracked_rock';
-    tiles[4][9] = 'cracked_rock';
-    clearDoorClearances(tiles);
-    room.tiles = tiles;
-    room.cleared = true;
-    room.npc = { id: floorLevel % 2 === 1 ? 'grisk' : 'barnaby', x: cx - 96, y: cy - 48, spokeCount: 0 };
+    populateSecretVault(room, rng, floorLevel, lootPool);
+    return;
+  }
 
-    // Secret Chambers guard a Gilded Locked Chest (requires a real Key — no free Key refund!) + occasional small pickup
-    room.chests.push(makeChest(cx, cy - 6, 'gilded', rng.chance(0.22), rng));
-    // v4.0 Phase 6: On Tiers IV–VI, Secret Chambers house a pulsing Psionic Brain-Jar Shrine opening The Mind-Flayer Deep!
-    if (floorLevel >= 4 && floorLevel <= 6) {
-      room.machines.push({
-        id: nextMachineId++,
-        kind: 'psionic_shrine',
-        x: cx + 96,
-        y: cy - 48,
-        usesLeft: 1,
-        cooldown: 0,
-        costTeeth: 25,
-      });
-    }
-    if (rng.chance(0.55)) {
-      const bonusRoll = rng.next();
-      if (bonusRoll < 0.45) {
-        room.pickups.push(makePickup('bomb', cx, cy + 32, 0, 0, undefined, undefined, rng));
-      } else {
-        room.pickups.push(makePickup('tooth', cx, cy + 32, 0, 0, undefined, undefined, rng));
-      }
-    }
+  if (room.type === 'secret_combat') {
+    populateSecretCombatRoom(room, rng, floorLevel, hardMode);
     return;
   }
 
@@ -1950,6 +2257,51 @@ export function generateFloor(
     typeMap.set(roomKey(secretCell.gx, secretCell.gy), 'secret');
   }
 
+  // Place 2nd Secret Room (Hidden Combat Den) adjacent to strictly 1 non-Boss, non-Start, non-Secret room!
+  const collectCombatSecretCandidates = (allowStartNeighbor: boolean, allowMultiNeighbor: boolean): { gx: number; gy: number }[] => {
+    const cands: { gx: number; gy: number }[] = [];
+    for (let gx = 1; gx <= 9; gx++) {
+      for (let gy = 1; gy <= 9; gy++) {
+        const k = roomKey(gx, gy);
+        if (occupied.has(k)) continue;
+        let adj = 0;
+        let forbidden = false;
+        for (const d of ALL_DIRS) {
+          const off = DIR_OFFSETS[d];
+          const nk = roomKey(gx + off.dx, gy + off.dy);
+          if (occupied.has(nk)) {
+            adj++;
+            const nType = typeMap.get(nk);
+            if (nType === 'boss' || nType === 'secret') forbidden = true;
+            if (!allowStartNeighbor && nType === 'start') forbidden = true;
+          }
+        }
+        if (!forbidden && (allowMultiNeighbor ? adj >= 1 : adj === 1)) {
+          cands.push({ gx, gy });
+        }
+      }
+    }
+    return cands;
+  };
+  const idealCombatCands = collectCombatSecretCandidates(false, false);
+  const fallbackCombatCands =
+    idealCombatCands.length > 0
+      ? idealCombatCands
+      : collectCombatSecretCandidates(true, false);
+  const lastResortCombatCands =
+    fallbackCombatCands.length > 0
+      ? fallbackCombatCands
+      : collectCombatSecretCandidates(true, true);
+  const secretCombatCell = lastResortCombatCands.length > 0 ? rng.pick(lastResortCombatCands) : null;
+  if (secretCombatCell) {
+    occupied.set(roomKey(secretCombatCell.gx, secretCombatCell.gy), {
+      gx: secretCombatCell.gx,
+      gy: secretCombatCell.gy,
+      dist: 100,
+    });
+    typeMap.set(roomKey(secretCombatCell.gx, secretCombatCell.gy), 'secret_combat');
+  }
+
   const rooms = new Map<string, RoomData>();
   for (const [k, cell] of occupied.entries()) {
     const type: RoomType = typeMap.get(k) ?? 'combat';
@@ -1958,7 +2310,7 @@ export function generateFloor(
       gy: cell.gy,
       type,
       visited: type === 'start',
-      cleared: type !== 'combat' && type !== 'boss' && type !== 'hero_party',
+      cleared: type !== 'combat' && type !== 'boss' && type !== 'hero_party' && type !== 'secret_combat',
       tiles: emptyTiles(),
       doors: {},
       enemies: [],
@@ -1987,11 +2339,18 @@ export function generateFloor(
       const neighbor = rooms.get(roomKey(room.gx + off.dx, room.gy + off.dy));
       if (!neighbor) continue;
 
-      if ((room.type === 'boss' && neighbor.type === 'secret') || (room.type === 'secret' && neighbor.type === 'boss')) {
+      const isRoomSecret = room.type === 'secret' || room.type === 'secret_combat';
+      const isNeighborSecret = neighbor.type === 'secret' || neighbor.type === 'secret_combat';
+      if (
+        (room.type === 'boss' && isNeighborSecret) ||
+        (neighbor.type === 'boss' && isRoomSecret) ||
+        (room.type === 'secret' && neighbor.type === 'secret_combat') ||
+        (room.type === 'secret_combat' && neighbor.type === 'secret')
+      ) {
         continue;
       }
 
-      const isSecretLink = room.type === 'secret' || neighbor.type === 'secret';
+      const isSecretLink = isRoomSecret || isNeighborSecret;
       const needsKey =
         (neighbor.type === 'shop' && room.type !== 'shop') ||
         (neighbor.type === 'reliquary' && floorLevel >= 2 && room.type !== 'reliquary');
@@ -2012,6 +2371,7 @@ export function generateFloor(
     } else {
       populateSpecialRoom(room, rng, floorLevel, lootPool, hardMode, curse);
     }
+    promoteBarrelsInRoom(room);
   }
 
   return {

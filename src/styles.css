@@ -14,10 +14,10 @@
   --cyan: #57d8ff;
   --violet: #a75cff;
   --emerald: #57d96c;
-  --font-display: "Press Start 2P", "Silkscreen", ui-monospace, monospace;
-  --font-ui: "Silkscreen", "Pixelify Sans", ui-monospace, monospace;
-  --font-mono: "Pixelify Sans", "Silkscreen", ui-monospace, monospace;
-  --font-body: "Space Grotesk", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: "Press Start 2P", "Silkscreen", monospace;
+  --font-ui: "Silkscreen", "Pixelify Sans", monospace;
+  --font-mono: "Pixelify Sans", "Silkscreen", monospace;
+  --font-body: "Pixelify Sans", "Silkscreen", monospace;
 }
 
 *,
@@ -4525,8 +4525,8 @@ input[type="range"]:focus-visible {
 .bestiary-tip,
 .bestiary-sub {
   font-family: var(--font-body);
-  -webkit-font-smoothing: antialiased;
-  font-smooth: auto;
+  -webkit-font-smoothing: none;
+  font-smooth: never;
 }
 
 /* 1. Beholder Select: Expand across full viewport + clean 4x2 Completion Marks grid */
@@ -5382,13 +5382,18 @@ dialog.rpg-dialog.special-dialog {
   text-align: left;
   background: rgba(16, 12, 28, 0.92);
   border: 2px solid color-mix(in srgb, var(--card-col, #ffe066) 65%, #3d3357);
-  padding: 12px 14px;
+  padding: 9px 12px;
   color: #efe5d1;
   cursor: pointer;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
   transition: transform 0.1s ease, border-color 0.12s ease, background 0.12s ease;
+}
+
+.sp-prize-grid .sp-prize-card:last-child:nth-child(odd) {
+  grid-column: 1 / -1;
+  background: linear-gradient(90deg, rgba(44, 30, 14, 0.92) 0%, rgba(22, 16, 38, 0.95) 100%);
 }
 
 .sp-prize-card:hover:not(:disabled),
@@ -5515,4 +5520,1206 @@ dialog.rpg-dialog.special-dialog {
   font-size: 0.8rem;
   color: #c8bddb;
   line-height: 1.35;
+}
+
+/* ========================================================================= */
+/* v4.1 PHASE 5: 4-TAB OPTIONS, KEYBOARD REMAPPER & GAMEPAD CONFIG           */
+/* ========================================================================= */
+.options-tabs-bar {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+@media (max-width: 720px) {
+  .options-tabs-bar {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.options-tab-btn {
+  appearance: none;
+  background: rgba(15, 11, 26, 0.92);
+  border: 2px solid #443a5e;
+  color: #bfb3d4;
+  font-family: var(--font-ui);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  padding: 9px 10px;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.options-tab-btn:hover,
+.options-tab-btn:focus-visible {
+  background: #251d3c;
+  border-color: #d4a64a;
+  color: #fff3cc;
+  outline: none;
+}
+
+.options-tab-btn.active {
+  background: linear-gradient(180deg, #3a2b5e 0%, #241a3d 100%);
+  border-color: #ffe066;
+  color: #ffe066;
+  box-shadow: inset 0 1px 0 rgba(255, 240, 170, 0.35);
+}
+
+.options-tab-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.options-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.rebind-hint-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  background: rgba(16, 12, 28, 0.92);
+  border: 1px solid #4c406b;
+  border-left: 3px solid #ffe066;
+  padding: 8px 12px;
+  font-size: 0.8rem;
+  color: #d9cee8;
+}
+
+.keybind-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.keybind-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 8px;
+  background: rgba(11, 8, 20, 0.78);
+  border: 1px solid #2e2642;
+}
+
+.keybind-label {
+  display: block;
+  font-size: 0.82rem;
+  color: #f0e6d2;
+  font-weight: 600;
+}
+
+.keybind-sub {
+  display: block;
+  font-size: 0.7rem;
+  color: #9e91b8;
+  margin-top: 1px;
+}
+
+.keybind-slots {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.keybind-btn {
+  appearance: none;
+  min-width: 72px;
+  padding: 5px 8px;
+  background: #1d1730;
+  border: 2px solid #594c7a;
+  color: #ffe89c;
+  font-family: var(--font-ui);
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-align: center;
+  cursor: pointer;
+  transition: background 0.1s ease, border-color 0.1s ease, transform 0.08s ease;
+}
+
+.keybind-btn.secondary {
+  color: #b7aacf;
+  border-color: #3d3454;
+}
+
+.keybind-btn:hover,
+.keybind-btn:focus-visible {
+  background: #2d234a;
+  border-color: #ffe066;
+  color: #ffffff;
+  outline: none;
+}
+
+.keybind-btn.listening {
+  background: #4f1d32;
+  border-color: #ff6b8b;
+  color: #ffffff;
+  animation: pulse-rebind 0.75s ease-in-out infinite alternate;
+}
+
+@keyframes pulse-rebind {
+  from { box-shadow: 0 0 0 0 rgba(255, 107, 139, 0.35); }
+  to { box-shadow: 0 0 10px 2px rgba(255, 107, 139, 0.65); }
+}
+
+.gp-status-banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  background: rgba(16, 12, 28, 0.94);
+  border: 2px solid #493d66;
+}
+
+.gp-status-banner.connected {
+  border-color: #5ee094;
+  background: linear-gradient(90deg, rgba(16, 46, 32, 0.9) 0%, rgba(16, 12, 28, 0.94) 100%);
+}
+
+.gp-status-banner > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.gp-status-banner strong {
+  display: block;
+  font-family: var(--font-ui);
+  font-size: 0.76rem;
+  letter-spacing: 0.07em;
+  color: #ffe89c;
+}
+
+.gp-status-banner.connected strong {
+  color: #8cffb8;
+}
+
+.gp-status-banner span {
+  display: block;
+  font-size: 0.78rem;
+  color: #bfb3d4;
+  margin-top: 2px;
+}
+
+.gp-dot {
+  width: 11px;
+  height: 11px;
+  background: #6c6185;
+  border: 2px solid #0b0812;
+  flex-shrink: 0;
+}
+
+.gp-status-banner.connected .gp-dot {
+  background: #5ee094;
+  box-shadow: 0 0 8px #5ee094;
+}
+
+.gp-option-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 8px 0;
+}
+
+.gp-option-title {
+  font-family: var(--font-ui);
+  font-size: 0.68rem;
+  letter-spacing: 0.08em;
+  color: #c8bddb;
+}
+
+.gp-mode-group {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.gp-mode-group.four {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.gp-mode-btn {
+  appearance: none;
+  background: #171126;
+  border: 2px solid #3f3559;
+  color: #c4b8d9;
+  font-family: var(--font-ui);
+  font-size: 0.64rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  padding: 7px 6px;
+  cursor: pointer;
+}
+
+.gp-mode-btn:hover,
+.gp-mode-btn:focus-visible {
+  border-color: #d4a64a;
+  color: #fff2cc;
+  outline: none;
+}
+
+.gp-mode-btn.active {
+  background: #352754;
+  border-color: #ffe066;
+  color: #ffe066;
+}
+
+.gp-remap-note {
+  margin: 0 0 8px;
+  font-size: 0.76rem;
+  color: #b7aacf;
+}
+
+/* ========================================================================= */
+/* v4.1 FULL-SCREEN PIXEL-ART MENU OVERHAUL, LARGE TYPOGRAPHY & GAMEPAD UI   */
+/* ========================================================================= */
+
+/* Crisp pure-pixel rendering & zero rounded corners across all RPG menus */
+dialog.rpg-dialog,
+.title-screen-overlay,
+[popover].rpg-tooltip {
+  font-family: var(--font-body);
+  -webkit-font-smoothing: none;
+  font-smooth: never;
+}
+
+dialog.rpg-dialog *,
+.title-screen-overlay * {
+  border-radius: 0 !important;
+}
+
+/* Authentic in-game Dungeon Stone & Brass pixel slab frame for all dialogs */
+dialog.rpg-dialog:not(.pause-dialog):not(.ocular-dialog) {
+  border: 3px solid var(--brass);
+  outline: 3px solid #07050d;
+  background:
+    repeating-linear-gradient(
+      0deg,
+      rgba(255, 240, 196, 0.02) 0px,
+      rgba(255, 240, 196, 0.02) 2px,
+      transparent 2px,
+      transparent 6px
+    ),
+    linear-gradient(180deg, #1b152b 0%, #110d1e 58%, #0b0814 100%);
+  box-shadow:
+    inset 0 3px 0 rgba(255, 232, 163, 0.16),
+    inset 0 -3px 0 rgba(4, 2, 10, 0.88),
+    inset 0 0 0 3px #090610,
+    inset 0 0 0 5px #4a3d69,
+    10px 10px 0 rgba(4, 2, 10, 0.9),
+    0 26px 74px rgba(0, 0, 0, 0.96);
+}
+
+.tome-frame {
+  border: 3px solid var(--brass);
+  outline: 3px solid #07050d;
+  box-shadow:
+    inset 0 3px 0 rgba(255, 232, 163, 0.15),
+    inset 0 -3px 0 rgba(4, 2, 10, 0.88),
+    inset 0 0 0 3px #090610,
+    inset 0 0 0 5px #4a3d69,
+    10px 10px 0 rgba(4, 2, 10, 0.88);
+}
+
+/* Full-screen real-estate expansion so menus breathe with minimal scrolling */
+dialog.rpg-dialog.options-dialog {
+  width: min(96vw, 1580px);
+  max-width: min(96vw, 1580px);
+  height: min(93dvh, 920px);
+  max-height: 94dvh;
+  overflow: hidden;
+}
+
+.options-dialog .dialog-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  max-height: 100%;
+  overflow: hidden;
+  padding: clamp(16px, 2.2vh, 24px) clamp(20px, 2.6vw, 32px);
+}
+
+.options-tab-panel {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 4px;
+  gap: 14px;
+}
+
+dialog.rpg-dialog.codex-dialog {
+  width: min(96vw, 1660px);
+  max-width: min(96vw, 1660px);
+  height: 94dvh;
+  max-height: 94dvh;
+  overflow: hidden;
+}
+
+.codex-dialog-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  max-height: 100%;
+  overflow: hidden;
+  padding: clamp(16px, 2.2vh, 24px) clamp(20px, 2.6vw, 32px);
+}
+
+.codex-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 6px;
+}
+
+dialog.rpg-dialog.eye-swap-dialog {
+  width: min(95vw, 1320px);
+  max-width: min(95vw, 1320px);
+}
+
+.pause-fullscreen-frame {
+  max-width: min(96vw, 1600px);
+  width: 100%;
+  padding: clamp(18px, 2.4vh, 30px) clamp(22px, 3vw, 40px);
+}
+
+.wheel-fullscreen-frame {
+  max-width: min(96vw, 1660px);
+  width: 100%;
+}
+
+.cs-body,
+.cs-footer {
+  max-width: min(96vw, 1600px);
+}
+
+.end-tome {
+  max-width: min(94vw, 980px);
+}
+
+.studio-frame {
+  max-width: min(96vw, 1580px);
+}
+
+/* Bigger, bold, unmistakable pixel-art typography across ALL menus */
+.dialog-header {
+  padding-bottom: 14px;
+  margin-bottom: 14px;
+  border-bottom: 2px solid #453863;
+  flex-shrink: 0;
+}
+
+.dialog-header h1 {
+  font-family: var(--font-display);
+  font-size: clamp(1.1rem, 2vw, 1.68rem);
+  letter-spacing: 0.06em;
+  line-height: 1.3;
+  color: #fff2c2;
+  text-shadow: 0 3px 0 #5e1d26, 0 6px 0 #07050d;
+}
+
+.dialog-sub {
+  margin: 7px 0 0;
+  font-family: var(--font-body);
+  font-size: clamp(1rem, 1.25vw, 1.18rem);
+  color: #cbbfe0;
+  text-shadow: 1px 1px 0 #07050d;
+}
+
+/* Main Menu & Character Select scale-up */
+.main-menu-stage {
+  padding: clamp(26px, 4.5vh, 56px) clamp(30px, 5.5vw, 90px) clamp(20px, 3vh, 36px);
+}
+
+.mm-byline {
+  font-size: clamp(0.95rem, 1.25vw, 1.16rem);
+}
+
+.menu-cmd-btn {
+  border: 2px solid #3c3156;
+  border-left: 5px solid #5c4c80;
+  background: rgba(14, 10, 25, 0.86);
+  font-family: var(--font-ui);
+  font-size: clamp(1.12rem, 1.65vw, 1.48rem);
+  padding: clamp(12px, 1.6vh, 17px) clamp(22px, 2.8vw, 34px) clamp(12px, 1.6vh, 17px) 18px;
+  min-width: clamp(280px, 28vw, 410px);
+  box-shadow: 5px 5px 0 rgba(5, 3, 10, 0.85);
+}
+
+.menu-cmd-btn .cmd-cursor {
+  width: 18px;
+  font-size: 1.1em;
+}
+
+.mm-foot-hint {
+  font-size: 0.88rem;
+  color: #c8bddb;
+}
+
+.mm-track-tag,
+.mm-secrets-pill {
+  font-size: 0.84rem;
+  padding: 7px 14px;
+}
+
+.cs-heading {
+  font-size: clamp(1.15rem, 2.1vw, 1.72rem);
+}
+
+.cs-sub {
+  font-size: 0.92rem;
+}
+
+.title-stage-grid {
+  grid-template-columns: minmax(360px, 470px) minmax(0, 1fr);
+  gap: clamp(20px, 2.6vw, 38px);
+}
+
+.vstat-card span {
+  font-size: 0.82rem;
+}
+
+.vstat-card strong {
+  font-size: 1.12rem;
+}
+
+.section-kicker {
+  font-size: 0.92rem;
+}
+
+.variant-crest {
+  padding: 10px 42px 10px 11px;
+  min-height: 62px;
+  border-width: 2px;
+}
+
+.crest-portrait {
+  width: 42px;
+  height: 42px;
+}
+
+.crest-name {
+  font-size: 0.94rem;
+}
+
+.crest-title {
+  font-size: 0.92rem;
+  color: #cfc5e3;
+}
+
+.dossier-top {
+  font-size: 1.24rem;
+}
+
+.dossier-desc {
+  font-size: 1.08rem;
+  line-height: 1.42;
+}
+
+.passive-badge {
+  font-size: 0.84rem;
+}
+
+.passive-text {
+  font-size: 1.04rem;
+  line-height: 1.38;
+}
+
+/* Tactile 16-bit RPG Buttons */
+.rpg-btn {
+  font-family: var(--font-ui);
+  font-size: 0.92rem;
+  padding: 10px 18px;
+  border-width: 2px;
+  text-shadow: 2px 2px 0 #07050d;
+  box-shadow:
+    inset 0 2px 0 rgba(255, 240, 196, 0.16),
+    inset 0 -3px 0 rgba(5, 3, 12, 0.72),
+    4px 4px 0 #07050d;
+  transition: transform 0.08s ease, border-color 0.1s ease, background 0.1s ease, box-shadow 0.1s ease;
+}
+
+.rpg-btn.lg {
+  font-size: 1.08rem;
+  padding: 13px 26px;
+}
+
+.rpg-btn.sm {
+  font-size: 0.86rem;
+  padding: 8px 14px;
+}
+
+.rpg-btn.tiny {
+  font-size: 0.78rem;
+  padding: 6px 11px;
+}
+
+.rpg-btn:active:not(:disabled) {
+  transform: translate(2px, 2px);
+  box-shadow:
+    inset 0 2px 0 rgba(5, 3, 12, 0.6),
+    1px 1px 0 #07050d;
+}
+
+/* Options Multi-Column Expansion & Large Pixel Controls */
+.options-tabs {
+  gap: 8px;
+  margin-bottom: 14px;
+  flex-shrink: 0;
+}
+
+.options-tab-btn {
+  font-family: var(--font-ui);
+  font-size: 0.9rem;
+  padding: 11px 14px;
+  border-width: 2px;
+  text-shadow: 2px 2px 0 #07050d;
+  box-shadow: 3px 3px 0 #07050d;
+}
+
+.options-grid {
+  gap: 16px;
+  margin-bottom: 10px;
+}
+
+.options-grid.three-col {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.options-panel,
+.pause-arsenal-box,
+.wheel-stage-box,
+.special-modal-shell {
+  border: 2px solid #483c66;
+  background: linear-gradient(180deg, rgba(20, 15, 34, 0.94) 0%, rgba(11, 8, 21, 0.97) 100%);
+  box-shadow:
+    inset 0 2px 0 rgba(255, 236, 186, 0.1),
+    inset 0 -2px 0 rgba(5, 3, 11, 0.8),
+    4px 4px 0 rgba(4, 2, 10, 0.85);
+}
+
+.options-panel {
+  padding: 16px 18px;
+}
+
+.options-panel h2 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-family: var(--font-ui);
+  font-size: 0.96rem;
+  letter-spacing: 0.1em;
+  color: #ffe89c;
+  padding-bottom: 8px;
+  margin: 0 0 12px;
+  border-bottom: 2px solid #352b4f;
+  text-shadow: 2px 2px 0 #07050d;
+}
+
+.options-panel h2::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  background: var(--brass);
+  box-shadow: 2px 2px 0 #07050d;
+  flex-shrink: 0;
+}
+
+.slider-meta {
+  font-family: var(--font-ui);
+  font-size: 0.86rem;
+  color: #e9dec6;
+  margin-bottom: 4px;
+}
+
+.slider-meta output {
+  font-size: 0.94rem;
+}
+
+input[type="range"] {
+  --slider-track-size: 0.65rem;
+  --slider-thumb-size: 1.35rem;
+  --slider-track-radius: 0px;
+  --slider-thumb-radius: 0px;
+  block-size: 2.2rem;
+}
+
+.now-playing-strip {
+  padding: 10px 12px;
+  font-size: 0.96rem;
+  border-width: 2px;
+  margin-bottom: 14px;
+}
+
+.rpg-check-row {
+  gap: 12px;
+  padding: 9px 8px;
+  border-bottom: 1px dashed #342a4d;
+}
+
+.rpg-check-row input[type="checkbox"] {
+  width: 20px;
+  height: 20px;
+  margin-top: 3px;
+}
+
+.rpg-check-row strong {
+  font-family: var(--font-ui);
+  font-size: 0.92rem;
+  color: #fff0cc;
+  margin-bottom: 2px;
+}
+
+.rpg-check-row span {
+  font-family: var(--font-body);
+  font-size: 0.98rem;
+  color: #c2b6d6;
+  line-height: 1.32;
+}
+
+.rebind-hint-bar {
+  padding: 7px 12px;
+  font-size: 0.96rem;
+  border-width: 2px;
+  border-left-width: 5px;
+  flex-wrap: nowrap;
+}
+
+.rebind-hint-bar > span {
+  flex: 1;
+  min-width: 0;
+}
+
+.keybind-list {
+  gap: 5px;
+}
+
+.keybind-row {
+  padding: 5px 8px;
+  border-width: 2px;
+}
+
+.keybind-label {
+  font-family: var(--font-ui);
+  font-size: clamp(0.74rem, 0.88vw, 0.84rem);
+  color: #f7ecd4;
+  line-height: 1.2;
+}
+
+.keybind-sub {
+  font-family: var(--font-body);
+  font-size: 0.86rem;
+  color: #b4a7cc;
+}
+
+.keybind-btn {
+  min-width: 78px;
+  padding: 5px 8px;
+  font-size: 0.78rem;
+  box-shadow: 2px 2px 0 #07050d;
+}
+
+.gp-status-banner {
+  padding: 12px 16px;
+}
+
+.gp-status-banner strong {
+  font-size: 0.94rem;
+}
+
+.gp-status-banner span {
+  font-size: 1rem;
+}
+
+.gp-option-title {
+  font-size: 0.84rem;
+  color: #dfd3f0;
+}
+
+.gp-mode-btn {
+  font-size: 0.82rem;
+  padding: 10px 10px;
+  box-shadow: 2px 2px 0 #07050d;
+}
+
+.gp-remap-note {
+  font-size: 0.98rem;
+  color: #c8bddb;
+  margin-bottom: 10px;
+}
+
+/* Arcane Grimoire / Codex: Multi-Column Wide Grid & Large Pixel Cards */
+.codex-tabs {
+  gap: 8px;
+  margin-bottom: 12px;
+  flex-shrink: 0;
+}
+
+.codex-tab {
+  font-family: var(--font-ui);
+  font-size: 0.86rem;
+  padding: 9px 15px;
+  border-width: 2px;
+  box-shadow: 3px 3px 0 #07050d;
+}
+
+.codex-search-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+  padding: 9px 14px;
+  background: #0b0815;
+  border: 2px solid #524472;
+  box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.65), 3px 3px 0 #07050d;
+  flex-shrink: 0;
+}
+
+.codex-search-icon {
+  color: var(--brass-hi);
+  font-family: var(--font-ui);
+  font-size: 0.86rem;
+  letter-spacing: 0.08em;
+  flex-shrink: 0;
+}
+
+.codex-search-input {
+  flex: 1;
+  min-width: 160px;
+  background: transparent;
+  border: 0;
+  color: #fff4cf;
+  font-family: var(--font-body);
+  font-size: 1.12rem;
+  padding: 2px 4px;
+  user-select: text;
+}
+
+.codex-search-input::placeholder {
+  color: #8c80a6;
+}
+
+.codex-search-input:focus {
+  outline: none;
+}
+
+.codex-search-count {
+  font-family: var(--font-ui);
+  font-size: 0.82rem;
+  color: #ffe89c;
+  letter-spacing: 0.06em;
+  padding: 4px 10px;
+  background: #1d1630;
+  border: 2px solid #524472;
+  flex-shrink: 0;
+}
+
+.codex-subhead {
+  font-family: var(--font-ui);
+  font-size: 0.96rem;
+  margin: 14px 0 10px;
+}
+
+.codex-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+  gap: 12px;
+}
+
+.codex-card {
+  background: linear-gradient(180deg, #171227 0%, #0f0b1b 100%);
+  border: 2px solid #453963;
+  border-left: 4px solid var(--brass);
+  padding: 13px 15px;
+  font-family: var(--font-body);
+  font-size: 1.05rem;
+  line-height: 1.38;
+  box-shadow: 4px 4px 0 rgba(5, 3, 10, 0.85);
+}
+
+.codex-card-head {
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.codex-card-head img {
+  width: 40px;
+  height: 40px;
+}
+
+.codex-card-head strong {
+  font-family: var(--font-ui);
+  font-size: 0.98rem;
+  line-height: 1.25;
+  text-shadow: 2px 2px 0 #07050d;
+}
+
+.codex-card-head small {
+  font-family: var(--font-ui);
+  font-size: 0.74rem;
+  color: #b5a8cc;
+  margin-top: 2px;
+}
+
+.codex-card p {
+  font-size: 1.05rem;
+  color: #ece2cf;
+  margin: 0 0 8px;
+}
+
+.item-lore-quote {
+  font-family: var(--font-body);
+  font-size: 0.98rem;
+  line-height: 1.35;
+}
+
+.codex-tiers {
+  font-size: 0.96rem;
+  gap: 4px;
+  padding-top: 7px;
+  color: #c2b6d9;
+}
+
+.secrets-grid {
+  grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+  gap: 12px;
+}
+
+.secret-card {
+  padding: 13px 15px;
+  gap: 7px;
+  border-width: 2px;
+  box-shadow: 4px 4px 0 rgba(5, 3, 10, 0.85);
+}
+
+.secret-title {
+  font-family: var(--font-ui);
+  font-size: 0.96rem;
+}
+
+.secret-reward {
+  font-size: 0.84rem;
+}
+
+.secret-cond {
+  font-size: 1rem;
+  line-height: 1.36;
+}
+
+.secrets-filter-btn,
+.bestiary-filter-btn {
+  font-family: var(--font-ui);
+  font-size: 0.8rem;
+  padding: 8px 12px;
+  border-width: 2px;
+}
+
+.bestiary-card {
+  font-size: 1.02rem;
+}
+
+.bestiary-head-row strong {
+  font-family: var(--font-ui);
+  font-size: 0.96rem;
+}
+
+.bestiary-sub,
+.bestiary-tip {
+  font-size: 0.98rem;
+  line-height: 1.36;
+}
+
+/* Pause Menu & 8-Stalk Ocular Wheel scale-up */
+.pause-header h1 {
+  font-size: clamp(1.3rem, 2.4vw, 2rem);
+}
+
+.pause-eyebrow {
+  font-size: 0.92rem;
+}
+
+.pause-grid {
+  grid-template-columns: minmax(310px, 390px) minmax(0, 1fr);
+  gap: clamp(20px, 2.8vw, 36px);
+}
+
+.pause-nav-btn {
+  padding: 15px 20px;
+  font-size: 1.06rem;
+}
+
+.pause-vital-card span,
+.pause-stat-strip span,
+.pause-sub-kicker {
+  font-size: 0.82rem;
+}
+
+.pause-vital-card strong,
+.pause-stat-strip strong {
+  font-size: 1.2rem;
+}
+
+.pause-vital-card small,
+.pause-scroll-row span,
+.pause-empty-note {
+  font-size: 0.98rem;
+}
+
+.pause-item-chip {
+  font-size: 0.94rem;
+  padding: 8px 13px 8px 10px;
+}
+
+.pause-controls-bar {
+  font-size: 0.94rem;
+}
+
+.wheel-header h1 {
+  font-size: clamp(1.25rem, 2.2vw, 1.88rem);
+}
+
+.wheel-sub {
+  font-size: 1.02rem;
+}
+
+.wheel-stat-strip span {
+  font-size: 0.78rem;
+}
+
+.wheel-stat-strip strong {
+  font-size: 1.16rem;
+}
+
+.wheel-tab-btn {
+  font-size: 0.94rem;
+  padding: 11px 16px;
+}
+
+.inspect-card {
+  font-size: 1rem;
+}
+
+.inspect-desc,
+.inspect-tiers,
+.syn-card-body p,
+.recipe-desc {
+  font-size: 0.98rem;
+  line-height: 1.38;
+}
+
+/* Unified Retro Modal Footer Control Legend */
+.modal-control-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px 20px;
+  margin-top: 12px;
+  padding: 10px 16px;
+  background: #0a0714;
+  border: 2px solid #41355e;
+  font-family: var(--font-ui);
+  font-size: 0.8rem;
+  letter-spacing: 0.06em;
+  color: #c5b8de;
+  flex-shrink: 0;
+  text-shadow: 1px 1px 0 #05030a;
+}
+
+.modal-control-legend strong {
+  color: #ffe88c;
+}
+
+/* ========================================================================= */
+/* UNMISTAKABLE CONSOLE GAMEPAD & KEYBOARD FOCUS CURSORS (.gp-focused)       */
+/* ========================================================================= */
+@keyframes gp-focus-pulse {
+  from {
+    box-shadow:
+      0 0 0 3px #07050d,
+      0 0 0 6px #ffe666,
+      0 0 18px rgba(255, 230, 102, 0.55);
+  }
+  to {
+    box-shadow:
+      0 0 0 3px #07050d,
+      0 0 0 6px #fff8c4,
+      0 0 26px rgba(255, 230, 102, 0.85);
+  }
+}
+
+.rpg-btn:focus-visible,
+.rpg-btn.gp-focused,
+.options-tab-btn:focus-visible,
+.options-tab-btn.gp-focused,
+.codex-tab:focus-visible,
+.codex-tab.gp-focused,
+.wheel-tab-btn:focus-visible,
+.wheel-tab-btn.gp-focused,
+.wheel-slot:focus-visible,
+.wheel-slot.gp-focused,
+.wheel-center-core:focus-visible,
+.wheel-center-core.gp-focused,
+.keybind-btn:focus-visible,
+.keybind-btn.gp-focused,
+.gp-mode-btn:focus-visible,
+.gp-mode-btn.gp-focused,
+.secrets-filter-btn:focus-visible,
+.secrets-filter-btn.gp-focused,
+.bestiary-filter-btn:focus-visible,
+.bestiary-filter-btn.gp-focused,
+.sp-prize-card:focus-visible,
+.sp-prize-card.gp-focused,
+.variant-crest:focus-visible,
+.variant-crest.gp-focused,
+.diff-pill:focus-visible,
+.diff-pill.gp-focused,
+.mm-track-tag:focus-visible,
+.mm-track-tag.gp-focused,
+.mm-secrets-pill:focus-visible,
+.mm-secrets-pill.gp-focused,
+.pause-item-chip:focus-visible,
+.pause-item-chip.gp-focused,
+.mini-power-chip:focus-visible,
+.mini-power-chip.gp-focused,
+.studio-track-item:focus-visible,
+.studio-track-item.gp-focused,
+.studio-sec-btn:focus-visible,
+.studio-sec-btn.gp-focused,
+.swap-slot-btn:focus-visible,
+.swap-slot-btn.gp-focused,
+.rpg-close-btn:focus-visible,
+.rpg-close-btn.gp-focused,
+input[type="range"]:focus-visible,
+input[type="range"].gp-focused,
+.codex-search-input:focus-visible,
+.codex-search-input.gp-focused {
+  outline: none !important;
+  border-color: #ffe666 !important;
+  position: relative;
+  z-index: 6;
+  animation: gp-focus-pulse 0.85s ease-in-out infinite alternate;
+}
+
+.menu-cmd-btn.gp-focused,
+.menu-cmd-btn:focus {
+  background: linear-gradient(90deg, rgba(148, 46, 50, 0.96) 0%, rgba(52, 34, 78, 0.92) 100%);
+  border-color: #ffe666;
+  border-left-width: 5px;
+  color: #fffbe0;
+  transform: translateX(8px);
+  outline: none;
+  box-shadow: 0 0 0 3px #07050d, 0 0 22px rgba(255, 230, 102, 0.55);
+}
+
+.menu-cmd-btn.gp-focused .cmd-cursor,
+.menu-cmd-btn:focus .cmd-cursor {
+  opacity: 1;
+  transform: translateX(0);
+}
+
+.rpg-check-row:has(input:focus-visible),
+.rpg-check-row:has(input.gp-focused) {
+  background: rgba(255, 230, 102, 0.14);
+  outline: 2px solid #ffe666;
+  outline-offset: -2px;
+}
+
+/* Adaptive Responsive Breakpoints (1024x640, 1280x720, Tablets & Small Screens) */
+@media (max-height: 720px) and (min-width: 981px) {
+  .options-dialog .dialog-shell,
+  .codex-dialog-shell {
+    padding: 12px 18px;
+  }
+  .dialog-header {
+    padding-bottom: 8px;
+    margin-bottom: 10px;
+  }
+  .options-tabs,
+  .codex-tabs {
+    margin-bottom: 8px;
+  }
+  .options-panel {
+    padding: 11px 14px;
+  }
+  .rpg-check-row {
+    padding: 6px 6px;
+  }
+  .keybind-row {
+    padding: 5px 8px;
+  }
+  .dialog-footer {
+    padding-top: 8px;
+    margin-top: 8px;
+  }
+  .modal-control-legend {
+    margin-top: 8px;
+    padding: 6px 12px;
+    font-size: 0.72rem;
+  }
+  .wheel-fullscreen-wrap {
+    padding: 8px 14px;
+  }
+  .wheel-header {
+    padding-bottom: 5px;
+  }
+  .wheel-stage-layout {
+    grid-template-columns: minmax(320px, 348px) minmax(0, 1fr);
+    gap: 12px;
+  }
+  .wheel-stage {
+    transform: scale(0.82);
+    transform-origin: top center;
+    margin-bottom: -64px;
+  }
+  .wheel-stage-box {
+    padding: 6px 8px;
+  }
+  .pause-fullscreen-wrap {
+    padding: 10px 14px;
+  }
+  .pause-header {
+    padding-bottom: 8px;
+    margin-bottom: 8px;
+  }
+  .pause-vitals-grid {
+    gap: 8px;
+  }
+}
+
+@media (max-width: 1120px) {
+  .options-grid.three-col {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .codex-grid {
+    grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  }
+  .keybind-btn {
+    min-width: 72px;
+    padding: 5px 7px;
+    font-size: 0.76rem;
+  }
+}
+
+@media (max-width: 780px) {
+  .options-grid,
+  .options-grid.three-col {
+    grid-template-columns: 1fr;
+  }
+  .codex-grid,
+  .secrets-grid {
+    grid-template-columns: 1fr;
+  }
+  .dialog-header,
+  .dialog-footer,
+  .gp-status-banner {
+    flex-wrap: wrap;
+  }
 }

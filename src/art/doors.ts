@@ -16,6 +16,7 @@ function drawNorthArchway(
   const isReliq = door.targetType === 'reliquary';
   const isShop = door.targetType === 'shop';
   const isSecret = door.targetType === 'secret';
+  const isSecretCombat = door.targetType === 'secret_combat';
   const isAltar = door.targetType === 'altar';
   const isArena = door.targetType === 'arena';
   const isHeroParty = door.targetType === 'hero_party';
@@ -24,6 +25,7 @@ function drawNorthArchway(
   const isTreasury = door.targetType === 'treasury';
 
   // Hidden Secret Wall Seam: subtle fair hairline fissure in stone brickwork
+  // (Hidden Combat Den fissures carry a faint crimson-etched hairline tell!)
   if (door.secretHidden) {
     ctx.fillStyle = b.ink;
     ctx.fillRect(-2, -22, 1, 5);
@@ -31,9 +33,13 @@ function drawNorthArchway(
     ctx.fillRect(1, -14, 1, 5);
     ctx.fillRect(0, -9, 2, 4);
     ctx.fillRect(-2, -13, 2, 1);
-    ctx.fillStyle = b.wallTrim;
+    ctx.fillStyle = isSecretCombat ? '#782234' : b.wallTrim;
     ctx.fillRect(-1, -21, 1, 3);
     ctx.fillRect(2, -13, 1, 4);
+    if (isSecretCombat && Math.floor(time * 2.5) % 2 === 0) {
+      ctx.fillStyle = '#cf3e54';
+      ctx.fillRect(0, -16, 1, 2);
+    }
     // Tiny rubble speck at base
     ctx.fillStyle = b.wallLight;
     ctx.fillRect(-3, -2, 2, 1);
@@ -41,16 +47,21 @@ function drawNorthArchway(
     return;
   }
 
-  // Open Blasted Secret Passage
-  if (isSecret) {
+  // Open Blasted Secret Passage (Violet mist for Treasure Vault, Crimson ember mist for Hidden Combat Den!)
+  if (isSecret || isSecretCombat) {
     ctx.fillStyle = b.ink;
     ctx.fillRect(-18, -24, 36, 24);
-    ctx.fillStyle = b.wallDark;
+    ctx.fillStyle = isSecretCombat ? '#3b1520' : b.wallDark;
     ctx.fillRect(-20, -22, 4, 22);
     ctx.fillRect(16, -22, 4, 22);
     ctx.fillRect(-16, -26, 32, 4);
-    // Swirling faint violet glow inside passage
-    ctx.fillStyle = '#47216b';
+    if (isSecretCombat) {
+      ctx.fillStyle = '#a82a40';
+      ctx.fillRect(-19, -20, 1, 16);
+      ctx.fillRect(18, -20, 1, 16);
+    }
+    // Swirling faint mist glow inside passage
+    ctx.fillStyle = isSecretCombat ? '#6e1828' : '#47216b';
     for (let y = -20; y < -2; y++) {
       for (let x = -13; x < 13; x++) {
         const d = Math.hypot(x / 13, (y + 11) / 10);
@@ -58,6 +69,20 @@ function drawNorthArchway(
           ctx.fillRect(x, y, 1, 1);
         }
       }
+    }
+    if (!door.open) {
+      // Barred iron portcullis while fighting inside an uncleared Hidden Combat Den!
+      ctx.fillStyle = '#1d1826';
+      for (let bx = -12; bx <= 12; bx += 6) {
+        ctx.fillRect(bx, -22, 2, 22);
+      }
+      ctx.fillStyle = '#5e4f6e';
+      for (let bx = -12; bx <= 12; bx += 6) {
+        ctx.fillRect(bx, -22, 1, 22);
+      }
+      ctx.fillStyle = '#2d2438';
+      ctx.fillRect(-16, -15, 32, 2);
+      ctx.fillRect(-16, -7, 32, 2);
     }
     return;
   }
@@ -590,4 +615,105 @@ export function drawSecretPortal(
     ctx.fillStyle = i % 2 === 0 ? '#5cf2de' : '#f578eb';
     ctx.fillRect(rx - 1, ry - 1, 3, 3);
   }
+}
+
+/**
+ * Ornate House Xorlarrin South-Wall Return Archway for Vaelora's Pact Shrine!
+ * Clearly marks the exit corridor with obsidian-amethyst masonry, swirling magenta-violet portal light,
+ * flanking flickering altar braziers, and animated downward beckoning exit chevrons.
+ */
+export function drawPactExitArchway(
+  ctx: CanvasRenderingContext2D,
+  biome: BiomePalette,
+  time: number,
+): void {
+  const cx = Math.round(ROOM_OFFSET_X + ROOM_INNER_W / 2);
+  const sy = Math.round(ROOM_OFFSET_Y + ROOM_INNER_H);
+
+  ctx.save();
+  ctx.translate(cx, sy);
+
+  // Outer carved obsidian-and-amethyst south gateway silhouette (flush at y = 0..29)
+  ctx.fillStyle = biome.ink;
+  ctx.fillRect(-24, -1, 48, 28);
+  ctx.fillRect(-20, 26, 40, 4);
+  ctx.fillRect(-15, 29, 30, 3);
+
+  // Sculpted plum-obsidian jambs & bottom lintel
+  ctx.fillStyle = '#3b154d';
+  ctx.fillRect(-22, 0, 44, 26);
+  ctx.fillRect(-18, 25, 36, 4);
+  ctx.fillRect(-13, 28, 26, 3);
+
+  // Amethyst & crimson bevel highlights along stonework
+  ctx.fillStyle = '#7b2ca6';
+  ctx.fillRect(-22, 0, 4, 25);
+  ctx.fillRect(18, 0, 4, 25);
+  ctx.fillRect(-18, 26, 36, 2);
+  ctx.fillStyle = '#d88aff';
+  ctx.fillRect(-22, 0, 1, 24);
+  ctx.fillRect(-13, 28, 26, 1);
+
+  // Inscribed glowing crimson-magenta side runes on left & right pillars
+  const runeGlow = Math.sin(time * 5.2) > -0.2 ? '#ff6be0' : '#c74be0';
+  ctx.fillStyle = runeGlow;
+  ctx.fillRect(-20, 6, 2, 3);
+  ctx.fillRect(-20, 14, 2, 3);
+  ctx.fillRect(18, 6, 2, 3);
+  ctx.fillRect(18, 14, 2, 3);
+
+  // Recessed portal opening filled with swirling Bayer-dithered crimson-violet return mist!
+  ctx.fillStyle = biome.ink;
+  ctx.fillRect(-14, 0, 28, 23);
+  ctx.fillRect(-11, 22, 22, 3);
+  ctx.fillStyle = '#12051f';
+  ctx.fillRect(-12, 0, 24, 21);
+
+  const shift = Math.floor(time * 18);
+  for (let y = 0; y < 21; y++) {
+    for (let x = -12; x < 12; x++) {
+      const dx = x / 12;
+      const dy = (y - 9) / 11;
+      const d = Math.hypot(dx, dy);
+      if (d < 1.05 && bayerThreshold(x + 24, y + shift) < (1.05 - d) * 0.92) {
+        ctx.fillStyle = d < 0.35 ? '#ffd6ff' : d < 0.68 ? '#e048b8' : '#5e1a8a';
+        ctx.fillRect(x, y, 1, 1);
+      }
+    }
+  }
+
+  // Animated downward-pointing exit chevrons (`v`) guiding the Beholder smoothly out!
+  for (let k = 0; k < 2; k++) {
+    const prog = (time * 1.35 + k * 0.5) % 1;
+    const cyOff = Math.round(3 + prog * 13);
+    ctx.fillStyle = prog > 0.55 ? '#ffffff' : '#ffb8f4';
+    ctx.fillRect(-4, cyOff, 2, 1);
+    ctx.fillRect(2, cyOff, 2, 1);
+    ctx.fillRect(-2, cyOff + 1, 2, 1);
+    ctx.fillRect(0, cyOff + 1, 2, 1);
+    ctx.fillRect(-1, cyOff + 2, 2, 1);
+  }
+
+  // Twin flanking violet-flame wall beacons at the threshold corners
+  const flick = Math.floor(time * 10) % 2;
+  for (const bx of [-21, 18]) {
+    ctx.fillStyle = biome.ink;
+    ctx.fillRect(bx - 1, -4, 5, 5);
+    ctx.fillStyle = '#e03c8a';
+    ctx.fillRect(bx, -3 - flick, 3, 3 + flick);
+    ctx.fillStyle = '#fff0ff';
+    ctx.fillRect(bx + 1, -2 - flick, 1, 2);
+  }
+
+  // Bottom crescent eye keystone seal
+  ctx.fillStyle = biome.ink;
+  ctx.fillRect(-6, 24, 12, 8);
+  ctx.fillStyle = '#c94be0';
+  ctx.fillRect(-5, 25, 10, 6);
+  ctx.fillStyle = '#ffe6ff';
+  ctx.fillRect(-3, 27, 6, 2);
+  ctx.fillStyle = '#4a0d38';
+  ctx.fillRect(-1, 26, 2, 4);
+
+  ctx.restore();
 }

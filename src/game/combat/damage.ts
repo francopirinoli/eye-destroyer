@@ -39,11 +39,8 @@ import {
 } from './projectiles';
 import { CombatContext, showBanner } from './types';
 
-export function detonateBarrel(ctx: CombatContext, col: number, row: number): void {
-  if (ctx.room.tiles[row][col] !== 'barrel') return;
-  ctx.room.tiles[row][col] = 'floor';
-  const bx = ROOM_OFFSET_X + col * TILE_SIZE + TILE_SIZE / 2;
-  const by = ROOM_OFFSET_Y + row * TILE_SIZE + TILE_SIZE / 2;
+/** Detonates an explosive powder barrel at arbitrary world coordinates (handles chain blasts, tiles, enemies & secret walls!). */
+export function detonateBarrelAt(ctx: CombatContext, bx: number, by: number): void {
   const blastR = 56;
 
   ctx.sound.playBombExplode();
@@ -54,7 +51,7 @@ export function detonateBarrel(ctx: CombatContext, col: number, row: number): vo
   ctx.particles.spawnBurst(bx, by, 14, '#ffe678', 25, 95, 0.2, 0.45, 2);
   ctx.particles.addDecal(ctx.room.decals, bx, by, 'crater', '#1a1118', 16);
 
-  // Chain reaction with adjacent barrels, urns & cracked rocks!
+  // Chain reaction with adjacent tile barrels, urns & cracked rocks!
   for (let r = 0; r < ROOM_ROWS; r++) {
     for (let c = 0; c < ROOM_COLS; c++) {
       const tx = ROOM_OFFSET_X + c * TILE_SIZE + TILE_SIZE / 2;
@@ -69,6 +66,9 @@ export function detonateBarrel(ctx: CombatContext, col: number, row: number): vo
     }
   }
 
+  // Chain reaction with any dynamic pushable barrels within blast radius!
+  detonateBarrelsInRadius(ctx, bx, by, blastR);
+
   revealNearbySecretDoors(ctx, bx, by, blastR);
 
   for (const e of ctx.room.enemies) {
@@ -80,6 +80,41 @@ export function detonateBarrel(ctx: CombatContext, col: number, row: number): vo
 
   if (!ctx.player.explosionImmune && dist(bx, by, ctx.player.x, ctx.player.y) <= blastR * 0.68) {
     hitPlayer(ctx, 2);
+  }
+}
+
+/** Detonates all dynamic pushable powder barrels within `radius` of `(wx, wy)`. */
+export function detonateBarrelsInRadius(ctx: CombatContext, wx: number, wy: number, radius: number): void {
+  const barrels = ctx.room.barrels;
+  if (!barrels || barrels.length === 0) return;
+  const triggered: { x: number; y: number }[] = [];
+  for (let i = barrels.length - 1; i >= 0; i--) {
+    const bar = barrels[i];
+    if (dist(wx, wy, bar.x, bar.y) <= radius + bar.radius) {
+      triggered.push({ x: bar.x, y: bar.y });
+      barrels.splice(i, 1);
+    }
+  }
+  for (const pos of triggered) {
+    detonateBarrelAt(ctx, pos.x, pos.y);
+  }
+}
+
+export function detonateBarrel(ctx: CombatContext, col: number, row: number): void {
+  const bx = ROOM_OFFSET_X + col * TILE_SIZE + TILE_SIZE / 2;
+  const by = ROOM_OFFSET_Y + row * TILE_SIZE + TILE_SIZE / 2;
+  if (ctx.room.tiles[row][col] === 'barrel') {
+    ctx.room.tiles[row][col] = 'floor';
+    detonateBarrelAt(ctx, bx, by);
+    return;
+  }
+  // Fallback: if a dynamic barrel occupies this cell, detonate it cleanly
+  if (ctx.room.barrels && ctx.room.barrels.length > 0) {
+    const idx = ctx.room.barrels.findIndex((b) => dist(b.x, b.y, bx, by) <= TILE_SIZE * 0.65);
+    if (idx !== -1) {
+      const [bar] = ctx.room.barrels.splice(idx, 1);
+      detonateBarrelAt(ctx, bar.x, bar.y);
+    }
   }
 }
 
@@ -383,7 +418,7 @@ export function explodeBomb(ctx: CombatContext, bomb: LiveBomb): void {
     });
   }
 
-  // Break tiles in radius
+  // Break tiles & chain-detonate dynamic barrels in radius
   for (let r = 0; r < ROOM_ROWS; r++) {
     for (let c = 0; c < ROOM_COLS; c++) {
       const tx = ROOM_OFFSET_X + c * TILE_SIZE + TILE_SIZE / 2;
@@ -393,6 +428,7 @@ export function explodeBomb(ctx: CombatContext, bomb: LiveBomb): void {
       }
     }
   }
+  detonateBarrelsInRadius(ctx, bomb.x, bomb.y, blastR);
 
   // Reveal Secret Walls!
   revealNearbySecretDoors(ctx, bomb.x, bomb.y, blastR);
@@ -455,6 +491,14 @@ export function raycastBeam(
       cy > ROOM_OFFSET_Y + ROOM_INNER_H - 2
     ) {
       break;
+    }
+    // Dynamic pushable powder barrels explode instantly when hit by Eye Beams!
+    if (ctx.room.barrels && ctx.room.barrels.length > 0) {
+      const hitBarIdx = ctx.room.barrels.findIndex((b) => dist(cx, cy, b.x, b.y) <= b.radius + 3);
+      if (hitBarIdx !== -1) {
+        const [bar] = ctx.room.barrels.splice(hitBarIdx, 1);
+        detonateBarrelAt(ctx, bar.x, bar.y);
+      }
     }
     const tile = getTileAtWorld(ctx.room, cx, cy);
     if (
@@ -1097,9 +1141,17 @@ export function damageEnemy(
     enemy.wallSlamTier = Math.max(enemy.wallSlamTier, sourceTier);
   }
 
-  // Boss & Hero Party damage charges Central Eye Motes so active stays lively!
-  if (enemy.isBoss || enemy.isHero) {
-    if (addCentralMotes(ctx.player, finalDmg * (enemy.isBoss ? 0.65 : 0.48))) {
+  // Boss & Hero Party damage charges Central Eye Motes normalized by Max HP so charge pace stays balanced across Tiers I–VIII!
+  // Never self-charge while the Central Eye is actively firing (Astral Dynamo's minion-kill refund still triggers on kills).
+  if (
+    (enemy.isBoss || enemy.isHero) &&
+    ctx.player.centralActiveTimer <= 0 &&
+    ctx.player.centralCharge < ctx.player.centralMaxCharge
+  ) {
+    const moteGain = enemy.isBoss
+      ? (finalDmg / Math.max(550, enemy.maxHp)) * 480
+      : (finalDmg / Math.max(140, enemy.maxHp)) * 75;
+    if (addCentralMotes(ctx.player, moteGain)) {
       ctx.particles.spawnText(ctx.player.x, ctx.player.y - 18, 'EYE CHARGED!', '#ffe580', 0.9);
       ctx.sound.playPickup(false);
     }
@@ -2343,6 +2395,7 @@ export function detonateMortar(
       }
     }
   }
+  detonateBarrelsInRadius(ctx, x, y, blastRadius);
   scorchMyceliumInRadius(ctx, x, y, blastRadius);
   revealNearbySecretDoors(ctx, x, y, blastRadius);
 
@@ -2626,6 +2679,7 @@ export function detonatePyreMine(ctx: CombatContext, pr: Projectile): void {
       }
     }
   }
+  detonateBarrelsInRadius(ctx, pr.x, pr.y, blastR);
   revealNearbySecretDoors(ctx, pr.x, pr.y, blastR);
 
   const blastHitIds = new Set<number>();

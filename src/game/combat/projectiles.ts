@@ -27,6 +27,8 @@ export function spawnBomb(
   vx = 0,
   vy = 0,
 ): void {
+  const overlappingOwner =
+    fromPlayer && dist(x, y, ctx.player.x, ctx.player.y) < ctx.player.radius + 11;
   ctx.bombs.push({
     id: nextBombId++,
     x,
@@ -37,6 +39,9 @@ export function spawnBomb(
     maxFuse: 1.5,
     radius: 8,
     fromPlayer,
+    pushGrace: fromPlayer ? 0.14 : 0,
+    awaitingOwnerExit: overlappingOwner,
+    pushVfxCd: 0,
   });
 }
 
@@ -72,8 +77,15 @@ export function revealNearbySecretDoors(
       syncRoomDoorStates(ctx.room, ctx.floor.rooms);
       progression.recordEvent({ type: 'secret_room_opened' });
       ctx.sound.playPickup(true);
-      ctx.particles.spawnBurst(dc.x, dc.y, 18, '#c77dff', 30, 110, 0.3, 0.65, 3);
-      showBanner(ctx, 'SECRET CHAMBER REVEALED', 'HIDDEN PASSAGE BREACHED', '#d699ff', 2.0);
+      const isCombatDen = door.targetType === 'secret_combat';
+      ctx.particles.spawnBurst(dc.x, dc.y, 18, isCombatDen ? '#ff596c' : '#c77dff', 30, 110, 0.3, 0.65, 3);
+      showBanner(
+        ctx,
+        isCombatDen ? 'HIDDEN GAUNTLET BREACHED!' : 'SECRET VAULT REVEALED',
+        isCombatDen ? 'ELITE COMBAT DEN UNSEALED — PREPARE FOR AMBUSH!' : 'HIDDEN TREASURE PASSAGE BREACHED',
+        isCombatDen ? '#ff6e7c' : '#d699ff',
+        2.2,
+      );
     }
   }
 }

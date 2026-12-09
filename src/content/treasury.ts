@@ -87,7 +87,7 @@ export const ARCADE_CABINETS: Record<ArcadeGameId, ArcadeCabinetInfo> = {
     controlsHint: 'WASD / ARROWS or MOUSE',
     howToPlay: 'Survive 12s weaving through crimson Underdark volleys & snatch gold pips (+2 Tickets each)!',
     costTeeth: 8,
-    maxTicketsHint: 'UP TO 28 TICKETS',
+    maxTicketsHint: 'UP TO 28 TIX + CHUTE BONUS',
   },
   mimic_smash: {
     id: 'mimic_smash',
@@ -98,7 +98,7 @@ export const ARCADE_CABINETS: Record<ArcadeGameId, ArcadeCabinetInfo> = {
     controlsHint: 'CLICK or KEYS [1–9]',
     howToPlay: 'Smash snapping Mimics (+2T) & Gilded Mimics (+4T) for 12s. SPARE friendly Deep Gnomes!',
     costTeeth: 8,
-    maxTicketsHint: 'UP TO 30 TICKETS',
+    maxTicketsHint: 'UP TO 28 TIX + CHUTE BONUS',
   },
   abyssal_claw: {
     id: 'abyssal_claw',
@@ -109,7 +109,7 @@ export const ARCADE_CABINETS: Record<ArcadeGameId, ArcadeCabinetInfo> = {
     controlsHint: 'SPACE / CLICK TO DROP',
     howToPlay: 'Time 3 swinging crane drops to snag Gems, Golden Tickets & Relic Crates from Black Loch!',
     costTeeth: 8,
-    maxTicketsHint: 'UP TO 32 TICKETS',
+    maxTicketsHint: 'UP TO 28 TIX + CHUTE BONUS',
   },
   loch_breaker: {
     id: 'loch_breaker',
@@ -120,7 +120,7 @@ export const ARCADE_CABINETS: Record<ArcadeGameId, ArcadeCabinetInfo> = {
     controlsHint: 'A/D, ARROWS or MOUSE',
     howToPlay: 'Deflect the glowing Eye-Orb to shatter crystal stalactite bricks for 14s!',
     costTeeth: 8,
-    maxTicketsHint: 'UP TO 30 TICKETS',
+    maxTicketsHint: 'UP TO 28 TIX + CHUTE BONUS',
   },
   drow_runes: {
     id: 'drow_runes',
@@ -131,7 +131,7 @@ export const ARCADE_CABINETS: Record<ArcadeGameId, ArcadeCabinetInfo> = {
     controlsHint: 'CLICK or KEYS [1–4]',
     howToPlay: 'Memorize and repeat up to 5 escalating glowing House Xorlarrin rune sequences!',
     costTeeth: 8,
-    maxTicketsHint: 'UP TO 33 TICKETS',
+    maxTicketsHint: 'UP TO 28 TIX + CHUTE BONUS',
   },
   spire_flap: {
     id: 'spire_flap',
@@ -142,7 +142,7 @@ export const ARCADE_CABINETS: Record<ArcadeGameId, ArcadeCabinetInfo> = {
     controlsHint: 'SPACE / CLICK TO FLAP',
     howToPlay: 'Thread your mini-Beholder through tight stalactite pillars for 14s (+3 Tickets per gap)!',
     costTeeth: 8,
-    maxTicketsHint: 'UP TO 32 TICKETS',
+    maxTicketsHint: 'UP TO 28 TIX + CHUTE BONUS',
   },
 };
 

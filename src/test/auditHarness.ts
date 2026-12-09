@@ -22,7 +22,8 @@ import { ALL_ARCADE_GAMES, ARCADE_EXCLUSIVE_RELIC_IDS, TREASURY_MILESTONES } fro
 import { COMPLETION_MARK_DEFS, getUnlockForReward, UNLOCK_DEFINITIONS } from '../content/unlocks';
 import { BEHOLDER_VARIANTS } from '../content/variants';
 import { SoundEngine } from '../engine/audio';
-import { InputState } from '../engine/input';
+import { applyRadialDeadzone, InputManager, InputState, pickBestConnectedGamepad } from '../engine/input';
+import { GamepadUINavigator } from '../engine/gamepadNav';
 import { ParticleSystem } from '../engine/particles';
 import { SeededRNG } from '../engine/rng';
 import {
@@ -47,18 +48,25 @@ import {
 } from '../game/beholder';
 import { startArcadeMinigame } from '../game/arcadeMinigames';
 import {
+  ARCADE_PRIZES,
+  awardArcadeCabinetResult,
   depositToDonationCoffer,
   FORTUNE_WHEEL_WEDGES,
+  getShellGameRoundConfig,
   redeemArcadePrize,
   resolveFortuneWheel,
+  resolvePendingSlotSpin,
   resolveShellGameResult,
   spinOcularSlot,
+  tickSlotMachines,
 } from '../game/casino';
 import {
   activateCentralEye,
   CombatContext,
+  completeAltarReroll,
   completeEyeSocketSwap,
   interactRoomFeature,
+  spawnBomb,
   spawnFriendlyMinion,
   triggerPlayerDash,
   updateCombat,
@@ -77,6 +85,8 @@ import { checkRoomClear, updatePickupsAndPedestals, updateRoomHazardsAndArena } 
 import { fireEnemyBolt, spawnPlayerProjectile } from '../game/combat/projectiles';
 import { fireEyeFromSlot } from '../game/combat/weapons';
 import {
+  ALL_SECRET_COMBAT_VARIANTS,
+  ALL_SECRET_VAULT_VARIANTS,
   buildEncounterPlan,
   createPactRoom,
   EncounterArchetype,
@@ -90,13 +100,27 @@ import {
   pickLensFromPool,
   pickRelicFromPool,
   pickScrollFromPool,
+  populateSecretCombatRoom,
+  populateSecretVault,
+  promoteBarrelsInRoom,
   roomKey,
 } from '../game/dungeon';
 import { progression } from '../game/progression';
 import { ENDING_DURATION, ENDING_SCRIPTS, EndingCutscene } from '../game/endingCutscene';
 import { deserializeActiveRun, serializeActiveRun } from '../game/runSave';
+import {
+  buildControlPrompts,
+  cloneSettings,
+  DEFAULT_GAMEPAD_BINDINGS,
+  DEFAULT_GAMEPAD_SETTINGS,
+  DEFAULT_KEYBINDS,
+  DEFAULT_SETTINGS,
+  rebindGamepadAction,
+  rebindKeyAction,
+} from '../game/settings';
 import { createTentacleRigs, snapTentaclesToPlayer, updateTentacles } from '../game/tentacles';
 import {
+  AltarMachine,
   BeholderVariantId,
   CentralLensId,
   Enemy,
@@ -104,6 +128,7 @@ import {
   EyeId,
   FloorData,
   ROOM_COLS,
+  ROOM_ENTRY_SPAWN_DELAY,
   ROOM_INNER_H,
   ROOM_INNER_W,
   ROOM_OFFSET_X,
@@ -3475,7 +3500,10 @@ function auditV4Phase4SpecialRooms(): AuditAssertionResult[] {
     let paidSpins = 0;
     for (let s = 0; s < 30; s++) {
       const res = spinOcularSlot(ctx, slotM);
-      if (res.paid) paidSpins++;
+      if (res.paid) {
+        paidSpins++;
+        resolvePendingSlotSpin(ctx, slotM);
+      }
       if (res.reels.length !== 3) failures.push('badReels');
     }
     if (paidSpins !== 30 || !Number.isFinite(ctx.player.teeth)) failures.push(`slotSpins=${paidSpins}`);
@@ -4376,6 +4404,918 @@ function simulateEightTierEconomyAndDpsTelemetry(): {
   return { rows, assertions };
 }
 
+/** v4.1 Phase 1 Audit: Boss Central Eye charge normalization, 1.6s room-entry spawn grace & visible Pact exit pass-through! */
+function auditV41Phase1CoreFeel(): AuditAssertionResult[] {
+  const out: AuditAssertionResult[] = [];
+
+  // 1. Boss Central Eye Max-HP Normalized Charge & Zero Self-Charging While Active
+  try {
+    const failures: string[] = [];
+
+    // Tier I Boss vs Tier VIII Boss: dealing 25% MaxHP must grant ~1 pip on BOTH (never instant full spam on Tier VIII!)
+    for (const [tier, kind] of [
+      [1, 'boss_ossuary'],
+      [8, 'boss_xanathos'],
+    ] as const) {
+      const { ctx } = createTestContext('oculus', tier, `V41-CHG-T${tier}`);
+      ctx.player.stats.luck = -10;
+      ctx.player.centralCharge = 0;
+      ctx.player.centralMotes = 0;
+      ctx.player.centralActiveTimer = 0;
+      const boss = spawnEnemy(kind, ctx.player.x + 80, ctx.player.y, tier, 'none', ctx.rng);
+      boss.spawnTimer = 0;
+      ctx.room.enemies = [boss];
+
+      const quarterHp = Math.round(boss.maxHp * 0.25);
+      // Apply in moderate chunks to bypass anti-burst smoothing cleanly
+      const chunks = 8;
+      const chunkDmg = Math.max(1, Math.round(quarterHp / chunks));
+      for (let i = 0; i < chunks; i++) {
+        boss.recentDamageTaken = 0;
+        damageEnemy(ctx, boss, chunkDmg, '#fff', 0, 0, 'amber');
+      }
+      const totalMotes = ctx.player.centralCharge * 100 + ctx.player.centralMotes;
+      if (totalMotes < 80 || totalMotes > 165) {
+        failures.push(`T${tier}QuarterMotes=${totalMotes.toFixed(0)}`);
+      }
+    }
+
+    // Active Central Eye MUST NOT self-charge from Boss damage!
+    const { ctx: cAct } = createTestContext('oculus', 8, 'V41-NO-SELF-CHG');
+    cAct.player.centralCharge = 0;
+    cAct.player.centralMotes = 0;
+    cAct.player.centralActiveTimer = 2.0;
+    const xBoss = spawnEnemy('boss_xanathos', cAct.player.x + 80, cAct.player.y, 8, 'none', cAct.rng);
+    xBoss.spawnTimer = 0;
+    cAct.room.enemies = [xBoss];
+    damageEnemy(cAct, xBoss, 600, '#fff', 0, 0, 'amber');
+    if (cAct.player.centralCharge !== 0 || cAct.player.centralMotes !== 0) {
+      failures.push(`selfCharged(chg=${cAct.player.centralCharge},motes=${cAct.player.centralMotes})`);
+    }
+
+    // Overflow motes MUST NOT bank when already at centralMaxCharge!
+    const { ctx: cFull } = createTestContext('oculus', 4, 'V41-NO-BANK');
+    cFull.player.centralCharge = cFull.player.centralMaxCharge;
+    cFull.player.centralMotes = 0;
+    const fBoss = spawnEnemy('boss_ignis', cFull.player.x + 80, cFull.player.y, 4, 'none', cFull.rng);
+    fBoss.spawnTimer = 0;
+    cFull.room.enemies = [fBoss];
+    damageEnemy(cFull, fBoss, 400, '#fff', 0, 0, 'amber');
+    if (cFull.player.centralMotes !== 0) {
+      failures.push(`bankedAtFull=${cFull.player.centralMotes}`);
+    }
+
+    out.push({
+      id: 'v41_boss_central_eye_charge_norm',
+      category: 'boss',
+      label: 'v4.1 Phase 1: Boss Central Eye charge normalized by Max HP (no Tier VIII spam & no self-charge)',
+      passed: failures.length === 0,
+      detail:
+        failures.length === 0
+          ? 'T1 & T8 25%-HP charge balanced (~1.2 pips), 0 self-charge while active, 0 overflow banking'
+          : `FAILED: ${failures.join(', ')}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v41_boss_central_eye_charge_norm',
+      category: 'boss',
+      label: 'v4.1 Phase 1: Boss Central Eye Charge Normalization',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  // 2. Room-Entry 1.60s Enemy Spawn Prep Grace (invulnerable & non-hostile while materializing, then awakens)
+  try {
+    const { ctx } = createTestContext('oculus', 1, 'V41-SPAWN-GRACE');
+    const foe = spawnEnemy('crawler', ctx.player.x + 4, ctx.player.y, 1, 'none', ctx.rng);
+    foe.spawnTimer = ROOM_ENTRY_SPAWN_DELAY;
+    foe.spawnMaxTimer = ROOM_ENTRY_SPAWN_DELAY;
+    ctx.room.enemies = [foe];
+    const hp0 = foe.hp;
+    const playerHp0 = ctx.player.redHp + ctx.player.astralHp;
+    damageEnemy(ctx, foe, 50, '#fff', 0, 0, 'amber');
+    stepSimulation(ctx, 0.8, false);
+    const immuneDuringGrace = foe.hp === hp0 && ctx.player.redHp + ctx.player.astralHp === playerHp0 && foe.spawnTimer > 0.6;
+    stepSimulation(ctx, 0.9, false);
+    damageEnemy(ctx, foe, 25, '#fff', 0, 0, 'amber');
+    const awakenedAfterGrace = foe.spawnTimer <= 0 && foe.hp < hp0;
+
+    out.push({
+      id: 'v41_room_entry_spawn_grace',
+      category: 'core',
+      label: 'v4.1 Phase 1: 1.60s Room-Entry Spawn Prep Window (safe repositioning before enemies materialize)',
+      passed: ROOM_ENTRY_SPAWN_DELAY === 1.6 && immuneDuringGrace && awakenedAfterGrace,
+      detail: `delay=${ROOM_ENTRY_SPAWN_DELAY}s, immuneDuringGrace=${immuneDuringGrace}, awakened=${awakenedAfterGrace}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v41_room_entry_spawn_grace',
+      category: 'core',
+      label: 'v4.1 Phase 1: Room-Entry Spawn Prep Window',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  // 3. Visible Pact Room South Return Archway Pass-Through
+  try {
+    const { ctx } = createTestContext('oculus', 2, 'V41-PACT-EXIT');
+    ctx.room = createPactRoom(2, ctx.rng, ctx.lootPool);
+    ctx.player.x = ROOM_OFFSET_X + ROOM_INNER_W / 2;
+    ctx.player.y = ROOM_OFFSET_Y + ROOM_INNER_H - 18;
+    const southInput: InputState = {
+      ...makeNeutralInput(ctx.player.x, ctx.player.y + 40),
+      moveY: 1,
+    };
+    for (let k = 0; k < 20; k++) {
+      updatePlayerMovement(ctx.player, southInput, ctx.room, 1 / 60);
+    }
+    const crossedSouthArch = ctx.player.y > ROOM_OFFSET_Y + ROOM_INNER_H + 1;
+
+    out.push({
+      id: 'v41_pact_room_visible_exit',
+      category: 'core',
+      label: 'v4.1 Phase 1: Pact Shrine South Return Archway permits clean exit pass-through',
+      passed: crossedSouthArch,
+      detail: `southY=${ctx.player.y.toFixed(1)} (threshold=${ROOM_OFFSET_Y + ROOM_INNER_H + 1})`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v41_pact_room_visible_exit',
+      category: 'core',
+      label: 'v4.1 Phase 1: Pact Shrine Visible Exit Archway',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  return out;
+}
+
+/** v4.1 Phase 2 Audit: Pushable Live Bombs, Heavy Body-Pushable Barrels (1-shot boom) & Selectable Reroll Crucible! */
+function auditV41Phase2PhysicsAndReroll(): AuditAssertionResult[] {
+  const out: AuditAssertionResult[] = [];
+
+  // 1. Live Bombs: Stay planted when cast/idle/shot; slide cleanly with weighty control ONLY when player steps clear & runs into them!
+  try {
+    const { ctx } = createTestContext('oculus', 1, 'V41-BOMB-PUSH');
+    const castX = ctx.player.x;
+    const castY = ctx.player.y;
+    spawnBomb(ctx, castX, castY, true, 0, 0);
+    // Standing still for 0.35s + firing a shot across the bomb must NOT auto-push it!
+    spawnPlayerProjectile(ctx, castX - 10, castY, 0, 220, 10, '#fff', '#fff', 1.0, 'amber', 1, 0, false, 20);
+    stepSimulation(ctx, 0.35, false);
+    const staysPlantedOnCast =
+      ctx.bombs.length === 1 && Math.hypot(ctx.bombs[0].x - castX, ctx.bombs[0].y - castY) < 1;
+
+    // Now step clear to the left so awaitingOwnerExit clears, then deliberately run right INTO the bomb!
+    ctx.player.x = castX - 42;
+    ctx.player.vx = 0;
+    stepSimulation(ctx, 0.05, false);
+    const clearedOwner = ctx.bombs.length === 1 && !ctx.bombs[0].awaitingOwnerExit;
+
+    ctx.player.x = castX - (ctx.player.radius + ctx.bombs[0].radius - 2);
+    ctx.player.vx = 115;
+    const runRightInput: InputState = { ...makeNeutralInput(castX + 50, castY), moveX: 1 };
+    let peakBombSpeed = 0;
+    for (let k = 0; k < 18; k++) {
+      updatePlayerMovement(ctx.player, runRightInput, ctx.room, 1 / 60);
+      updateCombat(ctx, false, 1 / 60);
+      if (ctx.bombs.length === 1) {
+        peakBombSpeed = Math.max(peakBombSpeed, Math.hypot(ctx.bombs[0].vx, ctx.bombs[0].vy));
+      }
+    }
+    const bombRunPushed =
+      ctx.bombs.length === 1 && ctx.bombs[0].x > castX + 14 && peakBombSpeed >= 70 && peakBombSpeed <= 135;
+
+    // Firing a shot directly across an already-clear bomb also must NOT fling it away
+    const settledX = ctx.bombs[0].x;
+    ctx.bombs[0].vx = 0;
+    ctx.bombs[0].vy = 0;
+    ctx.player.x = settledX - 70;
+    ctx.player.vx = 0;
+    spawnPlayerProjectile(ctx, settledX - 24, castY, 0, 220, 10, '#fff', '#fff', 1.0, 'amber', 1, 0, false, 20);
+    stepSimulation(ctx, 0.2, false);
+    const immuneToShotFling = ctx.bombs.length === 1 && Math.abs(ctx.bombs[0].x - settledX) < 1;
+
+    out.push({
+      id: 'v41_pushable_bombs_body_and_shot',
+      category: 'core',
+      label: 'v4.1 Phase 2: Live Bombs stay planted on cast/shots & slide with weighty control when run into',
+      passed: staysPlantedOnCast && clearedOwner && bombRunPushed && immuneToShotFling,
+      detail: `staysOnCast=${staysPlantedOnCast}, cleared=${clearedOwner}, runPushed=${bombRunPushed} (peakV=${peakBombSpeed.toFixed(0)}), noShotFling=${immuneToShotFling}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v41_pushable_bombs_body_and_shot',
+      category: 'core',
+      label: 'v4.1 Phase 2: Pushable Live Bombs',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  // 2. Heavy Body-Pushable Barrels: Heavier than Bombs, 1-Shot Projectile Boom & Breaches Secret Walls!
+  try {
+    const { ctx } = createTestContext('oculus', 1, 'V41-HEAVY-BARREL');
+    ctx.room.tiles[3][6] = 'barrel';
+    promoteBarrelsInRoom(ctx.room);
+    const promotedOk = (ctx.room.tiles[3][6] as string) === 'floor' && (ctx.room.barrels?.length ?? 0) === 1;
+    const bar = ctx.room.barrels![0];
+    const barStartX = bar.x;
+
+    // Glide body into barrel from left -> shifts right with heavy weight (slower than a bomb kick!)
+    ctx.player.x = bar.x - (ctx.player.radius + bar.radius - 3);
+    ctx.player.y = bar.y;
+    ctx.player.vx = 110;
+    const pushRightInput: InputState = { ...makeNeutralInput(bar.x + 40, bar.y), moveX: 1 };
+    let peakBarrelSpeed = 0;
+    for (let k = 0; k < 18; k++) {
+      updatePlayerMovement(ctx.player, pushRightInput, ctx.room, 1 / 60);
+      updateCombat(ctx, false, 1 / 60);
+      peakBarrelSpeed = Math.max(peakBarrelSpeed, Math.hypot(bar.vx, bar.vy));
+    }
+    const pushedHeavy = bar.x > barStartX + 10 && peakBarrelSpeed > 25 && peakBarrelSpeed < 120;
+
+    // Place pushed barrel beside a hidden East Secret Door and shoot it ONCE -> instant boom + Secret Door breached!
+    ctx.room.doors.E = {
+      dir: 'E',
+      targetGx: 6,
+      targetGy: 5,
+      targetType: 'secret',
+      locked: true,
+      secretHidden: true,
+      open: false,
+    };
+    bar.x = ROOM_OFFSET_X + ROOM_INNER_W - 22;
+    bar.y = ROOM_OFFSET_Y + ROOM_INNER_H / 2;
+    ctx.player.x = bar.x - 90;
+    ctx.player.y = bar.y;
+    spawnPlayerProjectile(ctx, bar.x - 24, bar.y, 0, 240, 10, '#fff', '#fff', 1.0, 'amber', 1, 0, false, 20);
+    stepSimulation(ctx, 0.16, false);
+    const shotDetonatedAndBreached = (ctx.room.barrels?.length ?? 0) === 0 && !ctx.room.doors.E.secretHidden;
+
+    out.push({
+      id: 'v41_heavy_pushable_barrels_and_1shot_boom',
+      category: 'core',
+      label: 'v4.1 Phase 2: Heavy Body-Pushable Barrels (heavier than bombs, 1-shot boom breaches secret walls)',
+      passed: promotedOk && pushedHeavy && shotDetonatedAndBreached,
+      detail: `promoted=${promotedOk}, heavyPush=${pushedHeavy} (peakV=${peakBarrelSpeed.toFixed(0)}), shotBoomSecret=${shotDetonatedAndBreached}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v41_heavy_pushable_barrels_and_1shot_boom',
+      category: 'core',
+      label: 'v4.1 Phase 2: Heavy Body-Pushable Barrels',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  // 3. Selectable Reroll Crucible Altar: Requests Picker & Reforges ONLY Chosen Stalk While Preserving Tier!
+  try {
+    const { ctx } = createTestContext('oculus', 3, 'V41-REROLL-PICK');
+    ctx.player.slots = Array(8).fill(null);
+    ctx.player.slots[0] = createEquippedEye('amber', 1);
+    ctx.player.slots[2] = createEquippedEye('cinder', 2);
+    ctx.player.teeth = 20;
+    const altar = {
+      id: 777,
+      kind: 'reroll' as const,
+      x: ctx.player.x + 12,
+      y: ctx.player.y,
+      usesLeft: 2,
+      cooldown: 0,
+      costTeeth: 7,
+    };
+    ctx.room.machines = [altar];
+    let requestedPicker = false;
+    ctx.onRequestAltarReroll = (m) => {
+      if (m.id === altar.id) requestedPicker = true;
+    };
+    const interacted = interactRoomFeature(ctx);
+    const chosenOk = completeAltarReroll(ctx, altar, 2);
+    const rerollOk =
+      interacted &&
+      requestedPicker &&
+      chosenOk &&
+      ctx.player.slots[0]?.id === 'amber' &&
+      ctx.player.slots[2]?.id !== 'cinder' &&
+      ctx.player.slots[2]?.tier === 2 &&
+      ctx.player.teeth === 13 &&
+      altar.usesLeft === 1;
+
+    out.push({
+      id: 'v41_altar_reroll_selectable_slot',
+      category: 'core',
+      label: 'v4.1 Phase 2: Reroll Crucible Altar lets player pick exact Eye Stalk & preserves Tier',
+      passed: rerollOk,
+      detail: `pickerHook=${requestedPicker}, slot0=${ctx.player.slots[0]?.id}, slot2=${ctx.player.slots[2]?.id}(T${ctx.player.slots[2]?.tier}), teeth=${ctx.player.teeth}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v41_altar_reroll_selectable_slot',
+      category: 'core',
+      label: 'v4.1 Phase 2: Selectable Reroll Crucible Altar',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  return out;
+}
+
+/** v4.1 Phase 3 Automated Audit: Dual Secret Rooms per Floor (6 Treasure Vaults + 4 Hidden Combat Dens) */
+function auditV41Phase3DualSecrets(): AuditAssertionResult[] {
+  const out: AuditAssertionResult[] = [];
+
+  // 1. Every floor across Tiers I..VIII spawns BOTH secret (Vault) & secret_combat (Den), isolated from Boss & hidden until breached/Scroll!
+  try {
+    let tiersVerified = 0;
+    let allDoorsHidden = true;
+    let zeroBossOrMutualLinks = true;
+    let allCombatDensActive = true;
+    let scrollRevealsBoth = true;
+
+    for (let tier = 1; tier <= 8; tier++) {
+      const { ctx } = createTestContext('oculus', tier, `V41-P3-T${tier}`);
+      ctx.floor = generateFloor(tier, ctx.rng, ctx.lootPool, false);
+      const rooms = Array.from(ctx.floor.rooms.values());
+      const vaults = rooms.filter((r) => r.type === 'secret');
+      const dens = rooms.filter((r) => r.type === 'secret_combat');
+      if (vaults.length === 1 && dens.length === 1) {
+        tiersVerified++;
+        const v = vaults[0];
+        const d = dens[0];
+        const vDoors = Object.values(v.doors).filter((dr): dr is NonNullable<typeof dr> => Boolean(dr));
+        const dDoors = Object.values(d.doors).filter((dr): dr is NonNullable<typeof dr> => Boolean(dr));
+        if (vDoors.length === 0 || dDoors.length === 0) allDoorsHidden = false;
+        for (const dr of [...vDoors, ...dDoors]) {
+          if (!dr.secretHidden) allDoorsHidden = false;
+          if (dr.targetType === 'boss') zeroBossOrMutualLinks = false;
+        }
+        if (vDoors.some((dr) => dr.targetType === 'secret_combat') || dDoors.some((dr) => dr.targetType === 'secret')) {
+          zeroBossOrMutualLinks = false;
+        }
+        if (d.cleared || d.enemies.length < 2) {
+          allCombatDensActive = false;
+        }
+        // Casting Scroll of All-Seeing reveals BOTH hidden secret rooms!
+        ctx.player.heldScroll = 'scroll_all_seeing';
+        useHeldScroll(ctx);
+        for (const dr of [...vDoors, ...dDoors]) {
+          if (dr.secretHidden) scrollRevealsBoth = false;
+        }
+      }
+    }
+
+    const ok =
+      tiersVerified === 8 &&
+      allDoorsHidden &&
+      zeroBossOrMutualLinks &&
+      allCombatDensActive &&
+      scrollRevealsBoth;
+    out.push({
+      id: 'v41_dual_secret_rooms_placement',
+      category: 'core',
+      label: 'v4.1 Phase 3: Every Tier (I–VIII) spawns 1 Secret Vault + 1 Hidden Combat Den (both hidden, isolated from Boss, Scroll reveals both)',
+      passed: ok,
+      detail: `tiers=${tiersVerified}/8, hidden=${allDoorsHidden}, noBossOrMutual=${zeroBossOrMutualLinks}, denCombat=${allCombatDensActive}, scrollReveals=${scrollRevealsBoth}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v41_dual_secret_rooms_placement',
+      category: 'core',
+      label: 'v4.1 Phase 3: Dual Secret Rooms Placement',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  // 2. All 6 Treasure Vault Archetypes populate cleanly while preserving Smuggler NPC + Tier IV Psionic Shrine!
+  try {
+    const { ctx } = createTestContext('oculus', 4, 'V41-P3-VAULTS');
+    ctx.floor = generateFloor(4, ctx.rng, ctx.lootPool, false);
+    const secretRoom = Array.from(ctx.floor.rooms.values()).find((r) => r.type === 'secret')!;
+    let allVariantsOk = true;
+    const summary: string[] = [];
+
+    for (const v of ALL_SECRET_VAULT_VARIANTS) {
+      populateSecretVault(secretRoom, ctx.rng, 4, ctx.lootPool, v);
+      const hasNpc = secretRoom.npc?.id === 'grisk' || secretRoom.npc?.id === 'barnaby';
+      const hasShrine = secretRoom.machines.some((m) => m.kind === 'psionic_shrine');
+      let specificOk = false;
+      if (v === 'gilded_cache') specificOk = secretRoom.chests.some((c) => c.tier === 'gilded');
+      if (v === 'arcade_alcove') specificOk = secretRoom.machines.some((m) => m.kind === 'arcade_cabinet');
+      if (v === 'slot_parlor') specificOk = secretRoom.machines.some((m) => m.kind === 'slot_machine');
+      if (v === 'smuggler_pantry') {
+        specificOk = secretRoom.pedestals.some((p) => p.itemType === 'relic') && (secretRoom.barrels?.length ?? 0) >= 2;
+      }
+      if (v === 'alchemist_stash') {
+        specificOk = secretRoom.pickups.filter((p) => p.kind === 'scroll').length >= 2 && secretRoom.chests.length >= 1;
+      }
+      if (v === 'forgotten_forge') {
+        specificOk = secretRoom.machines.some((m) => m.kind === 'fusion' || m.kind === 'reroll');
+      }
+      const vOk = hasNpc && hasShrine && specificOk;
+      if (!vOk) allVariantsOk = false;
+      summary.push(`${v}=${vOk}`);
+    }
+    const interiorsOk = hasCustomSpecialInterior('secret') && hasCustomSpecialInterior('secret_combat');
+
+    out.push({
+      id: 'v41_six_secret_vault_archetypes',
+      category: 'core',
+      label: 'v4.1 Phase 3: All 6 Secret Treasure Vault Archetypes + Custom Interiors + NPC/Psionic Shrine Preservation',
+      passed: allVariantsOk && interiorsOk,
+      detail: `${summary.join(', ')}, interiors=${interiorsOk}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v41_six_secret_vault_archetypes',
+      category: 'core',
+      label: 'v4.1 Phase 3: Six Secret Vault Archetypes',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  // 3. All 4 Hidden Combat Den Encounters spawn an Apex leader & award their tailored elite clear spoils!
+  try {
+    let allDensOk = true;
+    const summary: string[] = [];
+
+    for (const cVar of ALL_SECRET_COMBAT_VARIANTS) {
+      const { ctx } = createTestContext('oculus', 3, `V41-P3-DEN-${cVar}`);
+      ctx.floor = generateFloor(3, ctx.rng, ctx.lootPool, false);
+      const denRoom = Array.from(ctx.floor.rooms.values()).find((r) => r.type === 'secret_combat')!;
+      populateSecretCombatRoom(denRoom, ctx.rng, 3, false, cVar);
+      ctx.room = denRoom;
+      const hadLeader = denRoom.enemies.some((e) => e.isApexMiniboss && e.hp > 0);
+      const sealsBefore = ctx.player.guildSeals ?? 0;
+
+      // Slay all foes and invoke checkRoomClear
+      for (const e of denRoom.enemies) e.hp = 0;
+      denRoom.enemies = [];
+      checkRoomClear(ctx);
+
+      let spoilsOk = false;
+      if (cVar === 'apex_miniboss') {
+        spoilsOk = denRoom.pedestals.some((p) => p.itemType === 'relic') && denRoom.pickups.length >= 3;
+      } else if (cVar === 'rogue_champion') {
+        spoilsOk = (ctx.player.guildSeals ?? 0) === sealsBefore + 1 && denRoom.pedestals.length >= 1;
+      } else if (cVar === 'mimic_nest') {
+        spoilsOk =
+          denRoom.chests.some((c) => c.tier === 'gilded' && !c.isMimic) &&
+          denRoom.pickups.some((p) => p.kind === 'scroll') &&
+          denRoom.pickups.some((p) => p.kind === 'astral_heart');
+      } else if (cVar === 'cursed_reliquary') {
+        spoilsOk = denRoom.pedestals.some((p) => p.itemType === 'eye');
+      }
+      const ok = hadLeader && denRoom.cleared && spoilsOk;
+      if (!ok) allDensOk = false;
+      summary.push(`${cVar}=${ok}`);
+    }
+
+    out.push({
+      id: 'v41_four_secret_combat_dens_and_spoils',
+      category: 'core',
+      label: 'v4.1 Phase 3: All 4 Hidden Combat Den Encounters (Apex Miniboss, Rogue Champion +Seal, Mimic Nest, Cursed Reliquary)',
+      passed: allDensOk,
+      detail: summary.join(', '),
+    });
+  } catch (err) {
+    out.push({
+      id: 'v41_four_secret_combat_dens_and_spoils',
+      category: 'core',
+      label: 'v4.1 Phase 3: Hidden Combat Den Encounters',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  return out;
+}
+
+/** v4.1 Phase 4 Automated Audit: Synced Slot Spin, 3-Play Escalating Shell Game, 3-Play Arcade Cap & 7 Prizes */
+function auditV41Phase4CasinoAndArcade(): AuditAssertionResult[] {
+  const out: AuditAssertionResult[] = [];
+
+  // 1. Ocular Slot Machine: payout strictly held until 3-reel spin animation finishes!
+  try {
+    const { ctx } = createTestContext('oculus', 2, 'V41-P4-SLOTS');
+    ctx.player.teeth = 100;
+    const slotM: AltarMachine = {
+      id: 901,
+      kind: 'slot_machine',
+      x: ROOM_OFFSET_X + 180,
+      y: ROOM_OFFSET_Y + 112,
+      usesLeft: 8,
+      maxUses: 8,
+      cooldown: 0,
+      costTeeth: 5,
+      spinTimer: 0,
+    };
+    ctx.room.machines = [slotM];
+    const getPending = () => slotM.pendingSlotSpin;
+
+    // Force a guaranteed winning spin (3x Tooth) via pendingSlotSpin check across a real spin
+    const spin = spinOcularSlot(ctx, slotM);
+    const pendingAtStart = getPending();
+    const heldAtStart =
+      spin.paid &&
+      pendingAtStart != null &&
+      (slotM.spinTimer ?? 0) > 1.0 &&
+      ctx.room.pickups.length === 0 &&
+      ctx.room.pedestals.length === 0 &&
+      ctx.bombs.length === 0;
+
+    // Force pending outcome to teeth_win so we strictly verify ZERO drop mid-spin and drop AFTER spin!
+    if (pendingAtStart) {
+      pendingAtStart.tier = 'teeth_win';
+      pendingAtStart.reels = ['tooth', 'tooth', 'tooth'];
+    }
+    // Mid-spin (0.70s elapsed -> Reel 1 locked, Reels 2-3 still rolling -> STILL zero drops!)
+    for (let i = 0; i < 14; i++) tickSlotMachines(ctx, 0.05);
+    const pendingMid = getPending();
+    const stillHeldMidSpin =
+      pendingMid != null &&
+      pendingMid.locksPlayed >= 1 &&
+      ctx.room.pickups.length === 0;
+
+    // Finish spin (remaining ~0.85s -> all 3 reels lock -> payout drops!)
+    for (let i = 0; i < 20; i++) tickSlotMachines(ctx, 0.05);
+    const paidAfterSpin =
+      getPending() == null &&
+      (slotM.spinTimer ?? 0) === 0 &&
+      ctx.room.pickups.length >= 3;
+
+    out.push({
+      id: 'v41_slot_machine_animation_synced_payout',
+      category: 'core',
+      label: 'v4.1 Phase 4: Ocular Slot Machine holds loot during 3-reel spin & pays out strictly after reels lock',
+      passed: heldAtStart && stillHeldMidSpin && paidAfterSpin,
+      detail: `heldStart=${heldAtStart}, heldMid=${stillHeldMidSpin}, paidEnd=${paidAfterSpin} (drops=${ctx.room.pickups.length})`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v41_slot_machine_animation_synced_payout',
+      category: 'core',
+      label: 'v4.1 Phase 4: Synced Slot Machine Payout',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  // 2. Shell Game: 3-play cap, escalating cost/speed/swaps/orbits/feints & varied 6-tier reward table!
+  try {
+    const r1 = getShellGameRoundConfig(1);
+    const r2 = getShellGameRoundConfig(2);
+    const r3 = getShellGameRoundConfig(3);
+    const escalatesOk =
+      r1.costTeeth === 10 &&
+      r2.costTeeth === 14 &&
+      r3.costTeeth === 20 &&
+      r1.swaps < r2.swaps &&
+      r2.swaps < r3.swaps &&
+      r1.swapSpeed < r2.swapSpeed &&
+      r2.swapSpeed < r3.swapSpeed &&
+      !r1.allowTripleOrbit &&
+      r2.allowTripleOrbit &&
+      !r2.allowFeint &&
+      r3.allowFeint;
+
+    const { ctx } = createTestContext('oculus', 2, 'V41-P4-SHELL');
+    const shellM = {
+      id: 902,
+      kind: 'shell_game' as const,
+      x: ROOM_OFFSET_X + 208,
+      y: ROOM_OFFSET_Y + 112,
+      usesLeft: 3,
+      maxUses: 3,
+      playsUsed: 0,
+      cooldown: 0,
+      costTeeth: 10,
+    };
+    const seenPrizes = new Set<string>();
+    const costsAfterRounds: number[] = [];
+    for (let i = 0; i < 18; i++) {
+      const rnd = (i % 3) + 1;
+      shellM.usesLeft = Math.max(1, 3 - rnd);
+      const res = resolveShellGameResult(ctx, shellM, true, rnd);
+      if (res.prizeKind) seenPrizes.add(res.prizeKind);
+      if (i < 2) costsAfterRounds.push(shellM.costTeeth ?? 0);
+    }
+    const costEscalated = costsAfterRounds[0] === 14 && costsAfterRounds[1] === 20;
+    const varietyOk = seenPrizes.size >= 4;
+
+    // Also verify Floor 2 Casino generation caps (Slot 8, Shell 3, Wheel 2) & Feast wedge present!
+    let casinoCapsOk = true;
+    const fl2 = generateFloor(2, new SeededRNG('V41-P4-CASINO'), ctx.lootPool, false);
+    const casinoRm = Array.from(fl2.rooms.values()).find((r) => r.type === 'casino');
+    if (casinoRm) {
+      const sm = casinoRm.machines.find((m) => m.kind === 'slot_machine');
+      const sg = casinoRm.machines.find((m) => m.kind === 'shell_game');
+      const fw = casinoRm.machines.find((m) => m.kind === 'fortune_wheel');
+      casinoCapsOk = sm?.usesLeft === 8 && sg?.usesLeft === 3 && fw?.usesLeft === 2;
+    }
+    const wheelFeastOk = FORTUNE_WHEEL_WEDGES.some((w) => w.id === 'feast_platter');
+
+    out.push({
+      id: 'v41_shell_game_3play_escalation_and_variety',
+      category: 'core',
+      label: 'v4.1 Phase 4: Casino 3-Play Escalating Shell Game (10→14→20T, 6-Tier Rewards), Slot(8)/Wheel(2) Caps & Feast Wedge',
+      passed: escalatesOk && costEscalated && varietyOk && casinoCapsOk && wheelFeastOk,
+      detail: `esc=${escalatesOk}, costs=${costsAfterRounds.join('→')}, prizeTypes=${seenPrizes.size}/6, casinoCaps=${casinoCapsOk}, feastWedge=${wheelFeastOk}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v41_shell_game_3play_escalation_and_variety',
+      category: 'core',
+      label: 'v4.1 Phase 4: Escalating Shell Game & Casino Rebalance',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  // 3. Sunken Arcade: 3-play per-cabinet cap, harmonized ranks + Gold/S-Rank chute drops, & 7-item Prize Counter!
+  try {
+    const { ctx } = createTestContext('oculus', 3, 'V41-P4-ARCADE');
+    const fl3 = generateFloor(3, new SeededRNG('V41-P4-ARC-GEN'), ctx.lootPool, false);
+    const arcadeRm = Array.from(fl3.rooms.values()).find((r) => r.type === 'arcade');
+    const cabinets = arcadeRm ? arcadeRm.machines.filter((m) => m.kind === 'arcade_cabinet') : [];
+    const capsOk = cabinets.length === 0 || cabinets.every((c) => c.usesLeft === 3 && c.maxUses === 3);
+
+    const testCab = {
+      id: 903,
+      kind: 'arcade_cabinet' as const,
+      cabinetGame: 'beholder_dodge' as const,
+      x: ROOM_OFFSET_X + 200,
+      y: ROOM_OFFSET_Y + 120,
+      usesLeft: 3,
+      maxUses: 3,
+      cooldown: 0,
+      costTeeth: 8,
+    };
+    const pk0 = ctx.room.pickups.length;
+    const bronze = awardArcadeCabinetResult(ctx, testCab, 5);
+    const gold = awardArcadeCabinetResult(ctx, testCab, 16);
+    const sRank = awardArcadeCabinetResult(ctx, testCab, 40); // Clamped cleanly to 28!
+    const chuteDrops = ctx.room.pickups.length - pk0;
+    const ranksOk =
+      bronze.rank === 'BRONZE' &&
+      gold.rank === 'GOLD' &&
+      Boolean(gold.chuteBonusText) &&
+      sRank.rank === 'S-RANK' &&
+      sRank.ticketsAwarded === 28 &&
+      Boolean(sRank.chuteBonusText) &&
+      chuteDrops >= 3;
+
+    // Redeem all 7 prizes at Tink's Prize Counter!
+    ctx.player.arcadeTickets = 300;
+    const counterM = { id: 904, kind: 'prize_counter' as const, x: ROOM_OFFSET_X + 320, y: ROOM_OFFSET_Y + 90, usesLeft: 99, cooldown: 0 };
+    const sevenPrizesOk =
+      ARCADE_PRIZES.length === 7 &&
+      ARCADE_PRIZES.every((pr) => redeemArcadePrize(ctx, counterM, pr.id).ok);
+
+    out.push({
+      id: 'v41_arcade_3play_cap_chute_drops_and_7_prizes',
+      category: 'core',
+      label: 'v4.1 Phase 4: Sunken Arcade 3-Play Cap, Gold/S-Rank Chute Bonus Drops & 7-Item Prize Counter',
+      passed: capsOk && ranksOk && sevenPrizesOk,
+      detail: `cabCaps=${capsOk}, ranks=${bronze.rank}/${gold.rank}/${sRank.rank}(cap=${sRank.ticketsAwarded}), chuteDrops=${chuteDrops}, prizes=${ARCADE_PRIZES.length}/7(${sevenPrizesOk})`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v41_arcade_3play_cap_chute_drops_and_7_prizes',
+      category: 'core',
+      label: 'v4.1 Phase 4: Sunken Arcade Rebalance & 7 Prizes',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  return out;
+}
+
+/** v4.1 Phase 5 Automated Audit: Key Remapping, Conflict Swap, Twin-Stick Gamepad & Dynamic Prompts */
+function auditV41Phase5GamepadAndRemapping(): AuditAssertionResult[] {
+  const out: AuditAssertionResult[] = [];
+
+  // 1. Keyboard remapping with conflict swap + InputManager runtime dispatch!
+  try {
+    // Rebind 'dash' primary slot to 'KeyE' (currently bound to 'interact') -> must swap cleanly!
+    const swapped = rebindKeyAction(DEFAULT_KEYBINDS, 'dash', 0, 'KeyE');
+    const swapOk = swapped.dash[0] === 'KeyE' && swapped.interact[0] === 'ShiftLeft';
+
+    // Rebind 'dash' to fresh 'KeyV' and verify InputManager reads it live!
+    const customKb = rebindKeyAction(DEFAULT_KEYBINDS, 'dash', 0, 'KeyV');
+    const dummyCanvas = document.createElement('canvas');
+    const im = new InputManager(dummyCanvas, 640, 360);
+    im.applyControlSettings(customKb, DEFAULT_GAMEPAD_SETTINGS);
+    im.setVirtualKeyForTest('KeyV', true);
+    const s1 = im.sample(320, 180, 1 / 60);
+    im.setVirtualKeyForTest('KeyV', false);
+    const s2 = im.sample(320, 180, 1 / 60);
+
+    const ok = swapOk && s1.dashPressed && !s2.dashPressed;
+    out.push({
+      id: 'v41_keybind_remapping_and_conflict_swap',
+      category: 'core',
+      label: 'v4.1 Phase 5: Keyboard Remapping (Conflict Swap + Live InputManager Dispatch)',
+      passed: ok,
+      detail: `conflictSwap=${swapOk} (dash=${swapped.dash[0]}, interact=${swapped.interact[0]}), remappedDash=${s1.dashPressed}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v41_keybind_remapping_and_conflict_swap',
+      category: 'core',
+      label: 'v4.1 Phase 5: Keyboard Remapping',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  // 2. Gamepad Radial Deadzone, Right-Stick Auto-Fire Default vs Trigger-Fire, All Buttons & Button Swap!
+  try {
+    const dzZero = applyRadialDeadzone(0.1, 0.08, 0.18);
+    const dzFull = applyRadialDeadzone(1, 0, 0.18);
+    const dzOk = dzZero.mag === 0 && Math.abs(dzFull.x - 1) < 0.001;
+
+    const makeButtons = (pressedIndices: number[]) =>
+      Array.from({ length: 16 }, (_, idx) => ({
+        pressed: pressedIndices.includes(idx),
+        value: pressedIndices.includes(idx) ? 1 : 0,
+      }));
+
+    const dummyCanvas = document.createElement('canvas');
+    const im = new InputManager(dummyCanvas, 640, 360);
+
+    // Default aimMode: 'auto_fire' -> tilting Right Stick fires automatically & detects PlayStation DualSense!
+    im.applyControlSettings(DEFAULT_KEYBINDS, { ...DEFAULT_GAMEPAD_SETTINGS, aimMode: 'auto_fire' });
+    im.setTestGamepad({
+      id: 'Sony DualSense Wireless Controller (054c)',
+      connected: true,
+      axes: [0.85, 0, 0, -0.92], // Left stick right, Right stick up!
+      buttons: makeButtons([0, 4, 5, 2, 8]), // interact(0), centralEye(4), bomb(5), scroll(2), wheel(8)
+    });
+    const stAuto = im.sample(320, 180, 1 / 60);
+    const autoFireOk =
+      stAuto.activeDevice === 'gamepad' &&
+      stAuto.glyphFamily === 'playstation' &&
+      stAuto.moveX > 0.7 &&
+      stAuto.firing &&
+      Math.abs(stAuto.aimAngle + Math.PI / 2) < 0.05 &&
+      stAuto.interactPressed &&
+      stAuto.centralEyePressed &&
+      stAuto.bombPressed &&
+      stAuto.useScrollPressed &&
+      stAuto.wheelTogglePressed;
+
+    // Trigger-Fire mode: tilting Right Stick aims WITHOUT firing until RT (btn 7) is pressed!
+    im.applyControlSettings(DEFAULT_KEYBINDS, { ...DEFAULT_GAMEPAD_SETTINGS, aimMode: 'trigger_fire' });
+    im.setTestGamepad({
+      id: 'Xbox Wireless Controller',
+      connected: true,
+      axes: [0, 0, 0.9, 0],
+      buttons: makeButtons([]),
+    });
+    const stTrigOff = im.sample(320, 180, 1 / 60);
+    im.setTestGamepad({
+      id: 'Xbox Wireless Controller',
+      connected: true,
+      axes: [0, 0, 0.9, 0],
+      buttons: makeButtons([7]),
+    });
+    const stTrigOn = im.sample(320, 180, 1 / 60);
+    const trigModeOk = !stTrigOff.firing && stTrigOn.firing && Math.abs(stTrigOff.aimAngle) < 0.05;
+
+    // Controller button rebind conflict swap
+    const gpSwapped = rebindGamepadAction(DEFAULT_GAMEPAD_BINDINGS, 'dash', 4);
+    const gpSwapOk = gpSwapped.dash === 4 && gpSwapped.centralEye === 6;
+
+    out.push({
+      id: 'v41_gamepad_twin_stick_deadzone_and_aim_modes',
+      category: 'core',
+      label: 'v4.1 Phase 5: Gamepad Twin-Stick (Deadzone, Right-Stick Auto-Fire Default, Trigger Mode & Button Swap)',
+      passed: dzOk && autoFireOk && trigModeOk && gpSwapOk,
+      detail: `dz=${dzOk}, autoFire=${autoFireOk}, triggerMode=${trigModeOk}, gpSwap=${gpSwapOk}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v41_gamepad_twin_stick_deadzone_and_aim_modes',
+      category: 'core',
+      label: 'v4.1 Phase 5: Gamepad Twin-Stick & Aim Modes',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  // 3. Dynamic HUD/World Prompts adapt to custom keybinds & Xbox / PlayStation / Nintendo glyph families!
+  try {
+    const customSettings = cloneSettings(DEFAULT_SETTINGS);
+    customSettings.keybinds = rebindKeyAction(customSettings.keybinds, 'dash', 0, 'KeyV');
+    customSettings.keybinds = rebindKeyAction(customSettings.keybinds, 'interact', 0, 'KeyG');
+
+    const kbm = buildControlPrompts(customSettings, 'kbm', 'xbox');
+    const xbox = buildControlPrompts(customSettings, 'gamepad', 'xbox');
+    const ps = buildControlPrompts(customSettings, 'gamepad', 'playstation');
+    const nin = buildControlPrompts(customSettings, 'gamepad', 'nintendo');
+
+    const kbmOk = kbm.dash === 'V' && kbm.interact === 'G' && kbm.centralEye === 'SPC';
+    const xboxOk = xbox.dash === 'LT' && xbox.centralEye === 'LB' && xbox.interact === 'A' && xbox.wheel === 'VIEW';
+    const psOk = ps.dash === 'L2' && ps.centralEye === 'L1' && ps.interact === 'X' && ps.scroll === 'SQ';
+    const ninOk = nin.dash === 'ZL' && nin.centralEye === 'L' && nin.interact === 'B' && nin.pause === '+';
+
+    out.push({
+      id: 'v41_dynamic_prompts_kbm_and_glyph_families',
+      category: 'core',
+      label: 'v4.1 Phase 5: Dynamic Prompts (Custom Keybinds + Auto Xbox / PlayStation / Nintendo Controller Glyphs)',
+      passed: kbmOk && xboxOk && psOk && ninOk,
+      detail: `kbm(${kbm.dash}/${kbm.interact})=${kbmOk}, xbox(${xbox.dash}/${xbox.interact})=${xboxOk}, ps(${ps.dash}/${ps.interact})=${psOk}, nin(${nin.dash}/${nin.interact})=${ninOk}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v41_dynamic_prompts_kbm_and_glyph_families',
+      category: 'core',
+      label: 'v4.1 Phase 5: Dynamic Prompts & Glyphs',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  // 4. Multi-pad ghost HID bypass + Left-Stick 0.45 menu navigation & visible .gp-focused highlight
+  try {
+    const idleGhost = {
+      id: 'Virtual HID Keyboard Device',
+      connected: true,
+      mapping: '' as GamepadMappingType,
+      axes: [0, 0, 0, 0],
+      buttons: Array.from({ length: 16 }, () => ({ pressed: false, touched: false, value: 0 })),
+    } as unknown as Gamepad;
+    const activeXbox = {
+      id: 'Xbox Wireless Controller (STANDARD GAMEPAD)',
+      connected: true,
+      mapping: 'standard' as GamepadMappingType,
+      axes: [0, 0.45, 0, 0],
+      buttons: Array.from({ length: 16 }, () => ({ pressed: false, touched: false, value: 0 })),
+    } as unknown as Gamepad;
+    const picked = pickBestConnectedGamepad([idleGhost, activeXbox], 0);
+    const ghostBypassed = picked.index === 1 && picked.pad === activeXbox;
+
+    const testDialog = document.createElement('dialog');
+    testDialog.style.cssText = 'position:fixed;left:40px;top:40px;width:240px;padding:12px;';
+    const btn1 = document.createElement('button');
+    btn1.textContent = 'FIRST';
+    btn1.style.cssText = 'display:block;width:200px;height:40px;margin-bottom:12px;';
+    const btn2 = document.createElement('button');
+    btn2.textContent = 'SECOND';
+    btn2.style.cssText = 'display:block;width:200px;height:40px;';
+    testDialog.append(btn1, btn2);
+    document.body.appendChild(testDialog);
+    testDialog.showModal();
+    btn1.focus();
+
+    let moveSfxCount = 0;
+    const nav = new GamepadUINavigator();
+    const neutralPad = {
+      id: 'Xbox Wireless Controller',
+      connected: true,
+      axes: [0, 0, 0, 0],
+      buttons: Array.from({ length: 16 }, () => ({ pressed: false, value: 0 })),
+    };
+    const tiltDownPad = {
+      ...neutralPad,
+      axes: [0, 0.45, 0, 0],
+    };
+    nav.update(0.016, true, true, false, () => { moveSfxCount++; }, () => {}, neutralPad);
+    nav.update(0.016, true, true, false, () => { moveSfxCount++; }, () => {}, tiltDownPad);
+    const movedToBtn2 = document.activeElement === btn2 && btn2.classList.contains('gp-focused');
+    nav.reset();
+    testDialog.close();
+    testDialog.remove();
+
+    out.push({
+      id: 'v41_gamepad_menu_joystick_nav_and_multipad',
+      category: 'core',
+      label: 'v4.1 Phase 5: Gamepad Menu Joystick Nav (0.45 Tilt) & Multi-Pad Ghost HID Bypass',
+      passed: ghostBypassed && movedToBtn2 && moveSfxCount === 1,
+      detail: `ghostBypass=${ghostBypassed}, movedToBtn2=${movedToBtn2}, moveSfx=${moveSfxCount}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v41_gamepad_menu_joystick_nav_and_multipad',
+      category: 'core',
+      label: 'v4.1 Phase 5: Gamepad Menu Joystick Nav & Multi-Pad Selection',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  return out;
+}
+
 export function runFullGameAudit(): FullAuditReport {
   const t0 = performance.now();
   const savedProfile = progression.snapshotState();
@@ -4396,6 +5336,11 @@ export function runFullGameAudit(): FullAuditReport {
       ...auditV4Phase4SpecialRooms(),
       ...auditV4Phase5AdventurersGuild(),
       ...auditV4Phase6SecretFloors(),
+      ...auditV41Phase1CoreFeel(),
+      ...auditV41Phase2PhysicsAndReroll(),
+      ...auditV41Phase3DualSecrets(),
+      ...auditV41Phase4CasinoAndArcade(),
+      ...auditV41Phase5GamepadAndRemapping(),
       ...telemetry.assertions,
       ...auditProgressionAndUnlocks(),
       ...auditQuirkyBeholders(),

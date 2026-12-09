@@ -4,7 +4,7 @@ import { SoundEngine } from '../engine/audio';
 import { clamp } from '../engine/math';
 import { SeededRNG } from '../engine/rng';
 import { ArcadeGameResult, startArcadeMinigame } from './arcadeMinigames';
-import { ARCADE_PRIZES, ArcadePrizeId, FORTUNE_WHEEL_WEDGES } from './casino';
+import { ARCADE_PRIZES, ArcadePrizeId, FORTUNE_WHEEL_WEDGES, getShellGameRoundConfig } from './casino';
 import { progression } from './progression';
 import { AltarMachine, ArcadeGameId, PlayerState } from './types';
 
@@ -59,13 +59,14 @@ function drawWheelWedgePixelIcon(ctx: CanvasRenderingContext2D, cx: number, cy: 
     px(ctx, x - 3, y + 2, 6, 1, '#6ef0d4');
     px(ctx, x - 2, y - 1, 4, 1, '#8c7a62');
     px(ctx, x - 2, y + 1, 3, 1, '#8c7a62');
-  } else if (wedgeId === 'blood_toll') {
-    // Crimson Blood Heart
-    px(ctx, x - 3, y - 2, 2, 2, '#ff4d6d');
-    px(ctx, x + 1, y - 2, 2, 2, '#ff4d6d');
-    px(ctx, x - 3, y, 6, 2, '#ff4d6d');
-    px(ctx, x - 2, y + 2, 4, 1, '#d91e43');
-    px(ctx, x - 1, y + 3, 2, 1, '#d91e43');
+  } else if (wedgeId === 'feast_platter') {
+    // Steaming Underdark Roast Platter (+1 Max Blood Heart Feast!)
+    px(ctx, x - 4, y + 1, 8, 2, '#d4a64a');
+    px(ctx, x - 3, y - 2, 6, 3, '#c75a2c');
+    px(ctx, x - 2, y - 3, 4, 2, '#ffae5c');
+    px(ctx, x - 1, y - 2, 2, 1, '#fff2c2');
+    px(ctx, x - 3, y - 1, 1, 2, '#f5ebd6');
+    px(ctx, x + 2, y - 1, 1, 2, '#f5ebd6');
   } else {
     // Sticky Curse Booby-Trap Bomb!
     px(ctx, x - 3, y - 1, 6, 5, '#473e59');
@@ -76,34 +77,54 @@ function drawWheelWedgePixelIcon(ctx: CanvasRenderingContext2D, cx: number, cy: 
   }
 }
 
-/** 1. THREE-SKULL SHELL GAME MODAL (Retro 240x160 Pixel-Art Velvet Casino Table!) */
+/** 1. THREE-SKULL SHELL GAME MODAL (Retro 240x160 Pixel-Art Velvet Casino Table with 3-Round Escalation!) */
 export function mountShellGameModal(
   dlg: HTMLDialogElement,
   costTeeth: number,
   onClickSfx: () => void,
   onResolve: (won: boolean) => { headline: string; detail: string; color: string },
   onClose: () => void,
+  roundNumber = 1,
 ): () => void {
+  const playClick = () => {
+    if (typeof onClickSfx === 'function') onClickSfx();
+  };
   const CW = 240;
   const CH = 160;
   let destroyed = false;
   let rafId = 0;
 
+  const cfg = getShellGameRoundConfig(roundNumber);
   const slotXs = [54, 120, 186];
   const baseY = 96;
   const pearlSkull = Math.floor(Math.random() * 3);
   const skullSlot = [0, 1, 2];
 
-  const swaps: [number, number][] = [];
-  for (let i = 0; i < 6; i++) {
-    const a = Math.floor(Math.random() * 3);
-    let b = Math.floor(Math.random() * 3);
-    while (b === a) b = Math.floor(Math.random() * 3);
-    swaps.push([a, b]);
+  type ShellMove =
+    | { kind: 'swap'; a: number; b: number }
+    | { kind: 'orbit'; dir: 1 | -1 }
+    | { kind: 'feint'; a: number; b: number };
+
+  const moves: ShellMove[] = [];
+  for (let i = 0; i < cfg.swaps; i++) {
+    const r = Math.random();
+    if (cfg.allowFeint && i > 1 && i < cfg.swaps - 1 && r < 0.22) {
+      const a = Math.floor(Math.random() * 3);
+      let b = Math.floor(Math.random() * 3);
+      while (b === a) b = Math.floor(Math.random() * 3);
+      moves.push({ kind: 'feint', a, b });
+    } else if (cfg.allowTripleOrbit && r < 0.45) {
+      moves.push({ kind: 'orbit', dir: Math.random() < 0.5 ? 1 : -1 });
+    } else {
+      const a = Math.floor(Math.random() * 3);
+      let b = Math.floor(Math.random() * 3);
+      while (b === a) b = Math.floor(Math.random() * 3);
+      moves.push({ kind: 'swap', a, b });
+    }
   }
 
   let phase: 'peek' | 'shuffle' | 'pick' | 'reveal' = 'peek';
-  let timer = 1.15;
+  let timer = cfg.round === 3 ? 0.92 : cfg.round === 2 ? 1.02 : 1.15;
   let swapIdx = 0;
   let swapProg = 0;
   let hoverSlot = -1;
@@ -121,7 +142,7 @@ export function mountShellGameModal(
       <div class="tome-rivet bl"></div><div class="tome-rivet br"></div>
       <header class="sp-head">
         <div>
-          <span class="sp-kicker">THE GILDED GULLET · WAGER PAID (${costTeeth}T)</span>
+          <span class="sp-kicker">${cfg.difficultyLabel} · WAGER PAID (${costTeeth}T)</span>
           <h2 id="special-dialog-title">THREE-SKULL SHELL GAME</h2>
         </div>
         <button type="button" class="rpg-close-btn" id="sp-close-x" aria-label="Close">&times;</button>
@@ -159,7 +180,7 @@ export function mountShellGameModal(
 
   const chooseSlot = (slotIdx: number) => {
     if (phase !== 'pick') return;
-    onClickSfx();
+    playClick();
     pickedSkull = skullSlot.findIndex((s) => s === slotIdx);
     wonGame = pickedSkull === pearlSkull;
     phase = 'reveal';
@@ -193,7 +214,7 @@ export function mountShellGameModal(
   };
   const onCanvasClick = (e: PointerEvent) => {
     if (phase === 'reveal' && revealTime > 0.45) {
-      onClickSfx();
+      playClick();
       onClose();
       return;
     }
@@ -219,11 +240,11 @@ export function mountShellGameModal(
   };
   window.addEventListener('keydown', onKey);
   doneBtn.addEventListener('click', () => {
-    onClickSfx();
+    playClick();
     onClose();
   });
   closeX.addEventListener('click', () => {
-    onClickSfx();
+    playClick();
     onClose();
   });
 
@@ -312,19 +333,30 @@ export function mountShellGameModal(
         statusEl.textContent = 'SHUFFLING SKULLS... KEEP YOUR EYES PEELED!';
       }
     } else if (phase === 'shuffle') {
-      swapProg += dt * 3.7;
+      swapProg += dt * cfg.swapSpeed;
       if (swapProg >= 1) {
-        const [slotA, slotB] = swaps[swapIdx];
-        const skA = skullSlot.findIndex((s) => s === slotA);
-        const skB = skullSlot.findIndex((s) => s === slotB);
-        skullSlot[skA] = slotB;
-        skullSlot[skB] = slotA;
-        spawnDust(slotXs[slotA], baseY + 10, 4, '#4fd69c');
-        spawnDust(slotXs[slotB], baseY + 10, 4, '#4fd69c');
-        onClickSfx();
+        const mv = moves[swapIdx];
+        if (mv.kind === 'swap') {
+          const skA = skullSlot.findIndex((s) => s === mv.a);
+          const skB = skullSlot.findIndex((s) => s === mv.b);
+          skullSlot[skA] = mv.b;
+          skullSlot[skB] = mv.a;
+          spawnDust(slotXs[mv.a], baseY + 10, 4, '#4fd69c');
+          spawnDust(slotXs[mv.b], baseY + 10, 4, '#4fd69c');
+        } else if (mv.kind === 'orbit') {
+          for (let sk = 0; sk < 3; sk++) {
+            skullSlot[sk] = (skullSlot[sk] + mv.dir + 3) % 3;
+          }
+          for (const sx of slotXs) spawnDust(sx, baseY + 10, 3, '#ffe066');
+        } else {
+          // Feint: skulls dart toward each other and snap back without swapping!
+          spawnDust(slotXs[mv.a], baseY + 10, 3, '#ff8ad8');
+          spawnDust(slotXs[mv.b], baseY + 10, 3, '#ff8ad8');
+        }
+        playClick();
         swapIdx++;
         swapProg = 0;
-        if (swapIdx >= swaps.length) {
+        if (swapIdx >= moves.length) {
           phase = 'pick';
           statusEl.textContent = 'WHERE IS THE PEARL EYE? CLICK A SKULL OR PRESS [1-3]!';
           pickBtns.forEach((b) => (b.disabled = false));
@@ -376,9 +408,9 @@ export function mountShellGameModal(
     // Top banner text inside table
     const headerMsg =
       phase === 'peek'
-        ? 'TRACK THE PEARL EYE!'
+        ? `ROUND ${cfg.round}/3: TRACK THE PEARL!`
         : phase === 'shuffle'
-          ? 'SHUFFLING...'
+          ? `SHUFFLING (${Math.min(moves.length, swapIdx + 1)}/${moves.length})...`
           : phase === 'pick'
             ? 'PICK A SKULL [1-3]'
             : wonGame
@@ -394,23 +426,42 @@ export function mountShellGameModal(
       'center',
     );
 
-    // 2. Compute smooth pixel-snapped skull coordinates
+    // 2. Compute smooth pixel-snapped skull coordinates (2-way swap, 3-way orbit, or feint!)
     const coords = [0, 1, 2].map((sk) => {
-      let x = slotXs[skullSlot[sk]];
+      const curSlot = skullSlot[sk];
+      let x = slotXs[curSlot];
       let y = baseY;
-      if (phase === 'shuffle' && swapIdx < swaps.length) {
-        const [sA, sB] = swaps[swapIdx];
-        if (skullSlot[sk] === sA) {
+      if (phase === 'shuffle' && swapIdx < moves.length) {
+        const mv = moves[swapIdx];
+        if (mv.kind === 'swap') {
+          if (curSlot === mv.a) {
+            const t = 0.5 - 0.5 * Math.cos(swapProg * Math.PI);
+            x = slotXs[mv.a] + (slotXs[mv.b] - slotXs[mv.a]) * t;
+            y = baseY - Math.sin(swapProg * Math.PI) * 24;
+          } else if (curSlot === mv.b) {
+            const t = 0.5 - 0.5 * Math.cos(swapProg * Math.PI);
+            x = slotXs[mv.b] + (slotXs[mv.a] - slotXs[mv.b]) * t;
+            y = baseY + Math.sin(swapProg * Math.PI) * 18;
+          }
+        } else if (mv.kind === 'orbit') {
+          const nextSlot = (curSlot + mv.dir + 3) % 3;
           const t = 0.5 - 0.5 * Math.cos(swapProg * Math.PI);
-          x = slotXs[sA] + (slotXs[sB] - slotXs[sA]) * t;
-          y = baseY - Math.sin(swapProg * Math.PI) * 24;
-        } else if (skullSlot[sk] === sB) {
-          const t = 0.5 - 0.5 * Math.cos(swapProg * Math.PI);
-          x = slotXs[sB] + (slotXs[sA] - slotXs[sB]) * t;
-          y = baseY + Math.sin(swapProg * Math.PI) * 18;
+          x = slotXs[curSlot] + (slotXs[nextSlot] - slotXs[curSlot]) * t;
+          const arcSign = nextSlot > curSlot ? -1 : 1;
+          y = baseY + Math.sin(swapProg * Math.PI) * 20 * arcSign;
+        } else if (mv.kind === 'feint') {
+          // Dart 42% toward partner then snap straight back!
+          const feintT = Math.sin(swapProg * Math.PI) * 0.42;
+          if (curSlot === mv.a) {
+            x = slotXs[mv.a] + (slotXs[mv.b] - slotXs[mv.a]) * feintT;
+            y = baseY - Math.sin(swapProg * Math.PI) * 14;
+          } else if (curSlot === mv.b) {
+            x = slotXs[mv.b] + (slotXs[mv.a] - slotXs[mv.b]) * feintT;
+            y = baseY + Math.sin(swapProg * Math.PI) * 12;
+          }
         }
       }
-      return { sk, slot: skullSlot[sk], x, y };
+      return { sk, slot: curSlot, x, y };
     });
 
     // 3. Bioluminescent Pearl Eye resting on velvet beneath pearlSkull!
@@ -559,6 +610,7 @@ export function mountFortuneWheelModal(
     onClickSfx();
     state = 'spinning';
     spinBtn.disabled = true;
+    closeX.disabled = true;
     targetWedge = rng.int(0, FORTUNE_WHEEL_WEDGES.length - 1);
     spinVel = 15.8 + rng.range(0, 3.6);
     statusEl.textContent = 'THE WHEEL OF BLACK LOCH SPINS...';
@@ -620,6 +672,7 @@ export function mountFortuneWheelModal(
       if (spinVel < 0.24) {
         state = 'done';
         doneTime = 0;
+        closeX.disabled = false;
         targetWedge = getPointerWedge();
         landedRes = onResolve(targetWedge);
         statusEl.innerHTML = `<strong style="color:${landedRes.color}">${landedRes.label}</strong> — ${landedRes.resultText}`;
@@ -758,9 +811,9 @@ export function mountArcadeCabinetModal(
   dlg: HTMLDialogElement,
   gameId: ArcadeGameId,
   sound: SoundEngine,
-  onComplete: (result: ArcadeGameResult) => void,
+  onComplete: (result: ArcadeGameResult) => { ticketsAwarded: number; rank: string; chuteBonusText: string | null } | void,
   onClose: () => void,
-  replayOptions?: { costTeeth: number; canAffordReplay: () => boolean; onPayReplay: () => boolean },
+  replayOptions?: { costTeeth: number; playsLeft?: () => number; canAffordReplay: () => boolean; onPayReplay: () => boolean },
 ): () => void {
   const info = ARCADE_CABINETS[gameId];
   let session: { destroy: () => void } | null = null;
@@ -829,15 +882,21 @@ export function mountArcadeCabinetModal(
       onFinish: (res) => {
         lastResult = res;
         finishedAt = performance.now();
+        let awardInfo: { ticketsAwarded: number; rank: string; chuteBonusText: string | null } | undefined = undefined;
         if (!resultAwarded) {
           resultAwarded = true;
-          onComplete(res);
+          awardInfo = onComplete(res) ?? undefined;
         }
-        tixEl.textContent = `EARNED: +${res.ticketsEarned} TICKETS!`;
-        statusEl.innerHTML = `<strong style="color:${res.won ? '#ffe066' : info.accentColor}">${res.won ? 'VICTORY! ' : ''}${res.summary}</strong>`;
-        collectBtn.textContent = `COLLECT +${res.ticketsEarned} TIX [ENTER]`;
+        const tix = awardInfo ? awardInfo.ticketsAwarded : res.ticketsEarned;
+        const rankPrefix = awardInfo ? `[${awardInfo.rank}] ` : '';
+        const chuteNote = awardInfo?.chuteBonusText ? ` · ${awardInfo.chuteBonusText}` : '';
+        tixEl.textContent = `EARNED: +${tix} TIX${awardInfo ? ` (${awardInfo.rank})` : ''}!`;
+        statusEl.innerHTML = `<strong style="color:${res.won ? '#ffe066' : info.accentColor}">${rankPrefix}${res.summary}${chuteNote}</strong>`;
+        collectBtn.textContent = `COLLECT +${tix} TIX [ENTER]`;
         collectBtn.style.display = 'inline-flex';
-        if (replayOptions && replayOptions.canAffordReplay()) {
+        const remPlays = replayOptions?.playsLeft ? replayOptions.playsLeft() : 1;
+        if (replayOptions && remPlays > 0 && replayOptions.canAffordReplay()) {
+          replayBtn.textContent = `PLAY AGAIN (${replayOptions.costTeeth}T · ${remPlays} LEFT)`;
           replayBtn.style.display = 'inline-flex';
         }
       },

@@ -1,5 +1,6 @@
 import { drawPixelText } from '../art/pixelFont';
 import { SoundEngine } from '../engine/audio';
+import { GamepadArcadeReader } from '../engine/gamepadNav';
 import { clamp } from '../engine/math';
 import { ArcadeGameId } from './types';
 
@@ -484,6 +485,9 @@ export function startArcadeMinigame(
   }
 
   const keys = new Set<string>();
+  const gpReader = new GamepadArcadeReader();
+  const gpSyntheticKeys = new Set<string>();
+  let gpCursorActive = false;
   let mouseX = W / 2;
   let mouseY = H / 2;
   let mouseActive = false;
@@ -577,6 +581,7 @@ export function startArcadeMinigame(
     mouseX = clamp(cx, 0, W);
     mouseY = clamp(cy, 0, H);
     mouseActive = true;
+    gpCursorActive = false;
   };
   const handlePointerDown = (e: PointerEvent) => {
     const [cx, cy] = getCanvasPoint(e);
@@ -624,12 +629,70 @@ export function startArcadeMinigame(
       const dt = Math.min(0.05, Math.max(0.001, (ts - lastTs) / 1000));
       lastTs = ts;
       elapsedAnim += dt;
+
+      // Poll connected Gamepad for all 6 Sunken Arcade CRT minigames!
+      const gp = gpReader.sample();
+      for (const prevCode of gpSyntheticKeys) keys.delete(prevCode);
+      gpSyntheticKeys.clear();
+      if (gp.connected) {
+        if (finishedResult) {
+          if (resultElapsed > 0.65 && gp.confirmJustPressed) {
+            document.getElementById('arc-collect-btn')?.click();
+          }
+        } else {
+          if (gp.moveX < -0.25) {
+            keys.add('ArrowLeft');
+            gpSyntheticKeys.add('ArrowLeft');
+            mouseActive = false;
+          } else if (gp.moveX > 0.25) {
+            keys.add('ArrowRight');
+            gpSyntheticKeys.add('ArrowRight');
+            mouseActive = false;
+          }
+          if (gp.moveY < -0.25) {
+            keys.add('ArrowUp');
+            gpSyntheticKeys.add('ArrowUp');
+            mouseActive = false;
+          } else if (gp.moveY > 0.25) {
+            keys.add('ArrowDown');
+            gpSyntheticKeys.add('ArrowDown');
+            mouseActive = false;
+          }
+          if (gameId === 'mimic_smash') {
+            if (Math.abs(gp.moveX) > 0.1 || Math.abs(gp.moveY) > 0.1) {
+              mouseX = clamp(mouseX + gp.moveX * 195 * dt, 16, W - 16);
+              mouseY = clamp(mouseY + gp.moveY * 165 * dt, 18, H - 16);
+              gpCursorActive = true;
+            }
+            if (gp.actionJustPressed) {
+              gpCursorActive = true;
+              onActionPress?.(mouseX, mouseY, true);
+            }
+          } else if (gameId === 'drow_runes') {
+            if (gp.runeJustPressed !== null) {
+              onKeyDigit?.(gp.runeJustPressed + 1);
+            }
+          } else if (gp.actionJustPressed) {
+            onActionPress?.(mouseX, mouseY, false);
+          }
+        }
+      }
+
       if (finishedResult) {
         resultElapsed += dt;
         renderLastFrame();
         drawCrtResultScreen(ctx, finishedResult, resultElapsed, ACCENTS[gameId]);
       } else {
         stepAndRender(dt);
+        if (gpCursorActive && gameId === 'mimic_smash') {
+          const rx = Math.round(mouseX);
+          const ry = Math.round(mouseY);
+          px(ctx, rx - 7, ry - 1, 5, 2, '#ffe066');
+          px(ctx, rx + 2, ry - 1, 5, 2, '#ffe066');
+          px(ctx, rx - 1, ry - 7, 2, 5, '#ffe066');
+          px(ctx, rx - 1, ry + 2, 2, 5, '#ffe066');
+          px(ctx, rx - 1, ry - 1, 2, 2, '#ffffff');
+        }
       }
       rafId = requestAnimationFrame(loop);
     };

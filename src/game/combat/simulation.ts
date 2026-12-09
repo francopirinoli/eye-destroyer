@@ -1,18 +1,22 @@
 import { ENEMY_ARCHETYPES } from '../../content/enemies';
-import { angleBetween, clamp, dist } from '../../engine/math';
+import { angleBetween, clamp, dist, resolveCircleRect } from '../../engine/math';
 import { getEffectiveDamageMult, getSynergyPower, getWarpSigilPairs, hasSynergy } from '../beholder';
 import {
   Enemy,
+  ROOM_COLS,
   ROOM_INNER_H,
   ROOM_INNER_W,
   ROOM_OFFSET_X,
   ROOM_OFFSET_Y,
+  ROOM_ROWS,
+  TILE_SIZE,
 } from '../types';
 import {
   applyCalcifyOrPetrify,
   breakTile,
   damageEnemy,
   detonateBarrel,
+  detonateBarrelAt,
   detonateBrazier,
   detonateMortar,
   detonatePyreMine,
@@ -708,7 +712,27 @@ function updateProjectiles(ctx: CombatContext, dt: number, chronoActive: boolean
       }
     }
 
-    // Hit detection (skip enemies still inside their brief 0.65s summoning grace!)
+    // Dynamic pushable powder barrels explode immediately in 1 shot when struck by any projectile!
+    if (
+      !pr.orbital &&
+      !pr.lobArc &&
+      ctx.room.barrels &&
+      ctx.room.barrels.length > 0
+    ) {
+      const hitBarIdx = ctx.room.barrels.findIndex(
+        (bar) => dist(pr.x, pr.y, bar.x, bar.y) <= pr.radius + bar.radius + 1,
+      );
+      if (hitBarIdx !== -1) {
+        const [bar] = ctx.room.barrels.splice(hitBarIdx, 1);
+        detonateBarrelAt(ctx, bar.x, bar.y);
+        if (!pr.piercing) {
+          ctx.projectiles.splice(i, 1);
+          continue;
+        }
+      }
+    }
+
+    // Hit detection (skip enemies still inside their summoning grace!)
     if (pr.fromPlayer) {
       let consumed = false;
       for (const e of ctx.room.enemies) {
@@ -1184,19 +1208,322 @@ function updateBeamsAndPools(ctx: CombatContext, dt: number): void {
   }
 }
 
+function isSolidForDynamicProp(tile: string, blockPits: boolean): boolean {
+  if (
+    tile === 'rock' ||
+    tile === 'cracked_rock' ||
+    tile === 'pillar' ||
+    tile === 'urn' ||
+    tile === 'barrel' ||
+    tile === 'turret' ||
+    tile === 'sarcophagus' ||
+    tile === 'brazier' ||
+    tile === 'prism_pillar' ||
+    tile === 'spore_bulb' ||
+    tile === 'astral_beacon' ||
+    tile === 'vigilance_pillar'
+  ) {
+    return true;
+  }
+  return blockPits && tile === 'pit';
+}
+
 function updateBombs(ctx: CombatContext, dt: number): void {
+  const p = ctx.player;
+  const minX = ROOM_OFFSET_X + 10;
+  const maxX = ROOM_OFFSET_X + ROOM_INNER_W - 10;
+  const minY = ROOM_OFFSET_Y + 10;
+  const maxY = ROOM_OFFSET_Y + ROOM_INNER_H - 10;
+
   for (let i = ctx.bombs.length - 1; i >= 0; i--) {
     const b = ctx.bombs[i];
     b.fuse -= dt;
+    if ((b.pushGrace ?? 0) > 0) {
+      b.pushGrace = Math.max(0, (b.pushGrace ?? 0) - dt);
+    }
+    if ((b.pushVfxCd ?? 0) > 0) {
+      b.pushVfxCd = Math.max(0, (b.pushVfxCd ?? 0) - dt);
+    }
+
+    // Refined Body-Run Bomb Push:
+    // 1. Freshly planted bombs wait until the Beholder moves clear of them (`awaitingOwnerExit`) so
+    //    casting a bomb NEVER auto-shoves it away while standing still or walking off it.
+    // 2. Once clear, bombs ONLY move when you deliberately run or Dash INTO them (directional dot > 0.25),
+    //    with weighty iron-casing inertia so positioning against walls & enemies feels crisp and controllable.
+    if (b.fromPlayer) {
+      const dx = b.x - p.x;
+      const dy = b.y - p.y;
+      const d = Math.hypot(dx, dy);
+      const touchR = p.radius + b.radius + 1;
+
+      if (b.awaitingOwnerExit) {
+        if (d >= touchR + 2.5) {
+          b.awaitingOwnerExit = false;
+        }
+      } else if ((b.pushGrace ?? 0) <= 0 && d < touchR) {
+        const pSpd = Math.hypot(p.vx, p.vy);
+        const isDashing = p.dashTimer > 0;
+        if (pSpd > 22 || isDashing) {
+          const nx = d > 0.01 ? dx / d : pSpd > 1 ? p.vx / pSpd : 1;
+          const ny = d > 0.01 ? dy / d : pSpd > 1 ? p.vy / pSpd : 0;
+          const mvx = pSpd > 1 ? p.vx / pSpd : nx;
+          const mvy = pSpd > 1 ? p.vy / pSpd : ny;
+          const towardDot = mvx * nx + mvy * ny;
+
+          if (towardDot > (isDashing ? 0.1 : 0.25)) {
+            // Mostly follow the player's run direction so aiming a bomb push feels intuitive & predictable
+            let pushX = mvx * 0.72 + nx * 0.28;
+            let pushY = mvy * 0.72 + ny * 0.28;
+            const pushLen = Math.hypot(pushX, pushY) || 1;
+            pushX /= pushLen;
+            pushY /= pushLen;
+
+            // Substantial iron-bomb feel: agile enough to nudge into enemies/cracks (~95-118 px/s normal,
+            // ~185 px/s Dash punt), noticeably lighter than heavy barrels (~74 px/s) without sliding wildly.
+            const targetSpd = isDashing ? 185 : clamp(pSpd * 0.92, 86, 118);
+            const blend = isDashing ? 0.85 : 0.62;
+            b.vx = b.vx * (1 - blend) + pushX * targetSpd * blend;
+            b.vy = b.vy * (1 - blend) + pushY * targetSpd * blend;
+
+            const overlap = touchR - d;
+            b.x += nx * overlap * 0.72;
+            b.y += ny * overlap * 0.72;
+            p.x -= nx * overlap * 0.28;
+            p.y -= ny * overlap * 0.28;
+            if (!isDashing) {
+              p.vx *= 0.9;
+              p.vy *= 0.9;
+            }
+
+            if ((b.pushVfxCd ?? 0) <= 0) {
+              b.pushVfxCd = isDashing ? 0.14 : 0.2;
+              ctx.particles.spawnBurst(
+                b.x - pushX * 5,
+                b.y + 4,
+                isDashing ? 7 : 3,
+                isDashing ? '#ffaa44' : '#ffe082',
+                16,
+                58,
+                0.1,
+                0.22,
+                1.6,
+              );
+            }
+          }
+        }
+      }
+    }
+
     b.x += b.vx * dt;
     b.y += b.vy * dt;
-    b.vx *= 0.92;
-    b.vy *= 0.92;
-    b.x = clamp(b.x, ROOM_OFFSET_X + 10, ROOM_OFFSET_X + ROOM_INNER_W - 10);
-    b.y = clamp(b.y, ROOM_OFFSET_Y + 10, ROOM_OFFSET_Y + ROOM_INNER_H - 10);
+    const underBomb = getTileAtWorld(ctx.room, b.x, b.y);
+    const bombOnIce = underBomb?.kind === 'ice_floor';
+    const damp = Math.pow(bombOnIce ? 0.16 : 0.012, dt);
+    b.vx *= damp;
+    b.vy *= damp;
+    if (Math.hypot(b.vx, b.vy) < 4) {
+      b.vx = 0;
+      b.vy = 0;
+    }
+
+    // Room outer walls settle cleanly with minimal bounce so bombs rest flush against secret walls!
+    if (b.x < minX) {
+      b.x = minX;
+      b.vx = Math.abs(b.vx) * 0.22;
+    } else if (b.x > maxX) {
+      b.x = maxX;
+      b.vx = -Math.abs(b.vx) * 0.22;
+    }
+    if (b.y < minY) {
+      b.y = minY;
+      b.vy = Math.abs(b.vy) * 0.22;
+    } else if (b.y > maxY) {
+      b.y = maxY;
+      b.vy = -Math.abs(b.vy) * 0.22;
+    }
+
+    // Solid room tile rebound (rocks, cracked rocks, pillars, urns, turrets, etc.)
+    for (let r = 0; r < ROOM_ROWS; r++) {
+      for (let c = 0; c < ROOM_COLS; c++) {
+        if (!isSolidForDynamicProp(ctx.room.tiles[r][c], false)) continue;
+        const rx = ROOM_OFFSET_X + c * TILE_SIZE + 2;
+        const ry = ROOM_OFFSET_Y + r * TILE_SIZE + 2;
+        const res = resolveCircleRect(b.x, b.y, b.radius, rx, ry, TILE_SIZE - 4, TILE_SIZE - 4);
+        if (res.collided) {
+          b.x = res.x;
+          b.y = res.y;
+          if (res.nx !== 0) b.vx = -b.vx * 0.25;
+          if (res.ny !== 0) b.vy = -b.vy * 0.25;
+        }
+      }
+    }
+
+    // Sliding bomb bounces lightly off live enemies (and nudges them slightly!)
+    const curSpd = Math.hypot(b.vx, b.vy);
+    if (curSpd > 30) {
+      for (const e of ctx.room.enemies) {
+        if (e.hp <= 0 || e.spawnTimer > 0 || e.submergeTimer > 0) continue;
+        const dx = b.x - e.x;
+        const dy = b.y - e.y;
+        const d = Math.hypot(dx, dy);
+        const minD = b.radius + e.radius;
+        if (d > 0.01 && d < minD) {
+          const nx = dx / d;
+          const ny = dy / d;
+          b.x += nx * (minD - d);
+          b.y += ny * (minD - d);
+          b.vx = nx * curSpd * 0.42;
+          b.vy = ny * curSpd * 0.42;
+          if (!e.isBoss) {
+            e.vx -= nx * 55;
+            e.vy -= ny * 55;
+          }
+        }
+      }
+    }
+
     if (b.fuse <= 0) {
       explodeBomb(ctx, b);
       ctx.bombs.splice(i, 1);
+    }
+  }
+}
+
+/**
+ * Heavy Body-Pushable Powder Barrels:
+ * - Noticeably heavier than bombs (stronger floor friction, slower shove velocity, mass pushback on player).
+ * - Only pushable with the Beholder's body (shooting a barrel blows it up immediately in 1 shot!).
+ */
+function updateBarrels(ctx: CombatContext, dt: number): void {
+  const barrels = ctx.room.barrels;
+  if (!barrels || barrels.length === 0) return;
+  const p = ctx.player;
+  const minX = ROOM_OFFSET_X + 12;
+  const maxX = ROOM_OFFSET_X + ROOM_INNER_W - 12;
+  const minY = ROOM_OFFSET_Y + 12;
+  const maxY = ROOM_OFFSET_Y + ROOM_INNER_H - 12;
+
+  for (let i = 0; i < barrels.length; i++) {
+    const bar = barrels[i];
+    if ((bar.pushSoundCd ?? 0) > 0) {
+      bar.pushSoundCd = Math.max(0, (bar.pushSoundCd ?? 0) - dt);
+    }
+
+    // 1. Heavy Body Push by Player (with tactile mass resistance: barrel takes 55% separation, player feels 45% heft!)
+    const dx = bar.x - p.x;
+    const dy = bar.y - p.y;
+    const d = Math.hypot(dx, dy);
+    const touchR = p.radius + bar.radius;
+    if (d < touchR) {
+      const pSpd = Math.hypot(p.vx, p.vy);
+      let nx = d > 0.01 ? dx / d : pSpd > 5 ? p.vx / pSpd : 1;
+      let ny = d > 0.01 ? dy / d : pSpd > 5 ? p.vy / pSpd : 0;
+      const overlap = touchR - d;
+      bar.x += nx * overlap * 0.56;
+      bar.y += ny * overlap * 0.56;
+      p.x -= nx * overlap * 0.44;
+      p.y -= ny * overlap * 0.44;
+      p.vx *= 0.82;
+      p.vy *= 0.82;
+
+      const isDashing = p.dashTimer > 0;
+      // Heavy barrel push speed (~74 px/s normal, ~142 px/s dash) vs agile live bomb (~170 / 275 px/s)!
+      const pushSpd = isDashing ? 142 : 74;
+      bar.vx = bar.vx * 0.35 + nx * pushSpd * 0.65;
+      bar.vy = bar.vy * 0.35 + ny * pushSpd * 0.65;
+
+      if ((bar.pushSoundCd ?? 0) <= 0) {
+        bar.pushSoundCd = 0.24;
+        ctx.particles.spawnBurst(bar.x - nx * 8, bar.y + 6, isDashing ? 6 : 3, '#a68c72', 12, 42, 0.14, 0.3, 1.5);
+      }
+    }
+
+    // 2. Floor Terrain Interactions (Ice slides farther; Water Currents drift heavy kegs gently)
+    const under = getTileAtWorld(ctx.room, bar.x, bar.y);
+    const onIce = under?.kind === 'ice_floor';
+    if (under) {
+      if (under.kind === 'water_n') bar.vy -= 140 * dt;
+      else if (under.kind === 'water_s') bar.vy += 140 * dt;
+      else if (under.kind === 'water_e') bar.vx += 140 * dt;
+      else if (under.kind === 'water_w') bar.vx -= 140 * dt;
+    }
+
+    // Integrate with heavy friction damping so barrels feel genuinely weighty on stone floors
+    bar.x += bar.vx * dt;
+    bar.y += bar.vy * dt;
+    const damp = Math.pow(onIce ? 0.14 : 0.0025, dt);
+    bar.vx *= damp;
+    bar.vy *= damp;
+    if (Math.hypot(bar.vx, bar.vy) < 3) {
+      bar.vx = 0;
+      bar.vy = 0;
+    }
+
+    // 3. Outer wall clamp (zero bounce — heavy timber kegs thud to a stop!)
+    if (bar.x < minX) {
+      bar.x = minX;
+      bar.vx = 0;
+    } else if (bar.x > maxX) {
+      bar.x = maxX;
+      bar.vx = 0;
+    }
+    if (bar.y < minY) {
+      bar.y = minY;
+      bar.vy = 0;
+    } else if (bar.y > maxY) {
+      bar.y = maxY;
+      bar.vy = 0;
+    }
+
+    // 4. Solid obstacle & pit-edge collisions
+    for (let r = 0; r < ROOM_ROWS; r++) {
+      for (let c = 0; c < ROOM_COLS; c++) {
+        if (!isSolidForDynamicProp(ctx.room.tiles[r][c], true)) continue;
+        const rx = ROOM_OFFSET_X + c * TILE_SIZE + 2;
+        const ry = ROOM_OFFSET_Y + r * TILE_SIZE + 2;
+        const res = resolveCircleRect(bar.x, bar.y, bar.radius, rx, ry, TILE_SIZE - 4, TILE_SIZE - 4);
+        if (res.collided) {
+          bar.x = res.x;
+          bar.y = res.y;
+          if (res.nx !== 0) bar.vx = 0;
+          if (res.ny !== 0) bar.vy = 0;
+        }
+      }
+    }
+
+    // 5. Barrel-to-Barrel heavy chain shove separation
+    for (let j = i + 1; j < barrels.length; j++) {
+      const other = barrels[j];
+      const bdx = other.x - bar.x;
+      const bdy = other.y - bar.y;
+      const bd = Math.hypot(bdx, bdy);
+      const bMin = bar.radius + other.radius;
+      if (bd > 0.01 && bd < bMin) {
+        const bnx = bdx / bd;
+        const bny = bdy / bd;
+        const pen = (bMin - bd) * 0.5;
+        bar.x -= bnx * pen;
+        bar.y -= bny * pen;
+        other.x += bnx * pen;
+        other.y += bny * pen;
+        other.vx = other.vx * 0.5 + bar.vx * 0.45;
+        other.vy = other.vy * 0.5 + bar.vy * 0.45;
+      }
+    }
+
+    // 6. Keep grounded enemies from clipping through dynamic barrels
+    for (const e of ctx.room.enemies) {
+      if (e.hp <= 0 || e.spawnTimer > 0 || e.flying || e.submergeTimer > 0) continue;
+      const edx = e.x - bar.x;
+      const edy = e.y - bar.y;
+      const ed = Math.hypot(edx, edy);
+      const eMin = bar.radius + e.radius;
+      if (ed > 0.01 && ed < eMin) {
+        const enx = edx / ed;
+        const eny = edy / ed;
+        e.x += enx * (eMin - ed);
+        e.y += eny * (eMin - ed);
+      }
     }
   }
 }
@@ -1218,6 +1545,7 @@ export function updateCombat(ctx: CombatContext, isFiring: boolean, dt: number):
   updateProjectiles(ctx, dt, chronoActive);
   updateBeamsAndPools(ctx, dt);
   updateBombs(ctx, dt);
+  updateBarrels(ctx, dt);
   updateRoomHazardsAndArena(ctx, enemyDt);
   updateEnemies(ctx, enemyDt);
   checkRoomClear(ctx);

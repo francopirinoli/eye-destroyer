@@ -1,5 +1,5 @@
 import { BeholderArtBank, drawBeholderFaceAndMutations, getBeholderArt } from '../art/beholderArt';
-import { drawOrnateDoor, drawSecretPortal, drawTrapdoorAndPact, getSecretPortalPos } from '../art/doors';
+import { drawOrnateDoor, drawPactExitArchway, drawSecretPortal, drawTrapdoorAndPact, getSecretPortalPos } from '../art/doors';
 import { EnemySpriteAtlas, getEnemyAtlas } from '../art/enemiesArt';
 import { getHeroSpriteBank, HeroSpriteBank } from '../art/heroesArt';
 import { getItemAtlas, ItemSpriteAtlas } from '../art/items';
@@ -50,6 +50,7 @@ import {
 import { CombatBanner } from './combat';
 import { roomKey } from './dungeon';
 import { progression } from './progression';
+import { ControlPrompts } from './settings';
 import { renderTentaclesLayer, SLOT_ANGLES } from './tentacles';
 import {
   BeamEffect,
@@ -129,6 +130,7 @@ export interface RenderState {
   showItemTooltips: boolean;
   hostileOutlines: boolean;
   playerShotOpacity: number;
+  controlPrompts?: ControlPrompts;
 }
 
 export class GameRenderer {
@@ -141,6 +143,18 @@ export class GameRenderer {
   private minimapIcons: Partial<Record<RoomType, HTMLCanvasElement>>;
   private tintCanvas: HTMLCanvasElement;
   private tintCtx: CanvasRenderingContext2D;
+  private activePrompts: ControlPrompts = {
+    device: 'kbm',
+    dash: 'SHIFT',
+    centralEye: 'SPC',
+    bomb: 'Q',
+    scroll: 'F',
+    interact: 'E',
+    wheel: 'TAB',
+    pause: 'ESC',
+    mute: 'M',
+    music: 'N',
+  };
 
   constructor() {
     this.items = getItemAtlas();
@@ -262,7 +276,7 @@ export class GameRenderer {
         ],
         { K, G: '#f5c84c', B: '#3478f6', W: '#fff7cf' },
       ),
-      // Secret Chamber: 7x9 Mystic Lavender '?' Question Mark
+      // Secret Chamber (Treasure Vault): 7x9 Mystic Lavender '?' Question Mark
       secret: bake(
         [
           '.KKKKK.',
@@ -276,6 +290,21 @@ export class GameRenderer {
           '..KKK..',
         ],
         { K, V: '#cf7dff', P: '#f6dfff' },
+      ),
+      // Hidden Combat Miniboss Den: 7x9 Blazing Crimson-Gold '!' Alert Sigil
+      secret_combat: bake(
+        [
+          '..KKK..',
+          '.KRHRK.',
+          '.KRRRK.',
+          '.KRHRK.',
+          '..KRK..',
+          '..KKK..',
+          '.KRHRK.',
+          '..KKK..',
+          '.......',
+        ],
+        { K, R: '#ff475c', H: '#ffe08a' },
       ),
       // Start / Entry Room: 7x7 Subtle Brass Compass Diamond
       start: bake(
@@ -359,6 +388,9 @@ export class GameRenderer {
   render(ctx: CanvasRenderingContext2D, state: RenderState): void {
     const biome = getBiome(state.floor.level, state.player.variantId, state.floor.secretFloorId);
     const tileset = getBiomeTileset(state.floor.level, state.player.variantId, state.floor.secretFloorId);
+    if (state.controlPrompts) {
+      this.activePrompts = state.controlPrompts;
+    }
     ctx.imageSmoothingEnabled = false;
 
     // Outer dungeon void backdrop
@@ -714,6 +746,27 @@ export class GameRenderer {
     for (const ch of state.room.chests) {
       drawList.push({ y: ch.y + 4, draw: () => this.drawChest(ctx, ch, state.player, state.time) });
     }
+    if (state.room.barrels && state.room.barrels.length > 0) {
+      for (const bar of state.room.barrels) {
+        drawList.push({
+          y: bar.y + 10,
+          draw: () => {
+            const moving = Math.hypot(bar.vx, bar.vy) > 12;
+            const wobbleX = moving ? Math.round(Math.sin(state.time * 28 + bar.id) * 0.9) : 0;
+            const bx = Math.round(bar.x) - 14 + wobbleX;
+            const by = Math.round(bar.y) - 15;
+            // Grounded shadow beneath dynamic keg
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.46)';
+            ctx.fillRect(Math.round(bar.x) - 10, Math.round(bar.y) + 6, 20, 5);
+            ctx.drawImage(tileset.barrel, bx, by);
+            if (Math.sin(state.time * 6 + bar.id * 1.7) > 0.4 || moving) {
+              ctx.fillStyle = '#fff5b8';
+              ctx.fillRect(bx + 13, by + 15, 2, 1);
+            }
+          },
+        });
+      }
+    }
     for (const pk of state.room.pickups) {
       drawList.push({ y: pk.y + 2, draw: () => this.drawPickup(ctx, pk, state.player, state.time) });
     }
@@ -964,17 +1017,42 @@ export class GameRenderer {
       if (!door) continue;
       drawOrnateDoor(ctx, dir, door, biome, time);
     }
+
+    // Visible House Xorlarrin South Return Archway inside Vaelora's Pact Shrine!
+    if (room.type === 'pact') {
+      drawPactExitArchway(ctx, biome, time);
+      const exitX = Math.round(ROOM_OFFSET_X + ROOM_INNER_W / 2);
+      const exitY = ROOM_OFFSET_Y + ROOM_INNER_H;
+      const nearExit = dist(player.x, player.y, exitX, exitY) <= 68;
+      drawPixelText(
+        ctx,
+        nearExit ? 'EXIT SHRINE' : 'EXIT',
+        exitX,
+        exitY - 12,
+        nearExit ? '#ffe0ff' : '#d68fff',
+        1,
+        'center',
+      );
+    }
   }
 
   private drawStartFloorGlyphs(ctx: CanvasRenderingContext2D, biome: BiomePalette): void {
     const cx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
     const cy = ROOM_OFFSET_Y + ROOM_INNER_H / 2;
+    const cp = this.activePrompts;
     ctx.save();
     ctx.globalAlpha = 0.6;
-    drawPixelText(ctx, 'WASD: FLOAT   MOUSE: AIM & FIRE', cx, cy - 60, biome.accentBright, 1, 'center', biome.ink);
-    drawPixelText(ctx, 'SHIFT: DASH   SPACE / RMB: CENTRAL EYE', cx, cy - 46, '#f2c864', 1, 'center', biome.ink);
-    drawPixelText(ctx, 'Q: BOMB   F: SCROLL   TAB: WHEEL', cx, cy + 50, biome.accentBright, 1, 'center', biome.ink);
-    drawPixelText(ctx, 'E: TALK / CHEST / ALTAR   HOLD R: NEW SEED', cx, cy + 64, biome.wallTrim, 1, 'center', biome.ink);
+    if (cp.device === 'gamepad') {
+      drawPixelText(ctx, 'L-STICK: FLOAT   R-STICK: AIM & FIRE', cx, cy - 60, biome.accentBright, 1, 'center', biome.ink);
+      drawPixelText(ctx, `${cp.dash}: DASH   ${cp.centralEye}: CENTRAL EYE`, cx, cy - 46, '#f2c864', 1, 'center', biome.ink);
+      drawPixelText(ctx, `${cp.bomb}: BOMB   ${cp.scroll}: SCROLL   ${cp.wheel}: WHEEL`, cx, cy + 50, biome.accentBright, 1, 'center', biome.ink);
+      drawPixelText(ctx, `${cp.interact}: TALK / CHEST / ALTAR   ${cp.pause}: MENU`, cx, cy + 64, biome.wallTrim, 1, 'center', biome.ink);
+    } else {
+      drawPixelText(ctx, 'WASD: FLOAT   MOUSE: AIM & FIRE', cx, cy - 60, biome.accentBright, 1, 'center', biome.ink);
+      drawPixelText(ctx, `${cp.dash}: DASH   ${cp.centralEye} / RMB: CENTRAL EYE`, cx, cy - 46, '#f2c864', 1, 'center', biome.ink);
+      drawPixelText(ctx, `${cp.bomb}: BOMB   ${cp.scroll}: SCROLL   ${cp.wheel}: WHEEL`, cx, cy + 50, biome.accentBright, 1, 'center', biome.ink);
+      drawPixelText(ctx, `${cp.interact}: TALK / CHEST / ALTAR   HOLD R: NEW SEED`, cx, cy + 64, biome.wallTrim, 1, 'center', biome.ink);
+    }
     ctx.restore();
   }
 
@@ -1701,59 +1779,67 @@ export class GameRenderer {
     let title = '';
     let col = '#ffe066';
     let costText = '';
-    let promptLabel = '[E] USE';
+    const actBtn = this.activePrompts.interact;
+    let promptLabel = `[${actBtn}] USE`;
 
     if (m.kind === 'slot_machine') {
-      const spinIdx = (m.spinTimer ?? 0) > 0 ? Math.floor(time * 18) % 2 : animIdx;
+      const spinLeft = m.spinTimer ?? 0;
+      const isSpinning = spinLeft > 0;
+      const spinIdx = isSpinning ? Math.floor(time * 18) % 2 : animIdx;
+      const cost = m.costTeeth ?? 5;
       spr = this.specialArt.slotMachine[spinIdx];
       title = 'OCULAR SLOTS';
       col = '#ff6b8b';
-      costText = m.usesLeft > 0 ? `${m.costTeeth ?? 5}T / SPIN` : 'EMPTY';
-      promptLabel = '[E] SPIN 5T';
+      costText = isSpinning ? 'SPINNING...' : m.usesLeft > 0 ? `${cost}T (${m.usesLeft}X)` : 'EMPTY';
+      promptLabel = isSpinning ? 'ROLLING...' : `[${actBtn}] SPIN ${cost}T`;
     } else if (m.kind === 'shell_game') {
+      const cost = m.costTeeth ?? 10;
       spr = this.specialArt.shellTable[animIdx];
       title = 'SKULL SHELLS';
       col = '#6ef0d4';
-      costText = m.usesLeft > 0 ? `${m.costTeeth ?? 10}T WAGER` : 'CLOSED';
-      promptLabel = '[E] PLAY 10T';
+      costText = m.usesLeft > 0 ? `${cost}T (${m.usesLeft}/3)` : 'CLOSED';
+      promptLabel = `[${actBtn}] PLAY ${cost}T`;
     } else if (m.kind === 'fortune_wheel') {
+      const cost = m.costTeeth ?? 18;
       spr = this.specialArt.fortuneWheel[animIdx];
       title = 'LOCH WHEEL';
       col = '#ffd54f';
-      costText = m.usesLeft > 0 ? `${m.costTeeth ?? 18}T (${m.usesLeft}X)` : 'SPENT';
-      promptLabel = '[E] SPIN 18T';
+      costText = m.usesLeft > 0 ? `${cost}T (${m.usesLeft}X)` : 'SPENT';
+      promptLabel = `[${actBtn}] SPIN ${cost}T`;
     } else if (m.kind === 'arcade_cabinet' && m.cabinetGame) {
       const info = ARCADE_CABINETS[m.cabinetGame];
+      const cost = m.costTeeth ?? 8;
+      const maxU = m.maxUses ?? 3;
       spr = this.specialArt.arcadeCabinets[m.cabinetGame][animIdx];
       title = info.title;
       col = info.accentColor;
-      costText = `${m.costTeeth ?? 8}T PLAY`;
-      promptLabel = `[E] INSERT ${m.costTeeth ?? 8}T`;
+      costText = m.usesLeft > 0 ? `${cost}T (${m.usesLeft}/${maxU})` : 'SOLD OUT';
+      promptLabel = `[${actBtn}] INSERT ${cost}T`;
     } else if (m.kind === 'prize_counter') {
       spr = this.specialArt.prizeCounter;
       title = 'PRIZE COUNTER';
       col = '#ffe066';
       costText = `TIX: ${player.arcadeTickets ?? 0}`;
-      promptLabel = '[E] REDEEM';
+      promptLabel = `[${actBtn}] REDEEM`;
     } else if (m.kind === 'donation_coffer') {
       const banked = progression.getTreasuryDonated();
       spr = m.jammed ? this.specialArt.donationCoffer.jammed : this.specialArt.donationCoffer.active;
       title = 'TREASURY BANK';
       col = m.jammed ? '#9c8ea8' : '#ffe066';
       costText = banked >= 999 ? '999/999 MAX' : `${String(banked).padStart(3, '0')}/999T`;
-      promptLabel = banked >= 999 ? '[E] BLESSING' : m.jammed ? 'JAMMED!' : '[E] DEPOSIT';
+      promptLabel = banked >= 999 ? `[${actBtn}] BLESSING` : m.jammed ? 'JAMMED!' : `[${actBtn}] DEPOSIT`;
     } else if (m.kind === 'restock_lever') {
       spr = this.specialArt.restockLever;
       title = 'RESTOCK';
       col = '#6ef0d4';
       costText = m.usesLeft > 0 ? `${m.costTeeth ?? 10}T (${m.usesLeft}X)` : 'SPENT';
-      promptLabel = '[E] RESTOCK';
+      promptLabel = `[${actBtn}] RESTOCK`;
     } else if (m.kind === 'psionic_shrine') {
       spr = this.specialArt.psionicShrine[animIdx];
       title = 'PSIONIC SHRINE';
       col = '#5cf2de';
       costText = m.usesLeft > 0 ? '1 ASTRAL / 25T' : 'RIFT OPEN';
-      promptLabel = '[E] AWAKEN DEEP';
+      promptLabel = `[${actBtn}] AWAKEN DEEP`;
     } else {
       spr =
         m.kind === 'reroll'
@@ -1776,30 +1862,39 @@ export class GameRenderer {
     ctx.drawImage(spr, mx - Math.floor(spr.width / 2), my - Math.floor(spr.height * 0.65));
     ctx.restore();
 
-    // Live 3-Reel Visual Strip floating above Ocular Slot Machine!
+    // Live Staggered 3-Reel Visual Strip floating above Ocular Slot Machine (locks left-to-right before payout!)
     if (m.kind === 'slot_machine') {
       const syms: ('tooth' | 'heart' | 'key' | 'skull' | 'eye' | 'crown')[] = ['tooth', 'heart', 'key', 'skull', 'eye', 'crown'];
-      const spinning = (m.spinTimer ?? 0) > 0;
+      const spinLeft = m.spinTimer ?? 0;
+      const spinning = spinLeft > 0;
       const reels = m.lastReels ?? ['tooth', 'eye', 'crown'];
+      const lockThresholds = [0.92, 0.48, 0.08];
       const rw = 36;
       const rx = mx - 18;
       const ry = my - 37;
       ctx.fillStyle = '#0b0812';
       ctx.fillRect(rx - 1, ry - 1, rw + 2, 14);
-      ctx.strokeStyle = spinning ? '#ff6b8b' : '#e8b948';
+      ctx.strokeStyle = spinning ? (Math.floor(time * 12) % 2 === 0 ? '#ffe066' : '#ff6b8b') : '#e8b948';
       ctx.lineWidth = 1;
       ctx.strokeRect(rx - 0.5, ry - 0.5, rw + 1, 13);
       for (let r = 0; r < 3; r++) {
-        const s = spinning ? syms[Math.floor(time * 24 + r * 2) % syms.length] : reels[r];
-        ctx.drawImage(this.specialArt.slotSymbols[s], rx + 2 + r * 11, ry + 1);
+        const reelStillRolling = spinning && spinLeft > lockThresholds[r];
+        const s = reelStillRolling ? syms[Math.floor(time * 26 + r * 3) % syms.length] : reels[r];
+        const cellX = rx + 2 + r * 11;
+        if (spinning && !reelStillRolling) {
+          // Subtle golden highlight behind freshly locked reel!
+          ctx.fillStyle = 'rgba(255, 224, 102, 0.22)';
+          ctx.fillRect(cellX - 1, ry + 1, 11, 10);
+        }
+        ctx.drawImage(this.specialArt.slotSymbols[s], cellX, ry + 1);
       }
-      drawPixelText(ctx, title, mx, my - 46, m.usesLeft > 0 ? col : '#706880', 1, 'center');
+      drawPixelText(ctx, title, mx, my - 46, m.usesLeft > 0 || spinning ? col : '#706880', 1, 'center');
     } else {
       drawPixelText(ctx, title, mx, my - 26, m.usesLeft > 0 ? col : '#706880', 1, 'center');
     }
     drawPixelText(ctx, costText, mx, my + 14, m.usesLeft > 0 ? '#e8dcc4' : '#635b73', 1, 'center');
 
-    if (m.usesLeft > 0 && dist(player.x, player.y, m.x, m.y) <= 42) {
+    if (m.usesLeft > 0 && (m.spinTimer ?? 0) <= 0 && dist(player.x, player.y, m.x, m.y) <= 42) {
       const bob = Math.round(Math.sin(time * 7) * 1.5);
       const pyPrompt = m.kind === 'slot_machine' ? my - 56 + bob : my - 36 + bob;
       drawPixelText(ctx, promptLabel, mx, pyPrompt, '#ffffff', 1, 'center');
@@ -1820,7 +1915,7 @@ export class GameRenderer {
       const near = dist(player.x, player.y, cx, cy) <= 44;
       const bob = Math.round(Math.sin(time * 6) * 1.5);
       drawPixelText(ctx, '3-WAVE GAUNTLET', cx, cy - 28, '#ff9c4d', 1, 'center');
-      drawPixelText(ctx, near ? '[E] BEGIN CHALLENGE' : 'PRIZE: EYE / RELIC', cx, cy + 16 + (near ? bob : 0), near ? '#ffffff' : '#ffe073', 1, 'center');
+      drawPixelText(ctx, near ? `[${this.activePrompts.interact}] BEGIN CHALLENGE` : 'PRIZE: EYE / RELIC', cx, cy + 16 + (near ? bob : 0), near ? '#ffffff' : '#ffe073', 1, 'center');
     }
   }
 
@@ -1869,7 +1964,7 @@ export class GameRenderer {
     if (!ch.opened && dist(player.x, player.y, ch.x, ch.y) <= 42) {
       const bob = Math.round(Math.sin(time * 7) * 1.5);
       const hasKey = !ch.locked || player.keys > 0;
-      const prompt = !ch.locked ? '[E] OPEN' : hasKey ? '[E] UNLOCK (1 KEY)' : 'LOCKED (NEED KEY)';
+      const prompt = !ch.locked ? `[${this.activePrompts.interact}] OPEN` : hasKey ? `[${this.activePrompts.interact}] UNLOCK (1 KEY)` : 'LOCKED (NEED KEY)';
       drawPixelText(ctx, prompt, cx, drawY - 10 + bob, hasKey ? '#ffe073' : '#ff7878', 1, 'center');
     }
   }
@@ -1958,13 +2053,14 @@ export class GameRenderer {
         (player.maxRedHp >= ped.priceHearts &&
           (player.maxRedHp - ped.priceHearts > 0 || player.astralHp > 0));
       const canAfford = (!effPedPrice || player.teeth >= effPedPrice) && canPayPact;
+      const actKey = this.activePrompts.interact;
       const prompt = effPedPrice
-        ? `[E] BUY & SWAP (${effPedPrice}T)`
+        ? `[${actKey}] BUY & SWAP (${effPedPrice}T)`
         : ped.priceHearts
-          ? '[E] PACT & SWAP'
+          ? `[${actKey}] PACT & SWAP`
           : isFullEyeSwap
-            ? '[E] SWAP EYE SOCKET'
-            : '[E] SWAP CENTRAL EYE';
+            ? `[${actKey}] SWAP EYE SOCKET`
+            : `[${actKey}] SWAP CENTRAL EYE`;
       drawPixelText(ctx, prompt, px, py - 45 + promptBob, canAfford ? '#ffe073' : '#ff7878', 1, 'center');
     }
 
@@ -2036,7 +2132,7 @@ export class GameRenderer {
       // Show crisp [E] SWAP prompt when player already holds a scroll and approaches!
       if (player.heldScroll !== null && dist(player.x, player.y, pk.x, pk.y) <= 38) {
         const promptBob = Math.round(Math.sin(time * 7) * 1.5);
-        const prompt = effPrice ? `[E] BUY ${effPrice}T` : '[E] SWAP';
+        const prompt = effPrice ? `[${this.activePrompts.interact}] BUY ${effPrice}T` : `[${this.activePrompts.interact}] SWAP`;
         drawPixelText(ctx, prompt, x, y - 24 + promptBob, '#ffffff', 1, 'center');
       } else if (effPrice) {
         drawPixelText(ctx, `${effPrice}T`, x, Math.round(pk.y) + 11, priceCol, 1, 'center');
@@ -2700,27 +2796,44 @@ export class GameRenderer {
     const ey = Math.round(e.y);
     const floatBob = e.flying ? Math.round(Math.sin(time * 6 + e.id) * 2.5) - 4 : 0;
 
-    // Room-Entry Materialization Summoning Sigil (0.65s reaction window!)
+    // Room-Entry Materialization Summoning Sigil (1.60s tactical prep window on room entry!)
     if (e.spawnTimer > 0) {
-      const prog = clamp(1 - e.spawnTimer / 0.65, 0, 1);
-      const ringR = Math.max(4, Math.round((e.radius + 8) * (1.25 - prog * 0.35)));
+      const denom = e.spawnMaxTimer ?? (e.spawnTimer > 0.75 ? 1.6 : 0.65);
+      const prog = clamp(1 - e.spawnTimer / Math.max(0.1, denom), 0, 1);
+      const outerR = Math.max(7, Math.round(e.radius + 7));
+      const innerR = Math.max(3, Math.round(outerR * (1.15 - prog * 0.92)));
       const sigilCol = e.isBoss ? '#ffe066' : e.champion !== 'none' ? CHAMPION_COLORS[e.champion] : '#d470ff';
+      const almostReady = prog > 0.72;
       ctx.save();
-      // Contracting summoning circle on floor
-      ctx.strokeStyle = sigilCol;
+      // Grounded outer summoning perimeter + rotating 4-point occult rune ticks
+      ctx.strokeStyle = almostReady ? '#ffe8a3' : sigilCol;
       ctx.lineWidth = 1;
-      ctx.globalAlpha = 0.55 + 0.35 * Math.sin(time * 24);
+      ctx.globalAlpha = 0.45 + prog * 0.4;
       ctx.beginPath();
-      ctx.arc(ex, ey + 2, ringR, 0, Math.PI * 2);
+      ctx.arc(ex, ey + 2, outerR, 0, Math.PI * 2);
+      ctx.stroke();
+      for (let t = 0; t < 4; t++) {
+        const ra = time * 2.4 + (t * Math.PI) / 2;
+        const rx = Math.round(ex + Math.cos(ra) * outerR);
+        const ry = Math.round(ey + 2 + Math.sin(ra) * outerR);
+        ctx.fillStyle = almostReady ? '#ffffff' : sigilCol;
+        ctx.fillRect(rx - 1, ry - 1, 2, 2);
+      }
+      // Contracting readiness ring showing exact moment the enemy awakens
+      ctx.strokeStyle = almostReady ? '#ffffff' : sigilCol;
+      ctx.lineWidth = almostReady ? 1.5 : 1;
+      ctx.globalAlpha = 0.6 + 0.3 * Math.sin(time * 22);
+      ctx.beginPath();
+      ctx.arc(ex, ey + 2, innerR, 0, Math.PI * 2);
       ctx.stroke();
       // Vertical ethereal summoning beam
       ctx.fillStyle = sigilCol;
-      ctx.globalAlpha = (1 - prog) * 0.35;
-      ctx.fillRect(ex - Math.floor(e.radius * 0.6), ey - 28, Math.max(4, Math.round(e.radius * 1.2)), 32);
-      // Translucent fading-in enemy silhouette
-      ctx.globalAlpha = 0.25 + prog * 0.65;
+      ctx.globalAlpha = (1 - prog) * 0.34;
+      ctx.fillRect(ex - Math.floor(e.radius * 0.55), ey - 28, Math.max(4, Math.round(e.radius * 1.1)), 32);
+      // Translucent rising enemy silhouette so player can read archetypes & reposition early
+      ctx.globalAlpha = 0.24 + prog * 0.68;
       const drawX = ex - Math.floor(spr.width / 2);
-      const drawY = ey - Math.floor(spr.height / 2) + floatBob - 2 - Math.round((1 - prog) * 6);
+      const drawY = ey - Math.floor(spr.height / 2) + floatBob - 2 - Math.round((1 - prog) * 7);
       ctx.drawImage(spr, drawX, drawY);
       ctx.restore();
       return;
@@ -3087,6 +3200,18 @@ export class GameRenderer {
       ctx.restore();
     }
 
+    // v4.1 Phase 3 Hidden Combat Den Apex Miniboss / Bounty Champion twin crimson-gold aura ring!
+    if (!e.isBoss && e.isApexMiniboss) {
+      ctx.save();
+      ctx.strokeStyle = Math.sin(time * 10) > 0 ? '#ffe066' : '#ff596c';
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([4, 2]);
+      ctx.beginPath();
+      ctx.arc(ex, ey + 3, e.radius + 7, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
     // Back-layer boss animations (Xanathos tentacles / Ossuary back rib-shields)
     if (e.isBoss) {
       drawBossDynamicExtras(ctx, e, time, 'back');
@@ -3113,6 +3238,13 @@ export class GameRenderer {
       spriteTint = 'rgba(255, 213, 79, 0.42)';
     }
 
+    const useApexScale = !e.isBoss && Boolean(e.isApexMiniboss);
+    if (useApexScale) {
+      ctx.save();
+      ctx.translate(ex, ey + floatBob - 2 - jumpOffset);
+      ctx.scale(1.22, 1.22);
+      ctx.translate(-ex, -(ey + floatBob - 2 - jumpOffset));
+    }
     if (e.kind === 'shellback' && e.shellTimer > 0) {
       // Crisp 90-degree stepped pixel rotation while spinning & ricocheting in its spiked barnacle shell!
       const qAngle = (Math.floor(time * 16) % 4) * (Math.PI / 2);
@@ -3136,14 +3268,28 @@ export class GameRenderer {
     } else {
       ctx.drawImage(spr, drawX, drawY);
     }
+    if (useApexScale) {
+      ctx.restore();
+    }
 
     // Front-layer boss animations (Ossuary front rib-shields / Xanathos lower tentacles)
     if (e.isBoss) {
       drawBossDynamicExtras(ctx, e, time, 'front');
     }
 
-    // Elite Champion miniature pixel crown dot above head
-    if (!e.isBoss && e.champion !== 'none') {
+    // Apex Miniboss 3-point golden-crimson crown OR standard Elite Champion miniature pixel crown dot
+    if (!e.isBoss && e.isApexMiniboss) {
+      const cyCrown = drawY - 9;
+      ctx.fillStyle = '#0b0812';
+      ctx.fillRect(ex - 5, cyCrown - 1, 10, 6);
+      ctx.fillStyle = '#ffd54f';
+      ctx.fillRect(ex - 4, cyCrown + 2, 8, 2);
+      ctx.fillRect(ex - 4, cyCrown, 2, 2);
+      ctx.fillRect(ex - 1, cyCrown - 1, 2, 3);
+      ctx.fillRect(ex + 2, cyCrown, 2, 2);
+      ctx.fillStyle = '#ff475c';
+      ctx.fillRect(ex - 1, cyCrown + 2, 2, 1);
+    } else if (!e.isBoss && e.champion !== 'none') {
       const cCol = CHAMPION_COLORS[e.champion];
       ctx.fillStyle = '#0b0812';
       ctx.fillRect(ex - 3, drawY - 5, 6, 4);
@@ -3855,18 +4001,19 @@ export class GameRenderer {
       hx += 12;
     }
 
+    const cp = this.activePrompts;
     drawPixelText(
       ctx,
-      ready ? `${lens.name} [SPC]` : `CHARGE ${p.centralCharge}/${p.centralMaxCharge}`,
+      ready ? `${lens.name} [${cp.centralEye}]` : `CHARGE ${p.centralCharge}/${p.centralMaxCharge}`,
       43,
       23,
       ready ? lens.color : '#9187a6',
       1,
     );
 
-    // Compact clickable [ESC] MENU brass pill tucked neatly below Central Eye icon!
+    // Compact clickable [ESC] / [MENU] brass pill tucked neatly below Central Eye icon!
     this.drawRpgFrame(ctx, 6, 40, 56, 12, '#5c5270', '#d4a64a');
-    drawPixelText(ctx, 'MENU [ESC]', 34, 43, '#dfd3ba', 1, 'center');
+    drawPixelText(ctx, `MENU [${cp.pause}]`, 34, 43, '#dfd3ba', 1, 'center');
 
     // Engraved Rechargeable DASH / BLINK [SHIFT] Gauge tucked cleanly in left HUD margin (x=6..62)
     const isBlink = p.dashStyle === 'blink';
@@ -3930,14 +4077,14 @@ export class GameRenderer {
         }
       }
     }
-    drawPixelText(ctx, '[SHIFT]', 34, 78, dashReady ? '#efe4cc' : '#827796', 1, 'center');
+    drawPixelText(ctx, `[${cp.dash}]`, 34, 78, dashReady ? '#efe4cc' : '#827796', 1, 'center');
 
     // --- TOP RIGHT: Ornate Parchment & Brass Grid Minimap ---
     this.drawMinimap(ctx, state.floor, state.room, state.time);
 
     // --- DUNGEON-SYNTH AUDIO BADGE / NOW PLAYING TOAST (Tucked cleanly below Minimap) ---
     if (state.muted || !state.musicEnabled) {
-      const tag = state.muted ? 'MUTED [M]' : 'BGM OFF [N]';
+      const tag = state.muted ? `MUTED [${cp.mute}]` : `BGM OFF [${cp.music}]`;
       const tw = measurePixelText(tag, 1) + 10;
       const tx = VIRTUAL_W - tw - 6;
       const ty = 85;
@@ -4044,10 +4191,10 @@ export class GameRenderer {
     if (heldDef && p.heldScroll) {
       ctx.drawImage(this.items.scrolls[p.heldScroll], scrollBoxX + 4, scrollBoxY + 6);
       drawPixelText(ctx, heldDef.shortName, scrollBoxX + 20, scrollBoxY + 5, heldDef.color, 1);
-      drawPixelText(ctx, '[F] CAST', scrollBoxX + 20, scrollBoxY + 15, '#e8dcc4', 1);
+      drawPixelText(ctx, `[${cp.scroll}] CAST`, scrollBoxX + 20, scrollBoxY + 15, '#e8dcc4', 1);
     } else {
       drawPixelText(ctx, 'NO SCROLL', scrollBoxX + scrollBoxW / 2, scrollBoxY + 6, '#69607d', 1, 'center');
-      drawPixelText(ctx, '[F] SLOT', scrollBoxX + scrollBoxW / 2, scrollBoxY + 16, '#4f4761', 1, 'center');
+      drawPixelText(ctx, `[${cp.scroll}] SLOT`, scrollBoxX + scrollBoxW / 2, scrollBoxY + 16, '#4f4761', 1, 'center');
     }
 
     // Live strip of Collected Relic 16x16 Pixel Sprites tucked cleanly above Scroll/Resource area!
@@ -4202,6 +4349,25 @@ export class GameRenderer {
           ctx.fillStyle = '#ffe066';
           ctx.fillRect(barX, cardY + 4, pulseW, 5);
         }
+      }
+    }
+
+    // --- HIDDEN COMBAT DEN MINIBOSS HP BAR (v4.1 Phase 3) ---
+    if (!activeBoss && state.room.type === 'secret_combat') {
+      const apex = state.room.enemies.find((e) => e.isApexMiniboss && e.hp > 0);
+      if (apex) {
+        const mbW = 192;
+        const mbX = Math.floor((VIRTUAL_W - mbW) / 2);
+        const mbY = VIRTUAL_H - 20;
+        drawPixelText(ctx, `${apex.name} [HIDDEN DEN]`, VIRTUAL_W / 2, mbY - 11, '#ff9aa6', 1, 'center');
+        this.drawRpgFrame(ctx, mbX - 3, mbY - 3, mbW + 6, 12, '#cf2f45', '#f2c249');
+        ctx.fillStyle = '#260b14';
+        ctx.fillRect(mbX, mbY, mbW, 6);
+        const fillW = Math.max(0, Math.round(mbW * clamp(apex.hp / Math.max(1, apex.maxHp), 0, 1)));
+        ctx.fillStyle = '#e0354a';
+        ctx.fillRect(mbX, mbY, fillW, 6);
+        ctx.fillStyle = '#ff9aa6';
+        ctx.fillRect(mbX, mbY, fillW, 2);
       }
     }
 
@@ -4467,7 +4633,7 @@ export class GameRenderer {
 
     const filledCount = p.slots.filter(Boolean).length;
     drawPixelText(ctx, `${filledCount}/8`, cx, cy - 3, '#e8dcc4', 1, 'center');
-    drawPixelText(ctx, '[TAB]', cx, VIRTUAL_H - 9, '#b8a57a', 1, 'center');
+    drawPixelText(ctx, `[${this.activePrompts.wheel}]`, cx, VIRTUAL_H - 9, '#b8a57a', 1, 'center');
     ctx.restore();
   }
 
@@ -4501,7 +4667,10 @@ export class GameRenderer {
       if (floor.mapRevealed) return true;
       if (room.visited) return true;
       if (floor.curse === 'blindfolded') return false;
-      if (room.type === 'secret') return false;
+      if (room.type === 'secret' || room.type === 'secret_combat') {
+        const breached = Object.values(room.doors).some((d) => d && !d.secretHidden);
+        if (!breached) return false;
+      }
       const adj = [
         floor.rooms.get(roomKey(room.gx + 1, room.gy)),
         floor.rooms.get(roomKey(room.gx - 1, room.gy)),
@@ -4527,6 +4696,8 @@ export class GameRenderer {
           return isCurrent ? '#294078' : visited ? '#1e2f59' : '#141f3b';
         case 'secret':
           return isCurrent ? '#502a73' : visited ? '#3c2057' : '#28153b';
+        case 'secret_combat':
+          return isCurrent ? '#7a1f32' : visited ? '#5c1625' : '#3a0e18';
         case 'casino':
           return isCurrent ? '#781f38' : visited ? '#591629' : '#380e1a';
         case 'arcade':
@@ -4640,7 +4811,8 @@ export class GameRenderer {
       altar: { label: 'ALTAR', color: '#5cf2c5' },
       arena: { label: 'ARENA', color: '#ff9e52' },
       hero_party: { label: 'HEROES', color: '#78b4ff' },
-      secret: { label: 'SECRET', color: '#d996ff' },
+      secret: { label: 'VAULT', color: '#d996ff' },
+      secret_combat: { label: 'SECRET DEN', color: '#ff6373' },
       pact: { label: 'PACT', color: '#ff6b92' },
       casino: { label: 'CASINO', color: '#ffd54f' },
       arcade: { label: 'ARCADE', color: '#6ef0d4' },
@@ -4725,7 +4897,7 @@ export class GameRenderer {
       ctx.fillRect(tailX, by + 13, 1, 1);
 
       drawPixelText(ctx, bubbleText, bx + Math.floor(bw / 2), by + 3, '#fff6dc', 1, 'center');
-      drawPixelText(ctx, '[E] TALK', nx, ny - 23 + bob, def.accentColor, 1, 'center');
+      drawPixelText(ctx, `[${this.activePrompts.interact}] TALK`, nx, ny - 23 + bob, def.accentColor, 1, 'center');
     } else {
       drawPixelText(ctx, shortName, nx, ny - 23, def.accentColor, 1, 'center');
       if (npc.spokeCount === 0) {
@@ -4848,7 +5020,9 @@ export class GameRenderer {
     const blink = Math.floor(time * 4) % 2 === 0;
     drawPixelText(
       ctx,
-      visibleChars < cleanText.length ? '[E] SKIP' : '[E] MORE   [ESC] CLOSE',
+      visibleChars < cleanText.length
+        ? `[${this.activePrompts.interact}] SKIP`
+        : `[${this.activePrompts.interact}] MORE   [${this.activePrompts.pause}] CLOSE`,
       bx + boxW - 7,
       by + boxH - 11,
       blink ? '#ffe073' : '#bfa86a',
