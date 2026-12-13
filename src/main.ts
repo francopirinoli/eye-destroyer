@@ -2,16 +2,24 @@ import { getBiome } from './art/palette';
 import { FLOOR_BOSSES, spawnEnemy } from './content/enemies';
 import { getHeroPartyIntroQuip, HERO_CLASS_META, rollHeroPartyPlan } from './content/heroParties';
 import { getNpcDialogueLine, UNDERDARK_NPCS } from './content/npcs';
-import { CURSE_LABELS } from './content/scrolls';
+import { CURSE_LABELS, SCROLL_DEFINITIONS } from './content/scrolls';
 import { ALL_ARCADE_GAMES } from './content/treasury';
 import { UnlockDefinition } from './content/unlocks';
 import { MusicTrackId, RoomAudioMood, SoundEngine } from './engine/audio';
 import { GamepadUINavigator } from './engine/gamepadNav';
 import { InputManager } from './engine/input';
+import { TouchControlsOverlay } from './engine/touchControls';
 import { dist } from './engine/math';
 import { ParticleSystem } from './engine/particles';
 import { SeededRNG } from './engine/rng';
-import { acquireEye, acquireRelic, createEquippedEye, createInitialPlayer, updatePlayerMovement } from './game/beholder';
+import {
+  acquireEye,
+  acquireRelic,
+  createEquippedEye,
+  createInitialPlayer,
+  getEffectiveDashMaxCharges,
+  updatePlayerMovement,
+} from './game/beholder';
 import { evaluateSynergies } from './content/eyes';
 import { progression } from './game/progression';
 import {
@@ -57,7 +65,14 @@ import { EndingCutscene } from './game/endingCutscene';
 import { OverlayUI } from './game/overlayUI';
 import { ActiveNpcSpeech, GameRenderer } from './game/renderer';
 import { clearActiveRunSave, loadActiveRun, saveActiveRun } from './game/runSave';
-import { buildControlPrompts, cloneSettings, GameSettings, loadSettings, saveSettings } from './game/settings';
+import {
+  buildControlPrompts,
+  cloneSettings,
+  GameSettings,
+  loadSettings,
+  resolveGraphicsQuality,
+  saveSettings,
+} from './game/settings';
 import { createTentacleRigs, snapTentaclesToPlayer, updateTentacles } from './game/tentacles';
 import {
   BeamEffect,
@@ -90,6 +105,7 @@ class EyeDestroyerGame {
   private ctx: CanvasRenderingContext2D;
   private input: InputManager;
   private gamepadNav: GamepadUINavigator;
+  private touchControls: TouchControlsOverlay;
   private sound: SoundEngine;
   private renderer: GameRenderer;
   private overlay: OverlayUI;
@@ -150,9 +166,19 @@ class EyeDestroyerGame {
 
     this.input = new InputManager(this.canvas, VIRTUAL_W, VIRTUAL_H);
     this.gamepadNav = new GamepadUINavigator();
+    const touchRoot = document.getElementById('touch-controls-root') ?? document.body;
+    this.touchControls = new TouchControlsOverlay(touchRoot);
+    this.input.setOnPhysicalInput((dev) => this.touchControls.notifyPhysicalInput(dev));
     this.sound = new SoundEngine();
     this.renderer = new GameRenderer();
     this.particles = new ParticleSystem();
+
+    // Portrait orientation helper banner dismiss button (non-blocking)
+    const rotateBanner = document.getElementById('portrait-rotate-banner');
+    const rotateDismiss = document.getElementById('portrait-banner-dismiss');
+    rotateDismiss?.addEventListener('click', () => {
+      if (rotateBanner) rotateBanner.dataset.dismissed = 'true';
+    });
 
     this.applySettings(this.settings, false);
 
@@ -365,6 +391,9 @@ class EyeDestroyerGame {
     } else if (initialShowcase === 'select') {
       this.screen = 'title';
       this.overlay.showTitleScreen(undefined, this.selectedVariant, 'select');
+    } else if (initialShowcase === 'press_cover' || initialShowcase === 'press_banner') {
+      this.screen = 'title';
+      this.overlay.showPressAsset(initialShowcase === 'press_cover' ? 'cover' : 'banner');
     } else if (
       initialShowcase === 'v2_beholder' ||
       initialShowcase === 'v3_dash' ||
@@ -382,20 +411,52 @@ class EyeDestroyerGame {
       initialShowcase === 'pact' ||
       initialShowcase === 'v41_phase2' ||
       initialShowcase === 'v41_phase3_vault' ||
-      initialShowcase === 'v41_phase3_combat'
+      initialShowcase === 'v41_phase3_combat' ||
+      initialShowcase === 'touch'
     ) {
+      if (initialShowcase === 'touch') {
+        this.settings = { ...this.settings, touch: { ...this.settings.touch, mode: 'on' } };
+        this.applySettings(this.settings, false);
+      }
       this.launchGameplayRun(undefined, this.selectedVariant);
-    } else if (initialShowcase === 'options_keys' || initialShowcase === 'options_gamepad') {
+    } else if (
+      initialShowcase === 'options_audio' ||
+      initialShowcase === 'options_keys' ||
+      initialShowcase === 'options_gamepad'
+    ) {
       this.screen = 'title';
       this.overlay.showTitleScreen(undefined, this.selectedVariant, 'main');
-      this.overlay.openOptionsMenu(false, initialShowcase === 'options_keys' ? 'keyboard' : 'gamepad');
+      this.overlay.openOptionsMenu(
+        false,
+        initialShowcase === 'options_keys'
+          ? 'keyboard'
+          : initialShowcase === 'options_gamepad'
+            ? 'gamepad'
+            : 'audio_video',
+      );
     } else if (initialShowcase === 'codex') {
       this.screen = 'title';
       this.overlay.showTitleScreen(undefined, this.selectedVariant, 'main');
       this.overlay.openCodex('eyes', false);
     } else if (initialShowcase === 'wheel') {
       this.launchGameplayRun(undefined, this.selectedVariant);
+      // Populate rich sample build so Ocular Wheel & Floating Tooltips showcase Synergies, Relics & Scroll!
+      acquireEye(this.player, 'cinder');
+      acquireEye(this.player, 'rime');
+      acquireEye(this.player, 'tempest');
+      acquireRelic(this.player, 'third_eye_crown');
+      acquireRelic(this.player, 'twin_linked_nerve');
+      acquireRelic(this.player, 'vampiric_fangs');
+      this.player.heldScroll = 'scroll_all_seeing';
       this.overlay.openWheel(this.player, this.floor);
+    } else if (initialShowcase === 'pause') {
+      this.launchGameplayRun(undefined, this.selectedVariant);
+      acquireEye(this.player, 'cinder');
+      acquireEye(this.player, 'rime');
+      acquireRelic(this.player, 'third_eye_crown');
+      acquireRelic(this.player, 'vampiric_fangs');
+      this.player.heldScroll = 'scroll_all_seeing';
+      this.overlay.openPauseMenu(this.player, this.floor, 14, this.rng.seedString);
     } else if (initialShowcase === 'music') {
       const trackParam = new URLSearchParams(window.location.search).get('track') as MusicTrackId | null;
       const startTrack = trackParam ?? 'title';
@@ -415,7 +476,12 @@ class EyeDestroyerGame {
     this.settings = cloneSettings(next);
     if (persist) saveSettings(this.settings);
     this.input.applyControlSettings(this.settings.keybinds, this.settings.gamepad);
+    this.touchControls.setSettings(this.settings.touch);
+    this.sound.setAudioQuality(this.settings.audioQuality);
     this.sound.applyVolumes(this.settings.masterVolume, this.settings.musicVolume, this.settings.sfxVolume);
+    const gfxMode = resolveGraphicsQuality(this.settings.graphicsQuality);
+    this.particles.setPerformanceMode(gfxMode);
+    this.renderer.setPerformanceMode(gfxMode);
     this.stageShell.classList.toggle('crt-enabled', this.settings.crtScanlines);
   }
 
@@ -1637,6 +1703,22 @@ class EyeDestroyerGame {
         snapTentaclesToPlayer(this.tentacles, this.player.x, this.player.y);
         syncRoomDoorStates(targetRoom, this.floor.rooms);
       }
+    } else if (showcase === 'touch') {
+      // Phase 4 Mobile/Tablet Touch Controls Showcase (?showcase=touch): live room with nearby Chest, Pedestal & charged Lens!
+      acquireEye(this.player, 'cinder');
+      acquireEye(this.player, 'rime');
+      this.player.centralCharge = this.player.centralMaxCharge;
+      this.player.heldScroll = 'scroll_all_seeing';
+      this.player.bombs = 3;
+      this.player.keys = 2;
+      const cx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
+      const cy = ROOM_OFFSET_Y + ROOM_INNER_H / 2;
+      this.currentRoom.chests.push(makeChest(cx + 34, cy - 8, 'gilded'));
+      this.currentRoom.pedestals.push(makePedestal(cx - 64, cy - 16, 'eye', 'tempest'));
+      this.player.x = cx + 8;
+      this.player.y = cy + 6;
+      snapTentaclesToPlayer(this.tentacles, this.player.x, this.player.y);
+      syncRoomDoorStates(this.currentRoom, this.floor.rooms);
     }
     this.kills = 0;
     this.hitStop = 0;
@@ -2364,6 +2446,7 @@ class EyeDestroyerGame {
               machine.playsUsed = (machine.playsUsed ?? 0) + 1;
               return true;
             },
+            showTouchControls: this.touchControls.isTouchModePreferred(),
           },
         );
       },
@@ -2445,6 +2528,46 @@ class EyeDestroyerGame {
     }
   }
 
+  /** Computes the contextual Touch INTERACT label whenever standing near a chest, pedestal, NPC, machine, or portal. */
+  private computeNearbyInteractPrompt(): string | null {
+    const p = this.player;
+    const room = this.currentRoom;
+    if (!p || !room) return null;
+
+    if (room.npc && dist(p.x, p.y, room.npc.x, room.npc.y) <= 44) {
+      return `TALK ${UNDERDARK_NPCS[room.npc.id]?.name.split(' ')[0].toUpperCase() ?? 'NPC'}`;
+    }
+    if (room.extraNpcs) {
+      for (const extra of room.extraNpcs) {
+        if (dist(p.x, p.y, extra.x, extra.y) <= 44) {
+          return `TALK ${UNDERDARK_NPCS[extra.id]?.name.split(' ')[0].toUpperCase() ?? 'NPC'}`;
+        }
+      }
+    }
+    for (const c of room.chests) {
+      if (!c.opened && dist(p.x, p.y, c.x, c.y) <= 38) {
+        return c.locked ? 'UNLOCK CHEST' : 'OPEN CHEST';
+      }
+    }
+    for (const ped of room.pedestals) {
+      if (!ped.taken && dist(p.x, p.y, ped.x, ped.y) <= 38) {
+        return ped.priceTeeth ? `BUY (${ped.priceTeeth}T)` : ped.priceHearts ? 'SEAL PACT' : 'TAKE ITEM';
+      }
+    }
+    for (const m of room.machines) {
+      if (m.usesLeft > 0 && dist(p.x, p.y, m.x, m.y) <= 40) {
+        if (m.kind === 'arcade_cabinet') return 'PLAY ARCADE';
+        if (m.kind === 'prize_counter') return 'PRIZE COUNTER';
+        if (m.kind === 'shell_game') return 'PLAY SKULLS';
+        if (m.kind === 'fortune_wheel') return 'SPIN WHEEL';
+        if (m.kind === 'slot_machine') return 'PULL SLOTS';
+        if (m.kind === 'donation_coffer') return 'DONATE TEETH';
+        return 'USE ALTAR';
+      }
+    }
+    return null;
+  }
+
   private update(dt: number): void {
     this.elapsedTime += dt;
     if (this.musicToastTimer > 0) {
@@ -2463,16 +2586,19 @@ class EyeDestroyerGame {
     }
 
     if (this.screen === 'intro' && this.introCutscene) {
+      this.touchControls.setGameplayVisible(false);
       this.introCutscene.update(dt);
       return;
     }
     if (this.screen === 'ending' && this.endingCutscene) {
+      this.touchControls.setGameplayVisible(false);
       this.endingCutscene.update(dt);
       return;
     }
 
     // Poll spatial Gamepad UI navigation on menus, title screens, and modals!
     const menuActive = this.screen !== 'playing' || this.overlay.isAnyModalOpen();
+    this.touchControls.setGameplayVisible(!menuActive);
     this.gamepadNav.update(
       dt,
       menuActive,
@@ -2511,7 +2637,20 @@ class EyeDestroyerGame {
     this.sound.setMusicMuffled(false);
     this.syncDynamicMusic(true);
 
-    const input = this.input.sample(this.player.x, this.player.y, dt);
+    const scrollDef = this.player.heldScroll ? SCROLL_DEFINITIONS[this.player.heldScroll] : null;
+    this.touchControls.syncHudState({
+      dashCharges: this.player.dashCharges,
+      dashMaxCharges: getEffectiveDashMaxCharges(this.player),
+      centralCharge: this.player.centralCharge,
+      centralMaxCharge: this.player.centralMaxCharge,
+      bombs: this.player.bombs,
+      hasScroll: Boolean(scrollDef),
+      scrollColor: scrollDef?.color ?? '#6c5f8a',
+      scrollShortName: scrollDef ? scrollDef.name.replace(/^(Scroll|Rune) of /i, '').slice(0, 6).toUpperCase() : '--',
+      interactPrompt: this.computeNearbyInteractPrompt(),
+    });
+    const touchSnap = this.touchControls.sample();
+    const input = this.input.sample(this.player.x, this.player.y, dt, touchSnap);
     this.lastAimX = input.aimX;
     this.lastAimY = input.aimY;
     this.lastFiring = input.firing;

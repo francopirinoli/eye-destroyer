@@ -748,7 +748,8 @@ export function triggerBossVulnerability(
   bs.vulnerableLabel = label;
   bs.staggered = staggered;
   bs.thermalShockUsed = false;
-  bs.guardCooldown = Math.max(bs.guardCooldown ?? 0, duration + 3.2);
+  bs.vulnDamageTaken = 0;
+  bs.guardCooldown = Math.max(bs.guardCooldown ?? 0, duration + 2.1);
   // Reset burst-armor tracker so the player's punish window delivers full explosive damage!
   boss.recentDamageTaken = 0;
 
@@ -803,6 +804,25 @@ export function damageEnemy(
   if (enemy.hp <= 0 || enemy.spawnTimer > 0) return;
   if (enemy.submergeTimer > 0) return;
   if (enemy.bossState && (enemy.bossState.jumpHeight > 14 || enemy.bossState.action === 'phase_transform')) {
+    return;
+  }
+  if (
+    enemy.bossState &&
+    ((enemy.bossState.phaseShiftTimer ?? 0) > 0 || (enemy.bossState.invulnTimer ?? 0) > 0) &&
+    rawDamage < 50000
+  ) {
+    if (enemy.hitFlash <= 0) {
+      enemy.hitFlash = 0.08;
+      ctx.sound.playShieldBlock(false);
+      ctx.particles.spawnBurst(enemy.x, enemy.y, 5, '#ffe89c', 26, 78, 0.1, 0.24, 1.8);
+      ctx.particles.spawnText(
+        enemy.x,
+        enemy.y - 26,
+        (enemy.bossState.phaseShiftTimer ?? 0) > 0 ? 'PHASE SHIFT!' : 'INVULNERABLE!',
+        '#fff2b8',
+        0.55,
+      );
+    }
     return;
   }
   if (enemy.heroState && enemy.heroState.vanishTimer > 0) {
@@ -1065,17 +1085,32 @@ export function damageEnemy(
     }
   }
 
-  // Adaptive Boss & Hero Party Burst-Armor smoothing (Isaac: Repentance style) so 6-8 eye builds
-  // feel potent without deleting Bosses or 4-Hero Adventuring Parties before they can act!
-  // v4.0 Phase 2: Breaking a Boss's stance (or flanking Xanathos's cone) COMPLETELY BYPASSES Burst Armor!
-  if ((enemy.isBoss || enemy.isHero) && !bossVulnerableCrit) {
-    const softCap = enemy.isBoss ? 80 + enemy.floorLevel * 30 : 78 + enemy.floorLevel * 28;
-    const denom = enemy.isBoss ? 115 : 135;
+  // Adaptive Boss & Hero Party Burst-Armor smoothing (v5.0: scales proportionally to Boss maxHp!)
+  // Breaking a Boss's stance (or flanking Xanathos's cone) bypasses Burst Armor up to the 28% Punish Cap!
+  if ((enemy.isBoss || enemy.isHero) && !bossVulnerableCrit && rawDamage < 50000) {
+    const softCap = enemy.isBoss
+      ? Math.max(85, Math.round(enemy.maxHp * 0.055))
+      : Math.max(85, Math.round(enemy.maxHp * 0.22));
+    const denom = enemy.isBoss ? Math.max(95, Math.round(enemy.maxHp * 0.048)) : 135;
     if (enemy.recentDamageTaken > softCap) {
       const excess = enemy.recentDamageTaken - softCap;
       dmg *= 1 / (1 + excess / denom);
     }
     enemy.recentDamageTaken += dmg;
+  }
+
+  // v5.0 Tier IV+ Elite / Armored Heavy Anti-Oneshot Stone Skin (prevents 1-tapping elite anchors before they act!)
+  if (
+    !enemy.isBoss &&
+    !enemy.isHero &&
+    enemy.floorLevel >= 4 &&
+    rawDamage < 5000 &&
+    (enemy.champion !== 'none' || enemy.armored || enemy.isApexMiniboss)
+  ) {
+    const singleHitCap = Math.max(45, Math.round(enemy.maxHp * 0.55));
+    if (dmg > singleHitCap) {
+      dmg = singleHitCap;
+    }
   }
 
   // v4.0 Phase 6 Secret Boss Relic: Bounty Hunter's Monocle (+22% Boss/Hero damage & +12% Crit Chance!)
@@ -1088,10 +1123,68 @@ export function damageEnemy(
   const isCrit = hitCoolingVent || ctx.rng.chance(critChance);
   if (isCrit && !hitCoolingVent) dmg *= 1.65;
 
-  const finalDmg = Math.max(1, Math.round(dmg));
+  let finalDmg = Math.max(1, Math.round(dmg));
+
+  // v5.0 Phase 2: Universal Boss Phase-Gate Invulnerability Stoppers (no build can melt past a Phase Gate!)
+  let triggeredPhaseGate = false;
+  if (enemy.isBoss && enemy.bossState && rawDamage < 50000) {
+    const bs = enemy.bossState;
+    const gates =
+      enemy.kind === 'boss_ossuary' || enemy.kind === 'boss_matriarch' ? [0.55] : [0.65, 0.3];
+    const done = bs.phaseGatesTriggered ?? 0;
+    if (done < gates.length) {
+      const gateHp = Math.max(1, Math.ceil(enemy.maxHp * gates[done]));
+      if (enemy.hp > gateHp && enemy.hp - finalDmg <= gateHp) {
+        finalDmg = Math.max(1, enemy.hp - gateHp);
+        bs.phaseGatesTriggered = done + 1;
+        bs.phaseShiftTimer = 1.25;
+        bs.vulnerableTimer = 0;
+        bs.staggered = false;
+        bs.vulnDamageTaken = 0;
+        enemy.brittleTimer = 0;
+        enemy.chillTimer = 0;
+        enemy.stasisTimer = 0;
+        enemy.recentDamageTaken = 0;
+        triggeredPhaseGate = true;
+      }
+    }
+
+    // Vulnerability Punish Cap: cap single punish window to 28% maxHp so counterplay feels huge without deleting the boss!
+    if (!triggeredPhaseGate && bossVulnerableCrit && (bs.vulnerableTimer ?? 0) > 0) {
+      const maxVulnPool = Math.max(120, Math.round(enemy.maxHp * 0.28));
+      const already = bs.vulnDamageTaken ?? 0;
+      if (already + finalDmg >= maxVulnPool) {
+        finalDmg = Math.max(1, maxVulnPool - already);
+        bs.vulnDamageTaken = maxVulnPool;
+        bs.vulnerableTimer = 0;
+        bs.staggered = false;
+        bs.invulnTimer = Math.max(bs.invulnTimer ?? 0, 0.45);
+        ctx.sound.playShieldBlock(true);
+        ctx.particles.spawnShockwave(enemy.x, enemy.y, 56, '#ffe066', 0.28);
+        ctx.particles.spawnText(enemy.x, enemy.y - 32, 'GUARD RECOVERED!', '#ffe89c', 0.85);
+      } else {
+        bs.vulnDamageTaken = already + finalDmg;
+      }
+    }
+  }
+
   enemy.hp -= finalDmg;
   enemy.hitFlash = 0.12;
   ctx.sound.playHit(finalDmg >= 20 || isCrit, isCrit);
+
+  if (triggeredPhaseGate) {
+    ctx.shake = Math.max(ctx.shake, 7.5);
+    ctx.sound.playPhaseTransition();
+    ctx.particles.spawnShockwave(enemy.x, enemy.y, 96, '#ffe880', 0.45);
+    ctx.particles.spawnBurst(enemy.x, enemy.y, 26, '#fff2b8', 35, 150, 0.22, 0.55, 2.5);
+    ctx.particles.spawnText(enemy.x, enemy.y - 34, 'PHASE SHIFT — INVULNERABLE!', '#fff4bd', 1.1);
+    // Defensive pulse ring pushes player to reposition during the boss's phase shift!
+    const ringCount = enemy.floorLevel >= 5 ? 10 : 8;
+    for (let k = 0; k < ringCount; k++) {
+      const ra = (k / ringCount) * Math.PI * 2;
+      fireEnemyBolt(ctx, enemy.x, enemy.y, ra, 118, '#ffe066', '#ffffff', 4.0);
+    }
+  }
 
   // Depth I Crypt Scarab: first hit while uncurled triggers its brief 1-hit defensive shell curl!
   if (enemy.kind === 'crypt_scarab' && enemy.hp > 0 && enemy.shellHits <= 0 && enemy.shellTimer <= 0) {

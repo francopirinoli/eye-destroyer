@@ -91,7 +91,9 @@ export function updateEnemies(ctx: CombatContext, dt: number): void {
     }
 
     if ((e.isBoss || e.isHero) && e.recentDamageTaken > 0) {
-      const decayRate = e.isBoss ? 52 + e.floorLevel * 22 : 55 + e.floorLevel * 20;
+      const decayRate = e.isBoss
+        ? Math.max(60, Math.round(e.maxHp * 0.042))
+        : Math.max(55, Math.round(e.maxHp * 0.14));
       e.recentDamageTaken = Math.max(0, e.recentDamageTaken - dt * decayRate);
     }
 

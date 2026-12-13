@@ -5,7 +5,7 @@ import { getBiome, SECRET_BIOMES } from '../art/palette';
 import { getBiomeTileset } from '../art/tileset';
 import { hasCustomSpecialInterior } from '../art/specialRoomInteriors';
 import { getSpecialRoomsArt } from '../art/specialRoomsArt';
-import { ENEMY_ARCHETYPES, FLOOR_BOSSES, spawnEnemy } from '../content/enemies';
+import { ENEMY_ARCHETYPES, FLOOR_BOSSES, FLOOR_HP_SCALE, HERO_HP_SCALE, spawnEnemy } from '../content/enemies';
 import { getGuildRankMeta, getHeroPartyIntroQuip, rollHeroPartyPlan } from '../content/heroParties';
 import {
   ALL_CENTRAL_LENS_IDS,
@@ -23,7 +23,15 @@ import { COMPLETION_MARK_DEFS, getUnlockForReward, UNLOCK_DEFINITIONS } from '..
 import { BEHOLDER_VARIANTS } from '../content/variants';
 import { SoundEngine } from '../engine/audio';
 import { applyRadialDeadzone, InputManager, InputState, pickBestConnectedGamepad } from '../engine/input';
-import { GamepadUINavigator } from '../engine/gamepadNav';
+import {
+  clearArcadeTouchBridge,
+  GamepadArcadeReader,
+  GamepadUINavigator,
+  setArcadeTouchAction,
+  setArcadeTouchMove,
+  triggerArcadeTouchRune,
+} from '../engine/gamepadNav';
+import { computeVirtualStickVector, TouchControlsOverlay } from '../engine/touchControls';
 import { ParticleSystem } from '../engine/particles';
 import { SeededRNG } from '../engine/rng';
 import {
@@ -47,6 +55,7 @@ import {
   updatePlayerMovement,
 } from '../game/beholder';
 import { startArcadeMinigame } from '../game/arcadeMinigames';
+import { computeFloatingTooltipRect, floatingTooltip } from '../game/floatingTooltip';
 import {
   ARCADE_PRIZES,
   awardArcadeCabinetResult,
@@ -106,6 +115,7 @@ import {
   roomKey,
 } from '../game/dungeon';
 import { progression } from '../game/progression';
+import { GameRenderer } from '../game/renderer';
 import { ENDING_DURATION, ENDING_SCRIPTS, EndingCutscene } from '../game/endingCutscene';
 import { deserializeActiveRun, serializeActiveRun } from '../game/runSave';
 import {
@@ -115,9 +125,21 @@ import {
   DEFAULT_GAMEPAD_SETTINGS,
   DEFAULT_KEYBINDS,
   DEFAULT_SETTINGS,
+  loadSettings,
   rebindGamepadAction,
   rebindKeyAction,
+  resolveAudioQuality,
+  resolveGraphicsQuality,
+  saveSettings,
 } from '../game/settings';
+import {
+  EyeDesktopBridge,
+  getStorageItem,
+  isDesktopShell,
+  quitDesktopApp,
+  removeStorageItem,
+  setStorageItem,
+} from '../game/storageAdapter';
 import { createTentacleRigs, snapTentaclesToPlayer, updateTentacles } from '../game/tentacles';
 import {
   AltarMachine,
@@ -138,6 +160,8 @@ import {
   ScrollId,
   TILE_SIZE,
   TileKind,
+  VIRTUAL_H,
+  VIRTUAL_W,
 } from '../game/types';
 
 export interface AuditAssertionResult {
@@ -4314,12 +4338,13 @@ function simulateEightTierEconomyAndDpsTelemetry(): {
     }
     prevBossHp = bossHp;
 
-    // Account for Tactical Boss Guard/Vulnerability rhythm (~0.82 effective average multiplier) + Burst Armor soft cap
-    const softCap = 80 + tier * 30;
-    const effBurstFactor = estPlayerDps > softCap ? softCap / (softCap + (estPlayerDps - softCap) * 0.42) : 1.0;
-    const effectiveBossDps = Math.max(12, estPlayerDps * 0.82 * effBurstFactor);
-    const estBossTtkSec = Number((bossHp / effectiveBossDps).toFixed(1));
-    const ttkOk = estBossTtkSec >= 14 && estBossTtkSec <= 80;
+    // Account for v5.0 Tactical Boss Guard/Vulnerability rhythm (~0.78 avg) + HP-scaled Burst Armor + Phase-Gate Invuln Shifts!
+    const softCap = Math.max(85, Math.round(bossHp * 0.055));
+    const effBurstFactor = estPlayerDps > softCap ? softCap / (softCap + (estPlayerDps - softCap) * 0.45) : 1.0;
+    const effectiveBossDps = Math.max(12, estPlayerDps * 0.78 * effBurstFactor);
+    const phaseShiftOverheadSec = tier <= 2 ? 1.25 : 2.5;
+    const estBossTtkSec = Number((bossHp / effectiveBossDps + phaseShiftOverheadSec).toFixed(1));
+    const ttkOk = estBossTtkSec >= 16 && estBossTtkSec <= 80;
     if (!ttkOk) {
       ttkFailures.push(`T${tier}_ttk=${estBossTtkSec}s`);
     }
@@ -5316,6 +5341,649 @@ function auditV41Phase5GamepadAndRemapping(): AuditAssertionResult[] {
   return out;
 }
 
+/** v5.0 Phase 1 Audit: Offscreen Static Room Cache, O(1) Particle Caps & Adaptive Audio Quality Tiers */
+function auditV50Phase1PerfAndAudio(): AuditAssertionResult[] {
+  const out: AuditAssertionResult[] = [];
+
+  // 1. Offscreen Room Backdrop Cache hits on repeated frames & re-bakes cleanly on decal/tile mutations!
+  try {
+    const { ctx } = createTestContext('oculus', 1, 'V50-P1-CACHE');
+    const off = document.createElement('canvas');
+    off.width = VIRTUAL_W;
+    off.height = VIRTUAL_H;
+    const gctx = off.getContext('2d')!;
+    const renderer = new GameRenderer();
+    renderer.setPerformanceMode('performance');
+
+    const baseState = {
+      player: ctx.player,
+      tentacles: ctx.tentacles,
+      floor: ctx.floor,
+      room: ctx.room,
+      projectiles: ctx.projectiles,
+      beams: ctx.beams,
+      pools: ctx.pools,
+      bombs: ctx.bombs,
+      minions: ctx.minions,
+      particles: ctx.particles,
+      banner: null,
+      bossIntroTimer: 0,
+      bossIntroName: '',
+      bossIntroSub: '',
+      roomSlideOffsetX: 0,
+      roomSlideOffsetY: 0,
+      shake: 0,
+      time: 1.0,
+      seedCode: 'V50-P1',
+      aimX: 380,
+      aimY: 180,
+      isFiring: false,
+      muted: true,
+      musicEnabled: false,
+      musicTrackTitle: 'TEST',
+      musicToastTimer: 0,
+      showDamageNumbers: false,
+      showItemTooltips: false,
+      hostileOutlines: true,
+      playerShotOpacity: 0.8,
+    };
+
+    for (let f = 0; f < 4; f++) {
+      renderer.render(gctx, { ...baseState, time: 1.0 + f * 0.016 });
+    }
+    const midStats = renderer.getBackdropCacheStats();
+    // Adding a floor decal must invalidate & re-bake the offscreen static room buffer once
+    ctx.particles.addDecal(ctx.room.decals, 320, 180, 'scorch', '#1a1018', 12);
+    renderer.render(gctx, { ...baseState, time: 1.2 });
+    const afterStats = renderer.getBackdropCacheStats();
+
+    const ok =
+      midStats.bakes === 1 &&
+      midStats.hits === 3 &&
+      afterStats.bakes === 2 &&
+      afterStats.mode === 'performance';
+    out.push({
+      id: 'v50_offscreen_room_backdrop_cache',
+      category: 'core',
+      label: 'v5.0 Phase 1: Offscreen Static Room Backdrop Cache hits per frame & invalidates on room decals',
+      passed: ok,
+      detail: `mid(bakes=${midStats.bakes},hits=${midStats.hits}), afterDecal(bakes=${afterStats.bakes}), mode=${afterStats.mode}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v50_offscreen_room_backdrop_cache',
+      category: 'core',
+      label: 'v5.0 Phase 1: Offscreen Static Room Backdrop Cache',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  // 2. O(1) Swap-Pop Particle Budgets + Adaptive Audio/Graphics Quality Profiles!
+  try {
+    const ps = new ParticleSystem();
+    ps.setPerformanceMode('high');
+    ps.spawnBurst(100, 100, 500, '#ffe066', 10, 60, 0.2, 0.2, 2);
+    const highCount = ps.particles.length;
+
+    ps.setPerformanceMode('performance');
+    const trimmedCount = ps.particles.length;
+    ps.spawnBurst(100, 100, 200, '#ff6644', 10, 60, 0.2, 0.2, 2);
+    const perfCappedCount = ps.particles.length;
+    for (let i = 0; i < 60; i++) ps.spawnShockwave(100, 100, 30, '#fff', 0.2);
+    const swCount = ps.shockwaves.length;
+
+    // Expire all particles cleanly via O(1) swap-pop
+    ps.update(0.5);
+    const clearedAll = ps.particles.length === 0 && ps.shockwaves.length === 0;
+
+    // Audio quality tier resolution & live switching (without needing user gesture audio unlock)
+    const snd = new SoundEngine();
+    snd.setAudioQuality('balanced');
+    const qBal = snd.getAudioQualityInfo().resolved;
+    snd.setAudioQuality('low');
+    const qLow = snd.getAudioQualityInfo().resolved;
+    snd.setAudioQuality('high');
+    const qHigh = snd.getAudioQualityInfo().resolved;
+    const autoAudio = resolveAudioQuality('auto');
+    const autoGfx = resolveGraphicsQuality('auto');
+
+    const ok =
+      highCount === 240 &&
+      trimmedCount === 96 &&
+      perfCappedCount === 96 &&
+      swCount === 9 &&
+      clearedAll &&
+      qBal === 'balanced' &&
+      qLow === 'low' &&
+      qHigh === 'high' &&
+      (autoAudio === 'balanced' || autoAudio === 'low' || autoAudio === 'high') &&
+      (autoGfx === 'high' || autoGfx === 'performance');
+    out.push({
+      id: 'v50_particle_budgets_and_audio_quality',
+      category: 'core',
+      label: 'v5.0 Phase 1: O(1) Particle Caps (240 High / 96 Perf) & Adaptive Audio/Graphics Quality Tiers',
+      passed: ok,
+      detail: `high=${highCount}, perf=${trimmedCount}->${perfCappedCount}, sw=${swCount}, cleared=${clearedAll}, audio=${qBal}/${qLow}/${qHigh}(auto=${autoAudio})`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v50_particle_budgets_and_audio_quality',
+      category: 'core',
+      label: 'v5.0 Phase 1: Particle Caps & Audio Quality Tiers',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  return out;
+}
+
+/** v5.0 Phase 2 Audit: Tier III-VIII Enemy/Boss HP Scaling, Stone Skin, Phase-Gate Invulnerability & Punish Cap */
+function auditV50Phase2ScalingAndBossGates(): AuditAssertionResult[] {
+  const out: AuditAssertionResult[] = [];
+
+  // 1. Steeper Tier III-VIII HP Scaling Curve + Tier IV+ Armored/Champion Stone-Skin Anti-Oneshot Cap!
+  try {
+    const curveOk =
+      FLOOR_HP_SCALE[0] === 1.15 &&
+      FLOOR_HP_SCALE[2] >= 3.5 &&
+      FLOOR_HP_SCALE[7] >= 20.0 &&
+      HERO_HP_SCALE[2] >= 4.2 &&
+      HERO_HP_SCALE[7] >= 24.0 &&
+      ENEMY_ARCHETYPES.boss_malakor.hp >= 2400 &&
+      ENEMY_ARCHETYPES.boss_xanathos.hp >= 8500;
+
+    const { ctx } = createTestContext('oculus', 5, 'V50-P2-STONESKIN');
+    ctx.player.stats.luck = -10;
+    const heavy = spawnEnemy('automaton', ROOM_OFFSET_X + 220, ROOM_OFFSET_Y + 120, 5, 'crimson', ctx.rng);
+    heavy.spawnTimer = 0;
+    ctx.room.enemies = [heavy];
+    const hp0 = heavy.hp;
+    // Huge single non-bomb burst (1.5x maxHp) MUST be capped by Stone Skin so elite heavy survives at least 1 hit!
+    damageEnemy(ctx, heavy, Math.min(4500, hp0 * 2), '#fff', 0, 0, 'void');
+    const dmgDealt = hp0 - heavy.hp;
+    const stoneSkinOk = heavy.hp > 0 && dmgDealt <= Math.round(heavy.maxHp * 0.62);
+
+    out.push({
+      id: 'v50_tier3_to_8_scaling_and_stoneskin',
+      category: 'core',
+      label: 'v5.0 Phase 2: Tier III–VIII HP Scaling Curve & Tier IV+ Elite/Heavy Stone-Skin Anti-Oneshot Cap',
+      passed: curveOk && stoneSkinOk,
+      detail: `T3=${FLOOR_HP_SCALE[2]}x, T8=${FLOOR_HP_SCALE[7]}x, Malakor=${ENEMY_ARCHETYPES.boss_malakor.hp}HP, Xanathos=${ENEMY_ARCHETYPES.boss_xanathos.hp}HP, stoneSkin=${dmgDealt}/${hp0}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v50_tier3_to_8_scaling_and_stoneskin',
+      category: 'core',
+      label: 'v5.0 Phase 2: Tier III–VIII HP Scaling & Stone-Skin',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  // 2. Universal Boss Phase-Gate Invulnerability (65% & 30% HP stoppers + 1.25s Invuln Barrier + Post-Shift Guard)!
+  try {
+    const { ctx } = createTestContext('oculus', 3, 'V50-P2-PHASEGATE');
+    ctx.player.stats.luck = -10;
+    ctx.player.invulnTimer = 20;
+    const boss = spawnEnemy('boss_malakor', ROOM_OFFSET_X + 208, ROOM_OFFSET_Y + 112, 3, 'none', ctx.rng);
+    boss.spawnTimer = 0;
+    boss.attackCooldown = 5;
+    ctx.room.enemies = [boss];
+
+    const gate1Hp = Math.ceil(boss.maxHp * 0.65);
+    // Massive burst trying to skip Phase 2 MUST clamp cleanly at 65% Gate & activate 1.25s Phase Shift!
+    damageEnemy(ctx, boss, 2500, '#fff', 0, 0, 'void');
+    const clampedAtGate1 = boss.hp === gate1Hp && (boss.bossState?.phaseShiftTimer ?? 0) >= 1.2;
+
+    // Follow-up hit during Phase Shift MUST deal 0 damage (invulnerable!)
+    damageEnemy(ctx, boss, 800, '#fff', 0, 0, 'void');
+    const invulnBlocked = boss.hp === gate1Hp;
+
+    // Step 1.35s -> Phase Shift completes and immediately deploys Malakor's Ward Drone + Aether Ward!
+    stepSimulation(ctx, 1.35, false, [], 1 / 60, 0);
+    const shiftEndedAndGuarded =
+      (boss.bossState?.phaseShiftTimer ?? 0) === 0 &&
+      ctx.room.enemies.some((e) => e.kind === 'oculus_drone' && e.hp > 0);
+
+    // Clear drone & hit through to 30% Phase Gate 2!
+    for (const e of ctx.room.enemies) {
+      if (e.kind === 'oculus_drone') e.hp = 0;
+    }
+    boss.bossState!.guardKind = 'none';
+    boss.bossState!.vulnerableTimer = 0;
+    boss.recentDamageTaken = 0;
+    const gate2Hp = Math.ceil(boss.maxHp * 0.3);
+    damageEnemy(ctx, boss, 2500, '#fff', 0, 0, 'void');
+    const clampedAtGate2 = boss.hp === gate2Hp && (boss.bossState?.phaseShiftTimer ?? 0) >= 1.2;
+
+    out.push({
+      id: 'v50_boss_phase_gate_invulnerability',
+      category: 'boss',
+      label: 'v5.0 Phase 2: Universal Boss Phase-Gate Invulnerability (65% & 30% Clamps, 0-Dmg Barrier & Auto-Guard)',
+      passed: clampedAtGate1 && invulnBlocked && shiftEndedAndGuarded && clampedAtGate2,
+      detail: `gate1=${clampedAtGate1} (${gate1Hp}HP), invuln0Dmg=${invulnBlocked}, postShiftGuard=${shiftEndedAndGuarded}, gate2=${clampedAtGate2} (${gate2Hp}HP)`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v50_boss_phase_gate_invulnerability',
+      category: 'boss',
+      label: 'v5.0 Phase 2: Boss Phase-Gate Invulnerability',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  // 3. Boss Vulnerability Punish Window Cap (28% maxHp cap + Guard Recovery Invuln so 1 stun never deletes a boss!)
+  try {
+    const { ctx } = createTestContext('oculus', 4, 'V50-P2-VULNCAP');
+    ctx.player.stats.luck = -10;
+    const boss = spawnEnemy('boss_ignis', ROOM_OFFSET_X + 208, ROOM_OFFSET_Y + 112, 4, 'none', ctx.rng);
+    boss.spawnTimer = 0;
+    boss.bossState!.phaseGatesTriggered = 2; // Isolate pure vulnerability cap from phase gates
+    boss.bossState!.vulnerableTimer = 3.5;
+    boss.bossState!.maxVulnerableTimer = 3.5;
+    boss.bossState!.vulnerableMult = 1.75;
+    boss.bossState!.vulnDamageTaken = 0;
+    ctx.room.enemies = [boss];
+
+    const hpBefore = boss.hp;
+    damageEnemy(ctx, boss, 2200, '#fff', 0, 0, 'void');
+    const dealt = hpBefore - boss.hp;
+    const expectedCap = Math.round(boss.maxHp * 0.28);
+    const cappedOk =
+      dealt <= expectedCap + 2 &&
+      (boss.bossState?.vulnerableTimer ?? 0) === 0 &&
+      (boss.bossState?.invulnTimer ?? 0) >= 0.4;
+
+    out.push({
+      id: 'v50_boss_vulnerability_punish_cap',
+      category: 'boss',
+      label: 'v5.0 Phase 2: Boss Vulnerability Punish Window Capped at 28% maxHp + Guard Recovery Invuln',
+      passed: cappedOk,
+      detail: `dealt=${dealt}/${expectedCap} (28% of ${boss.maxHp}HP), vulnEnded=${(boss.bossState?.vulnerableTimer ?? 0) === 0}, recoveryInvuln=${(boss.bossState?.invulnTimer ?? 0).toFixed(2)}s`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v50_boss_vulnerability_punish_cap',
+      category: 'boss',
+      label: 'v5.0 Phase 2: Boss Vulnerability Punish Cap',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  return out;
+}
+
+/** v5.0 Phase 3 Audit: Viewport-Clamped Floating Pixel Tooltips (4-Quadrant Flip + 640x360/844x390 Clamp + Gamepad Toggle) */
+function auditV50Phase3TooltipsAndCompactMenus(): AuditAssertionResult[] {
+  const out: AuditAssertionResult[] = [];
+
+  // 1. 4-Quadrant smart placement & strict viewport clamping at Desktop (1280x720), Phone Landscape (844x390) & Handheld (640x360)
+  try {
+    const tipW = 280;
+    const tipH = 160;
+    const rightPlace = computeFloatingTooltipRect(
+      { left: 40, top: 180, right: 140, bottom: 260, width: 100, height: 80 },
+      tipW,
+      tipH,
+      1280,
+      720,
+    );
+    const leftPlace = computeFloatingTooltipRect(
+      { left: 1080, top: 180, right: 1220, bottom: 260, width: 140, height: 80 },
+      tipW,
+      tipH,
+      1280,
+      720,
+    );
+    const topPlace = computeFloatingTooltipRect(
+      { left: 220, top: 240, right: 420, bottom: 340, width: 200, height: 100 },
+      tipW,
+      tipH,
+      640,
+      360,
+    );
+    const bottomPlace = computeFloatingTooltipRect(
+      { left: 220, top: 16, right: 420, bottom: 90, width: 200, height: 74 },
+      tipW,
+      tipH,
+      640,
+      360,
+    );
+    const phoneCorner = computeFloatingTooltipRect(
+      { left: 720, top: 310, right: 836, bottom: 382, width: 116, height: 72 },
+      tipW,
+      tipH,
+      844,
+      390,
+    );
+
+    const inBounds = (r: { left: number; top: number }, vw: number, vh: number) =>
+      r.left >= 8 && r.top >= 8 && r.left + tipW <= vw - 8 && r.top + tipH <= vh - 8;
+
+    const ok =
+      rightPlace.placement === 'right' &&
+      leftPlace.placement === 'left' &&
+      topPlace.placement === 'top' &&
+      bottomPlace.placement === 'bottom' &&
+      inBounds(rightPlace, 1280, 720) &&
+      inBounds(leftPlace, 1280, 720) &&
+      inBounds(topPlace, 640, 360) &&
+      inBounds(bottomPlace, 640, 360) &&
+      inBounds(phoneCorner, 844, 390);
+
+    out.push({
+      id: 'v50_phase3_floating_tooltip_clamping',
+      category: 'core',
+      label: 'v5.0 Phase 3: Floating Pixel Tooltip 4-Quadrant Smart Flip & 640x360 / 844x390 Viewport Clamping',
+      passed: ok,
+      detail: `R=${rightPlace.placement}, L=${leftPlace.placement}, T=${topPlace.placement}, B=${bottomPlace.placement}, phone=(${phoneCorner.left},${phoneCorner.top})`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v50_phase3_floating_tooltip_clamping',
+      category: 'core',
+      label: 'v5.0 Phase 3: Floating Tooltip Clamping',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  // 2. FloatingPixelTooltip registry, inline attribute resolution, DOM lifecycle & Gamepad Y/Triangle suppress toggle
+  try {
+    floatingTooltip.install();
+    floatingTooltip.register('audit:test:eye', () => ({
+      title: 'Cinder Slit',
+      badge: 'TIER II',
+      body: 'Searing flame beam.',
+      accentColor: '#ff7043',
+    }));
+    const regBtn = document.createElement('button');
+    regBtn.dataset.ftipKey = 'audit:test:eye';
+    const inlineBtn = document.createElement('button');
+    inlineBtn.dataset.ftipTitle = 'Audio Quality';
+    inlineBtn.dataset.ftipBody = 'Switch reverb tier.';
+
+    const regResolved = floatingTooltip.resolveContent(regBtn);
+    const inlineResolved = floatingTooltip.resolveContent(inlineBtn);
+
+    const beforeSup = floatingTooltip.isGamepadSuppressed();
+    const toggledOn = floatingTooltip.toggleGamepadSuppress();
+    const toggledOff = floatingTooltip.toggleGamepadSuppress();
+    floatingTooltip.clearPrefix('audit:test:');
+    const clearedResolved = floatingTooltip.resolveContent(regBtn);
+    floatingTooltip.hide();
+
+    const ok =
+      regResolved?.title === 'Cinder Slit' &&
+      regResolved?.badge === 'TIER II' &&
+      inlineResolved?.title === 'Audio Quality' &&
+      inlineResolved?.body === 'Switch reverb tier.' &&
+      toggledOn === !beforeSup &&
+      toggledOff === beforeSup &&
+      clearedResolved === null &&
+      !floatingTooltip.isVisible();
+
+    out.push({
+      id: 'v50_phase3_floating_tooltip_engine_and_gp_toggle',
+      category: 'core',
+      label: 'v5.0 Phase 3: Floating Tooltip Registry, Inline Help Attributes, Prefix Cleanup & Gamepad Y/△ Toggle',
+      passed: ok,
+      detail: `reg=${regResolved?.title}, inline=${inlineResolved?.title}, gpToggle=${toggledOn}/${toggledOff}, cleared=${clearedResolved === null}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v50_phase3_floating_tooltip_engine_and_gp_toggle',
+      category: 'core',
+      label: 'v5.0 Phase 3: Floating Tooltip Engine',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  return out;
+}
+
+/** v5.0 Phase 4 Audit: Floating Twin-Stick Virtual Touch Controls, Touch HUD Prompts, Arcade Touch Bridge & Handheld Auto-Hide */
+function auditV50Phase4MobileTouchAndBridge(): AuditAssertionResult[] {
+  const out: AuditAssertionResult[] = [];
+
+  // 1. Virtual Stick math + InputManager touch blending + Touch dynamic HUD prompts
+  try {
+    const insideDz = computeVirtualStickVector(3, 2, 46, 0.14);
+    const diagMax = computeVirtualStickVector(90, 90, 46, 0.14);
+    const stickOk =
+      insideDz.mag === 0 &&
+      Math.abs(diagMax.mag - 1) < 0.01 &&
+      Math.abs(Math.hypot(diagMax.x, diagMax.y) - 1) < 0.01 &&
+      Math.abs(diagMax.clampedDx - diagMax.clampedDy) < 0.5;
+
+    const fakeCanvas = document.createElement('canvas');
+    fakeCanvas.width = 640;
+    fakeCanvas.height = 360;
+    const im = new InputManager(fakeCanvas, 640, 360);
+    const sampled = im.sample(320, 180, 1 / 60, {
+      visible: true,
+      anyTouchActive: true,
+      moveX: -0.75,
+      moveY: 0.5,
+      aimActive: true,
+      aimAngle: Math.PI / 4,
+      firing: true,
+      dashPressed: true,
+      centralEyePressed: true,
+      bombPressed: false,
+      useScrollPressed: false,
+      interactPressed: true,
+      wheelTogglePressed: false,
+      pauseTogglePressed: false,
+    });
+    const touchPrompts = buildControlPrompts(DEFAULT_SETTINGS, 'touch', 'xbox');
+    const blendOk =
+      sampled.activeDevice === 'touch' &&
+      sampled.moveX < -0.5 &&
+      sampled.moveY > 0.3 &&
+      sampled.firing &&
+      Math.abs(sampled.aimAngle - Math.PI / 4) < 0.01 &&
+      sampled.dashPressed &&
+      sampled.centralEyePressed &&
+      sampled.interactPressed &&
+      touchPrompts.device === 'touch' &&
+      touchPrompts.interact === 'TAP' &&
+      touchPrompts.dash === 'DASH';
+
+    out.push({
+      id: 'v50_phase4_virtual_stick_and_touch_input_blending',
+      category: 'core',
+      label: 'v5.0 Phase 4: Virtual Twin-Stick Deadzone/Clamp, InputManager Touch Blending & Dynamic Touch Prompts',
+      passed: stickOk && blendOk,
+      detail: `stick=${stickOk} (diagMag=${diagMax.mag.toFixed(2)}), blend=${blendOk} (dev=${sampled.activeDevice}, prompt=${touchPrompts.interact}/${touchPrompts.dash})`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v50_phase4_virtual_stick_and_touch_input_blending',
+      category: 'core',
+      label: 'v5.0 Phase 4: Virtual Touch Stick & Input Blending',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  // 2. Sunken Arcade Touch Bridge -> GamepadArcadeReader + Handheld Auto-Hide when physical Gamepad connects
+  try {
+    clearArcadeTouchBridge();
+    const reader = new GamepadArcadeReader();
+    setArcadeTouchMove(1, -1);
+    setArcadeTouchAction(true);
+    triggerArcadeTouchRune(2);
+    const s1 = reader.sample();
+    const s2 = reader.sample(); // Rune & actionJustPressed must be edge-triggered!
+    clearArcadeTouchBridge();
+    const s3 = reader.sample();
+
+    const bridgeOk =
+      s1.connected &&
+      s1.moveX === 1 &&
+      s1.moveY === -1 &&
+      s1.actionHeld &&
+      s1.actionJustPressed &&
+      s1.runeJustPressed === 2 &&
+      !s2.actionJustPressed &&
+      s2.runeJustPressed === null &&
+      !s3.actionHeld;
+
+    const host = document.createElement('div');
+    const tc = new TouchControlsOverlay(host);
+    tc.setGameplayVisible(true);
+    tc.setSettings({ mode: 'on', opacity: 80, scale: 100 });
+    const forcedOnOk = tc.shouldShow();
+    tc.setSettings({ mode: 'auto', opacity: 72, scale: 100 });
+    tc.notifyPhysicalInput('gamepad');
+    const autoHidOnGamepad = !tc.shouldShow();
+    tc.setSettings({ mode: 'off', opacity: 72, scale: 100 });
+    const forcedOffOk = !tc.shouldShow();
+
+    out.push({
+      id: 'v50_phase4_arcade_touch_bridge_and_handheld_autohide',
+      category: 'core',
+      label: 'v5.0 Phase 4: Sunken Arcade Touch Deck Bridge (D-Pad/Action/Rune) & Handheld Physical-Gamepad Auto-Hide',
+      passed: bridgeOk && forcedOnOk && autoHidOnGamepad && forcedOffOk,
+      detail: `bridge=${bridgeOk}, modeOn=${forcedOnOk}, autoHideGp=${autoHidOnGamepad}, modeOff=${forcedOffOk}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v50_phase4_arcade_touch_bridge_and_handheld_autohide',
+      category: 'core',
+      label: 'v5.0 Phase 4: Arcade Touch Bridge & Handheld Auto-Hide',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  return out;
+}
+
+/** v5.0 Phase 5 Audit: Unified Native Storage Adapter, Desktop Electron Bridge & Full v5.0 Settings Persistence */
+function auditV50Phase5PackagingAndStorage(): AuditAssertionResult[] {
+  const out: AuditAssertionResult[] = [];
+
+  // 1. Storage Adapter Web + Mocked Electron Desktop Bridge (atomic read/write/remove + quitApp + clean restore)
+  try {
+    const testKey = '__eye_audit_storage_v50__';
+    removeStorageItem(testKey);
+    const webWrote = setStorageItem(testKey, '{"v":5}');
+    const webRead = getStorageItem(testKey);
+    removeStorageItem(testKey);
+    const webRemoved = getStorageItem(testKey) === null;
+
+    const win = window as unknown as { eyeDesktop?: EyeDesktopBridge };
+    const prevBridge = win.eyeDesktop;
+    const mockMap = new Map<string, string>();
+    let quitCalled = false;
+    win.eyeDesktop = {
+      isDesktop: true,
+      platform: 'win32',
+      readStorageSync: (k) => mockMap.get(k) ?? null,
+      writeStorageSync: (k, v) => {
+        mockMap.set(k, v);
+      },
+      removeStorageSync: (k) => {
+        mockMap.delete(k);
+      },
+      toggleFullscreen: () => {},
+      isFullscreenSync: () => false,
+      quitApp: () => {
+        quitCalled = true;
+      },
+    };
+    let desktopOk = false;
+    try {
+      const detected = isDesktopShell();
+      setStorageItem(testKey, 'desktop-ok');
+      const dRead = getStorageItem(testKey);
+      removeStorageItem(testKey);
+      const dRemoved = getStorageItem(testKey) === null;
+      const qOk = quitDesktopApp();
+      desktopOk = detected && dRead === 'desktop-ok' && dRemoved && qOk && quitCalled;
+    } finally {
+      if (prevBridge === undefined) {
+        delete win.eyeDesktop;
+      } else {
+        win.eyeDesktop = prevBridge;
+      }
+      removeStorageItem(testKey);
+    }
+
+    const ok = webWrote && webRead === '{"v":5}' && webRemoved && desktopOk && !isDesktopShell();
+    out.push({
+      id: 'v50_phase5_storage_adapter_roundtrip_and_desktop_bridge',
+      category: 'core',
+      label: 'v5.0 Phase 5: Unified Storage Adapter (Web localStorage + Electron Desktop Bridge & Quit Hook)',
+      passed: ok,
+      detail: `web=${webWrote && webRead === '{"v":5}' && webRemoved}, desktopBridge=${desktopOk}, restoredWeb=${!isDesktopShell()}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v50_phase5_storage_adapter_roundtrip_and_desktop_bridge',
+      category: 'core',
+      label: 'v5.0 Phase 5: Storage Adapter & Desktop Bridge',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  // 2. Full v5.0 GameSettings Roundtrip Persistence (AudioQuality, GraphicsQuality, Touch, Gamepad & Keybinds)
+  try {
+    const prevRaw = getStorageItem('eye_destroyer_settings_v1');
+    const custom = cloneSettings(DEFAULT_SETTINGS);
+    custom.audioQuality = 'low';
+    custom.graphicsQuality = 'performance';
+    custom.touch = { mode: 'on', opacity: 88, scale: 115 };
+    custom.gamepad.aimMode = 'trigger_fire';
+    custom.gamepad.deadzone = 24;
+    let roundtripOk = false;
+    try {
+      saveSettings(custom);
+      const loaded = loadSettings();
+      roundtripOk =
+        loaded.audioQuality === 'low' &&
+        loaded.graphicsQuality === 'performance' &&
+        loaded.touch.mode === 'on' &&
+        loaded.touch.opacity === 88 &&
+        loaded.touch.scale === 115 &&
+        loaded.gamepad.aimMode === 'trigger_fire' &&
+        loaded.gamepad.deadzone === 24;
+    } finally {
+      if (prevRaw !== null) {
+        setStorageItem('eye_destroyer_settings_v1', prevRaw);
+      } else {
+        removeStorageItem('eye_destroyer_settings_v1');
+      }
+    }
+
+    out.push({
+      id: 'v50_phase5_release_settings_persistence',
+      category: 'core',
+      label: 'v5.0 Phase 5: Full v5.0 Settings Persistence (Audio/Gfx Quality, Touch Controls, Gamepad & Keybinds)',
+      passed: roundtripOk,
+      detail: `roundtrip=${roundtripOk} (audio=low, gfx=performance, touch=on/88%/115%, gp=trigger_fire/24%)`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v50_phase5_release_settings_persistence',
+      category: 'core',
+      label: 'v5.0 Phase 5: Release Settings Persistence',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  return out;
+}
+
 export function runFullGameAudit(): FullAuditReport {
   const t0 = performance.now();
   const savedProfile = progression.snapshotState();
@@ -5341,6 +6009,11 @@ export function runFullGameAudit(): FullAuditReport {
       ...auditV41Phase3DualSecrets(),
       ...auditV41Phase4CasinoAndArcade(),
       ...auditV41Phase5GamepadAndRemapping(),
+      ...auditV50Phase1PerfAndAudio(),
+      ...auditV50Phase2ScalingAndBossGates(),
+      ...auditV50Phase3TooltipsAndCompactMenus(),
+      ...auditV50Phase4MobileTouchAndBridge(),
+      ...auditV50Phase5PackagingAndStorage(),
       ...telemetry.assertions,
       ...auditProgressionAndUnlocks(),
       ...auditQuirkyBeholders(),

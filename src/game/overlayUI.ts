@@ -29,7 +29,14 @@ import {
   swapSlots,
 } from './beholder';
 import { progression } from './progression';
+import { floatingTooltip, FloatingTooltipContent } from './floatingTooltip';
 import { getSavedRunSummary } from './runSave';
+import {
+  isDesktopShell,
+  isNativeFullscreenActive,
+  quitDesktopApp,
+  toggleNativeFullscreen,
+} from './storageAdapter';
 import {
   BINDABLE_ACTION_META,
   BindableAction,
@@ -42,14 +49,19 @@ import {
   formatGamepadButton,
   formatKeyCode,
   GAMEPAD_ACTION_META,
+  AudioQualityPreference,
   GamepadAction,
   GamepadAimMode,
   GamepadGlyphFamily,
   GamepadGlyphPreference,
   GameSettings,
+  GraphicsQualityPreference,
   rebindGamepadAction,
   rebindKeyAction,
+  resolveAudioQuality,
   resolveGlyphFamily,
+  resolveGraphicsQuality,
+  TouchControlsMode,
 } from './settings';
 import {
   mountArcadeCabinetModal,
@@ -226,6 +238,7 @@ export class OverlayUI {
     this.specialDialog.setAttribute('closedby', 'closerequest');
 
     this.installGlobalTooltipSupport();
+    floatingTooltip.install();
   }
 
   private createRpgDialog(id: string, labelledBy: string, className: string): HTMLDialogElement {
@@ -263,6 +276,7 @@ export class OverlayUI {
 
     dlg.addEventListener('close', () => {
       dlg.returnValue = '';
+      floatingTooltip.hide();
       if (dlg === this.wheelDialog) {
         this.selectedSlot = null;
       }
@@ -288,6 +302,7 @@ export class OverlayUI {
 
   private async closeTopLayer(dlg: HTMLDialogElement): Promise<void> {
     if (!dlg.open) return;
+    floatingTooltip.hide();
     if (!supportsTopLayerExit()) {
       dlg.setAttribute('data-closing', '');
       const animations = dlg.getAnimations({ subtree: true });
@@ -448,6 +463,19 @@ export class OverlayUI {
     });
   }
 
+  private canToggleFullscreen(): boolean {
+    if (isDesktopShell()) return true;
+    return typeof document !== 'undefined' && Boolean(document.fullscreenEnabled || document.documentElement?.requestFullscreen);
+  }
+
+  private toggleFullscreen(): void {
+    toggleNativeFullscreen();
+  }
+
+  private isFullscreenActive(): boolean {
+    return isNativeFullscreenActive();
+  }
+
   private syncRangeSlider(slider: HTMLInputElement, labelEl: HTMLElement | null): void {
     slider.style.setProperty('--attr-min', slider.min || '0');
     slider.style.setProperty('--attr-max', slider.max || '100');
@@ -477,6 +505,7 @@ export class OverlayUI {
   }
 
   closeAllModals(): void {
+    floatingTooltip.hide();
     this.returnToPauseAfterSubdialog = false;
     if (this.specialCleanup) {
       this.specialCleanup();
@@ -498,6 +527,7 @@ export class OverlayUI {
   }
 
   clearScreenOverlay(): void {
+    floatingTooltip.hide();
     this.destroyTitleBeholder();
     this.destroyTitleScene();
     this.detachTitleKeys();
@@ -590,6 +620,7 @@ export class OverlayUI {
           { id: 'mm-btn-intro', label: 'WATCH INTRO', primary: false },
           { id: 'mm-btn-codex', label: 'GRIMOIRE', primary: false },
           { id: 'mm-btn-options', label: 'OPTIONS', primary: false },
+          ...(isDesktopShell() ? [{ id: 'mm-btn-quit', label: 'QUIT TO DESKTOP', primary: false }] : []),
         ];
         if (menuIndex >= commands.length) menuIndex = 0;
 
@@ -601,7 +632,7 @@ export class OverlayUI {
                   <span class="mm-logo-line">EYE</span>
                   <span class="mm-logo-line">DESTROYER</span>
                 </h1>
-                <p class="mm-byline">A game by <strong>Beholdr</strong> <span class="mm-version-pill">v4.1</span></p>
+                <p class="mm-byline">A game by <strong>Beholdr</strong> <span class="mm-version-pill">v5.0</span></p>
               </header>
 
               <nav class="main-menu-nav" aria-label="Main Menu">
@@ -637,6 +668,11 @@ export class OverlayUI {
                 <button id="mm-btn-studio" type="button" class="mm-track-tag" title="Open Soundtrack Studio">&#9834; ${audio.trackTitle}</button>
                 <button id="mm-btn-bgm" type="button" class="rpg-btn tiny">BGM: ${audio.musicEnabled ? 'ON' : 'OFF'}</button>
                 <button id="mm-btn-mute" type="button" class="rpg-btn tiny">${audio.muted ? 'MUTED' : 'AUDIO: ON'}</button>
+                ${
+                  this.canToggleFullscreen()
+                    ? `<button id="mm-btn-fs" type="button" class="rpg-btn tiny">${this.isFullscreenActive() ? 'EXIT FS' : 'FULLSCREEN'}</button>`
+                    : ''
+                }
               </div>
             </footer>
           </div>
@@ -679,6 +715,10 @@ export class OverlayUI {
           this.callbacks.onUiClick();
           this.openOptionsMenu(false);
         });
+        host.querySelector<HTMLButtonElement>('#mm-btn-quit')?.addEventListener('click', () => {
+          this.callbacks.onUiClick();
+          quitDesktopApp();
+        });
         host.querySelector<HTMLButtonElement>('#mm-btn-studio')?.addEventListener('click', () => {
           this.callbacks.onUiClick();
           this.callbacks.onOpenMusicStudio();
@@ -690,6 +730,11 @@ export class OverlayUI {
         host.querySelector<HTMLButtonElement>('#mm-btn-mute')?.addEventListener('click', () => {
           this.callbacks.onToggleMute();
           renderView();
+        });
+        host.querySelector<HTMLButtonElement>('#mm-btn-fs')?.addEventListener('click', () => {
+          this.callbacks.onUiClick();
+          this.toggleFullscreen();
+          window.setTimeout(() => renderView(), 120);
         });
 
         this.titleKeyHandler = (e: KeyboardEvent) => {
@@ -759,81 +804,59 @@ export class OverlayUI {
           </button>`;
       }).join('');
 
+      floatingTooltip.clearPrefix('title:');
+
       const completionMarksHtml = COMPLETION_MARK_DEFS.map((m) => {
         const earned = currentMarks[m.key];
         return `
-          <span
+          <button
+            type="button"
             class="comp-mark-stamp ${earned ? 'earned' : 'unearned'}"
             style="--mark-col:${m.color}"
-            title="${escapeAttr(`${m.label}: ${m.desc}${earned ? ' [EARNED]' : ''}`)}"
+            data-ftip-title="${escapeAttr(m.label)}"
+            data-ftip-badge="${earned ? 'EARNED' : 'UNEARNED'}"
+            data-ftip-body="${escapeAttr(m.desc)}"
+            data-ftip-accent="${m.color}"
+            data-ftip-touch-inspect="true"
+            aria-label="${escapeAttr(`${m.label}: ${m.desc}`)}"
           >
             <span class="stamp-glyph">${m.glyph}</span>
             <span class="stamp-tag">${m.shortTag}</span>
-          </span>`;
+          </button>`;
       }).join('');
 
       const startEyeChips = current.startingEyes
         .map(({ id: eyeId }, idx) => {
           const def = EYE_DEFINITIONS[eyeId];
-          const tipId = `title-eye-tip-${idx}-${eyeId}`;
+          const tipKey = `title:eye:${idx}:${eyeId}`;
+          floatingTooltip.register(tipKey, () => this.makeEyeTooltip(eyeId, 1));
           return `
-            <button type="button" class="mini-power-chip" interestfor="${tipId}" popovertarget="${tipId}" popovertargetaction="show" style="border-color:${def.color}">
-              <img class="pixel-icon-img" src="${getEyeOrbDataUrl(eyeId)}" alt="${def.name}" width="24" height="24" />
+            <button type="button" class="mini-power-chip" data-ftip-key="${tipKey}" data-ftip-touch-inspect="true" style="border-color:${def.color}">
+              <img class="pixel-icon-img" src="${getEyeOrbDataUrl(eyeId)}" alt="${def.name}" width="22" height="22" />
               <span style="color:${def.color}">${def.name}</span>
-            </button>
-            <div id="${tipId}" popover="hint" class="rpg-tooltip">
-              <div class="tip-head" style="color:${def.color}">
-                <img class="pixel-icon-img" src="${getEyeOrbDataUrl(eyeId)}" alt="" width="24" height="24" />
-                <div><strong>${def.name}</strong><small>${def.archetype.toUpperCase()} &middot; EYE RAY</small></div>
-              </div>
-              <p class="tip-body">${def.description}</p>
-              ${def.lore ? `<p class="item-lore-quote">&ldquo;${def.lore}&rdquo;</p>` : ''}
-              <div class="tip-stats">
-                <span>DMG ${def.baseDamage}</span>
-                <span>CD ${def.baseCooldown.toFixed(2)}s</span>
-                <span>RNG ${def.range}</span>
-              </div>
-              <div class="tip-tiers">
-                <div><strong>T2:</strong> ${def.tierBonuses[0]}</div>
-                <div><strong>T3:</strong> ${def.tierBonuses[1]}</div>
-              </div>
-            </div>`;
+            </button>`;
         })
         .join('');
 
-      const lensTipId = `title-lens-tip-${lens.id}`;
+      const lensTipKey = `title:lens:${lens.id}`;
+      floatingTooltip.register(lensTipKey, () => this.makeLensTooltip(lens.id));
       const lensChip = `
-        <button type="button" class="mini-power-chip" interestfor="${lensTipId}" popovertarget="${lensTipId}" popovertargetaction="show" style="border-color:${lens.color}">
-          <img class="pixel-icon-img" src="${getLensDataUrl(lens.id)}" alt="${lens.name}" width="24" height="24" />
+        <button type="button" class="mini-power-chip" data-ftip-key="${lensTipKey}" data-ftip-touch-inspect="true" style="border-color:${lens.color}">
+          <img class="pixel-icon-img" src="${getLensDataUrl(lens.id)}" alt="${lens.name}" width="22" height="22" />
           <span style="color:${lens.color}">${lens.name}</span>
-        </button>
-        <div id="${lensTipId}" popover="hint" class="rpg-tooltip">
-          <div class="tip-head" style="color:${lens.color}">
-            <img class="pixel-icon-img" src="${getLensDataUrl(lens.id)}" alt="" width="24" height="24" />
-            <div><strong>${lens.name}</strong><small>CENTRAL EYE &middot; ${lens.maxCharge} PIPS &middot; ${lens.duration.toFixed(1)}s</small></div>
-          </div>
-          <p class="tip-body">${lens.description}</p>
-          ${lens.lore ? `<p class="item-lore-quote">&ldquo;${lens.lore}&rdquo;</p>` : ''}
-        </div>`;
+        </button>`;
 
       const startRelicChips = current.startingRelics
         .map((relicId, idx) => {
           const relic = RELIC_BY_ID[relicId];
           if (!relic) return '';
-          const tipId = `title-relic-tip-${idx}-${relicId}`;
+          const tipKey = `title:relic:${idx}:${relicId}`;
+          floatingTooltip.register(tipKey, () => this.makeRelicTooltip(relicId));
           return `
-            <button type="button" class="mini-power-chip" interestfor="${tipId}" popovertarget="${tipId}" popovertargetaction="show" style="border-color:${relic.color}">
-              <img class="pixel-icon-img" src="${getRelicDataUrl(relicId)}" alt="${relic.name}" width="24" height="24" />
+            <button type="button" class="mini-power-chip" data-ftip-key="${tipKey}" data-ftip-touch-inspect="true" style="border-color:${relic.color}">
+              <img class="pixel-icon-img" src="${getRelicDataUrl(relicId)}" alt="${relic.name}" width="22" height="22" />
               <span style="color:${relic.color}">${relic.name}</span>
-            </button>
-            <div id="${tipId}" popover="hint" class="rpg-tooltip">
-              <div class="tip-head" style="color:${relic.color}">
-                <img class="pixel-icon-img" src="${getRelicDataUrl(relicId)}" alt="" width="24" height="24" />
-                <div><strong>${relic.name}</strong><small>STARTING OCULAR GRAFT</small></div>
-              </div>
-              <p class="tip-body">${relic.subtitle}</p>
-              ${relic.lore ? `<p class="item-lore-quote">&ldquo;${relic.lore}&rdquo;</p>` : ''}
-            </div>`;
+            </button>`;
         })
         .join('');
 
@@ -1151,6 +1174,126 @@ export class OverlayUI {
     renderView();
   }
 
+  /**
+   * Renders 100% authentic in-game pixel-art Storefront Cover (630x500) or Banner (1200x300)
+   * using real in-game sprites, throne scene, eye orbs, boss sprites, and the exact in-game title font!
+   */
+  showPressAsset(mode: 'cover' | 'banner'): void {
+    this.closeAllModals();
+    this.destroyTitleBeholder();
+    this.destroyTitleScene();
+    this.detachTitleKeys();
+    this.clearStudioTimer();
+
+    const orbIds: EyeId[] = ['cinder', 'rime', 'tempest', 'void', 'midas', 'prism_lance'];
+    const orbsRowHtml = orbIds
+      .map(
+        (id) =>
+          `<img class="pixel-icon-img press-orb" src="${getEyeOrbDataUrl(id)}" alt="" width="28" height="28" />`,
+      )
+      .join('');
+
+    if (mode === 'cover') {
+      const leftOrbs = (['cinder', 'rime', 'tempest', 'midas'] as EyeId[])
+        .map((id) => `<img class="pixel-icon-img press-side-orb" src="${getEyeOrbDataUrl(id)}" alt="" width="34" height="34" />`)
+        .join('');
+      const rightOrbs = (['void', 'prism_lance', 'nova', 'hex'] as EyeId[])
+        .map((id) => `<img class="pixel-icon-img press-side-orb" src="${getEyeOrbDataUrl(id)}" alt="" width="34" height="34" />`)
+        .join('');
+
+      this.root.innerHTML = `
+        <div class="press-capture-root press-cover-mode">
+          <canvas id="press-scene-canvas" width="320" height="180" aria-hidden="true"></canvas>
+          <div class="press-scrim"></div>
+          <div class="press-frame">
+            <div class="tome-rivet tl"></div>
+            <div class="tome-rivet tr"></div>
+            <div class="tome-rivet bl"></div>
+            <div class="tome-rivet br"></div>
+
+            <header class="press-cover-head">
+              <div class="press-kicker">BLACK LOCH · HANGING SPIRE</div>
+              <h1 class="mm-logo press-cover-logo">
+                <span class="mm-logo-line">EYE</span>
+                <span class="mm-logo-line">DESTROYER</span>
+              </h1>
+            </header>
+
+            <div class="press-cover-center">
+              <div class="press-orb-col">${leftOrbs}</div>
+              <div class="press-hero-stage">
+                <canvas id="press-beholder-canvas" width="128" height="78" aria-label="Beholder Sovereign"></canvas>
+              </div>
+              <div class="press-orb-col">${rightOrbs}</div>
+            </div>
+
+            <footer class="press-cover-foot">
+              <span class="press-pill">8-STALK OCULAR WHEEL</span>
+              <span class="press-pill gold">30 EYES · 40 SYNERGIES</span>
+              <span class="press-pill">10 BOSSES</span>
+            </footer>
+          </div>
+        </div>
+      `;
+    } else {
+      const xanUrl = getBestiarySpriteDataUrl('boss_xanathos');
+      const malUrl = getBestiarySpriteDataUrl('boss_malakor');
+      const velUrl = getBestiarySpriteDataUrl('boss_velora');
+      const lineageCrestsHtml = BEHOLDER_VARIANTS.slice(1, 4)
+        .map(
+          (v) =>
+            `<img class="pixel-icon-img press-mini-crest" src="${getVariantPortraitDataUrl(v.id, v.startingLens)}" alt="${escapeAttr(v.name)}" width="40" height="40" />`,
+        )
+        .join('');
+
+      this.root.innerHTML = `
+        <div class="press-capture-root press-banner-mode">
+          <canvas id="press-scene-canvas" width="320" height="180" aria-hidden="true"></canvas>
+          <div class="press-scrim banner"></div>
+          <div class="press-frame banner">
+            <div class="tome-rivet tl"></div>
+            <div class="tome-rivet tr"></div>
+            <div class="tome-rivet bl"></div>
+            <div class="tome-rivet br"></div>
+
+            <div class="press-banner-left">
+              <div class="press-banner-beholder">
+                <canvas id="press-beholder-canvas" width="128" height="78" aria-label="Beholder Sovereign"></canvas>
+              </div>
+              <div class="press-lineage-row">
+                ${lineageCrestsHtml}
+              </div>
+            </div>
+
+            <div class="press-banner-center">
+              <h1 class="mm-logo press-banner-logo">EYE DESTROYER</h1>
+              <p class="press-banner-sub">16-BIT BEHOLDER TWIN-STICK ROGUELIKE &middot; A GAME BY <strong>BEHOLDR</strong></p>
+              <div class="press-orb-strip">${orbsRowHtml}</div>
+            </div>
+
+            <div class="press-banner-right">
+              <div class="press-boss-cluster">
+                ${malUrl ? `<img class="pixel-icon-img press-boss-side" src="${malUrl}" alt="" />` : ''}
+                ${xanUrl ? `<img class="pixel-icon-img press-boss-main" src="${xanUrl}" alt="" />` : ''}
+                ${velUrl ? `<img class="pixel-icon-img press-boss-side" src="${velUrl}" alt="" />` : ''}
+              </div>
+              <span class="press-pill gold">8 TIERS &middot; 2 SECRET FLOORS</span>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    const sceneCanvas = this.root.querySelector<HTMLCanvasElement>('#press-scene-canvas');
+    if (sceneCanvas) {
+      this.titleScene = new FullscreenTitleScene(sceneCanvas, 'oculus', false);
+    }
+    const beholderCanvas = this.root.querySelector<HTMLCanvasElement>('#press-beholder-canvas');
+    if (beholderCanvas) {
+      this.titleBeholder = new TitleBeholderStage(beholderCanvas, 'oculus');
+    }
+  }
+
   // =========================================================================
   // 2. OPTIONS MENU DIALOG (4 Tabs: Audio & Video | Keyboard | Gamepad | Save)
   // =========================================================================
@@ -1295,16 +1438,38 @@ export class OverlayUI {
   }
 
   private renderOptionsContents(): void {
+    floatingTooltip.hide();
     const s = this.settings;
     const audio = this.callbacks.getAudioStatus();
     const gpInfo = this.callbacks.getGamepadInfo?.() ?? { connected: false, name: null, family: 'xbox' as GamepadGlyphFamily };
     const effectiveFamily = resolveGlyphFamily(s.gamepad.glyphStyle, gpInfo.family);
 
+    const optToggle = (id: string, checked: boolean, title: string, help: string, accent = '#ffe066') => `
+      <label
+        class="rpg-check-row compact"
+        data-ftip-title="${escapeAttr(title)}"
+        data-ftip-body="${escapeAttr(help)}"
+        data-ftip-accent="${accent}"
+      >
+        <input id="${id}" type="checkbox" ${checked ? 'checked' : ''} />
+        <strong>${title}</strong>
+        <span
+          class="opt-help-badge"
+          role="button"
+          tabindex="-1"
+          data-ftip-title="${escapeAttr(title)}"
+          data-ftip-body="${escapeAttr(help)}"
+          data-ftip-accent="${accent}"
+          data-ftip-touch-inspect="true"
+          aria-label="${escapeAttr(`Info: ${title}`)}"
+        >?</span>
+      </label>`;
+
     const tabsHtml = `
       <nav class="options-tabs-bar" role="tablist" aria-label="Options Categories">
         <button type="button" role="tab" aria-selected="${this.optionsTab === 'audio_video'}" class="options-tab-btn ${this.optionsTab === 'audio_video' ? 'active' : ''}" data-opt-tab="audio_video">AUDIO &amp; VIDEO</button>
         <button type="button" role="tab" aria-selected="${this.optionsTab === 'keyboard'}" class="options-tab-btn ${this.optionsTab === 'keyboard' ? 'active' : ''}" data-opt-tab="keyboard">KEYBOARD</button>
-        <button type="button" role="tab" aria-selected="${this.optionsTab === 'gamepad'}" class="options-tab-btn ${this.optionsTab === 'gamepad' ? 'active' : ''}" data-opt-tab="gamepad">GAMEPAD ${gpInfo.connected ? '●' : ''}</button>
+        <button type="button" role="tab" aria-selected="${this.optionsTab === 'gamepad'}" class="options-tab-btn ${this.optionsTab === 'gamepad' ? 'active' : ''}" data-opt-tab="gamepad">GAMEPAD &amp; TOUCH ${gpInfo.connected ? '●' : ''}</button>
         <button type="button" role="tab" aria-selected="${this.optionsTab === 'save'}" class="options-tab-btn ${this.optionsTab === 'save' ? 'active' : ''}" data-opt-tab="save">SAVE &amp; SANDBOX</button>
       </nav>
     `;
@@ -1345,6 +1510,34 @@ export class OverlayUI {
               <input id="opt-sfx-vol" type="range" min="0" max="100" step="1" value="${s.sfxVolume}" />
             </div>
 
+            <div class="gp-option-block">
+              <div class="opt-title-with-help">
+                <span class="gp-option-title">AUDIO ENGINE QUALITY (${resolveAudioQuality(s.audioQuality).toUpperCase()})</span>
+                <span
+                  class="opt-help-badge"
+                  data-ftip-title="Audio Engine Quality"
+                  data-ftip-body="AUTO chooses High on desktops and Balanced on phones or <=4-core laptops. Balanced & Low-Power replace heavy FFT hall reverb with a featherweight Stone Chamber delay bus and voice pooling so dungeon-synth never cuts or skips."
+                  data-ftip-accent="#7ce8ff"
+                  data-ftip-touch-inspect="true"
+                >?</span>
+              </div>
+              <div class="gp-mode-group four-inline">
+                ${(
+                  [
+                    ['auto', 'AUTO'],
+                    ['high', 'HIGH'],
+                    ['balanced', 'BALANCED'],
+                    ['low', 'LOW-POWER'],
+                  ] as [AudioQualityPreference, string][]
+                )
+                  .map(
+                    ([id, lbl]) =>
+                      `<button type="button" class="gp-mode-btn ${s.audioQuality === id ? 'active' : ''}" data-audio-quality="${id}">${lbl}</button>`,
+                  )
+                  .join('')}
+              </div>
+            </div>
+
             <div class="audio-quick-btns">
               <button id="opt-test-sfx" type="button" class="rpg-btn tiny">TEST SFX CHIME</button>
               <button id="opt-toggle-mute" type="button" class="rpg-btn tiny">${audio.muted ? 'UNMUTE ALL' : 'MUTE ALL'}</button>
@@ -1353,34 +1546,14 @@ export class OverlayUI {
 
           <section class="options-panel">
             <h2>DISPLAY &amp; TOOLTIPS</h2>
-            <label class="rpg-check-row">
-              <input id="opt-tooltips" type="checkbox" ${s.showItemTooltips ? 'checked' : ''} />
-              <div>
-                <strong>In-Dungeon Item Tooltips</strong>
-                <span>Show D&amp;D stat cards when floating near Eyes, Relics, Scrolls &amp; Altars</span>
-              </div>
-            </label>
-            <label class="rpg-check-row">
-              <input id="opt-shake" type="checkbox" ${s.screenShake ? 'checked' : ''} />
-              <div>
-                <strong>Camera Impact Shake</strong>
-                <span>Visceral screen shake on explosions, boss slams &amp; crits</span>
-              </div>
-            </label>
-            <label class="rpg-check-row">
-              <input id="opt-dmg-nums" type="checkbox" ${s.showDamageNumbers ? 'checked' : ''} />
-              <div>
-                <strong>Floating Combat Numbers</strong>
-                <span>Display hit damage, crits &amp; status popups in battle</span>
-              </div>
-            </label>
-            <label class="rpg-check-row">
-              <input id="opt-hostile-outlines" type="checkbox" ${s.hostileOutlines ? 'checked' : ''} />
-              <div>
-                <strong>Hostile Danger Outlines</strong>
-                <span>Highlight lethal enemy shots, beams, pools &amp; bomb zones in crimson</span>
-              </div>
-            </label>
+            <div class="opt-toggle-list">
+              ${optToggle('opt-tooltips', s.showItemTooltips, 'In-Dungeon Item Tooltips', 'Show D&D stat cards when floating near Eyes, Relics, Scrolls, Machines & Altars.', '#ffe066')}
+              ${optToggle('opt-shake', s.screenShake, 'Camera Impact Shake', 'Visceral screen shake on explosions, boss slams, phase shifts & crits.', '#ff9c6e')}
+              ${optToggle('opt-dmg-nums', s.showDamageNumbers, 'Floating Combat Numbers', 'Display hit damage, critical strikes & status popups during battle.', '#8cff9e')}
+              ${optToggle('opt-hostile-outlines', s.hostileOutlines, 'Hostile Danger Outlines', 'Highlight lethal enemy shots, beams, acid pools & bomb blast zones in crimson.', '#ff6b78')}
+              ${optToggle('opt-crt', s.crtScanlines, 'Retro CRT Scanline Overlay', 'Subtle nostalgic dungeon-monitor scanline & vignette texture.', '#c792ff')}
+            </div>
+
             <div class="slider-row">
               <div class="slider-meta">
                 <label for="opt-player-opacity">PLAYER ATTACK OPACITY</label>
@@ -1388,13 +1561,33 @@ export class OverlayUI {
               </div>
               <input id="opt-player-opacity" type="range" min="45" max="100" step="1" value="${s.playerShotOpacity}" />
             </div>
-            <label class="rpg-check-row">
-              <input id="opt-crt" type="checkbox" ${s.crtScanlines ? 'checked' : ''} />
-              <div>
-                <strong>Retro CRT Scanline Overlay</strong>
-                <span>Subtle nostalgic dungeon-monitor scanline texture</span>
+
+            <div class="gp-option-block">
+              <div class="opt-title-with-help">
+                <span class="gp-option-title">GRAPHICS &amp; PARTICLES (${resolveGraphicsQuality(s.graphicsQuality).toUpperCase()})</span>
+                <span
+                  class="opt-help-badge"
+                  data-ftip-title="Graphics & Particle Budget"
+                  data-ftip-body="PERFORMANCE halves particle/shockwave caps and disables extra ambient dust & shadow passes for rock-solid 60 FPS on phones, tablets, Chromebooks, and older laptops."
+                  data-ftip-accent="#8cff9e"
+                  data-ftip-touch-inspect="true"
+                >?</span>
               </div>
-            </label>
+              <div class="gp-mode-group three">
+                ${(
+                  [
+                    ['auto', 'AUTO'],
+                    ['high', 'HIGH'],
+                    ['performance', 'PERFORMANCE'],
+                  ] as [GraphicsQualityPreference, string][]
+                )
+                  .map(
+                    ([id, lbl]) =>
+                      `<button type="button" class="gp-mode-btn ${s.graphicsQuality === id ? 'active' : ''}" data-gfx-quality="${id}">${lbl}</button>`,
+                  )
+                  .join('')}
+              </div>
+            </div>
           </section>
         </div>
       `;
@@ -1424,7 +1617,7 @@ export class OverlayUI {
 
       tabBodyHtml = `
         <div class="rebind-hint-bar">
-          <span>Click any key slot to rebind (conflicts swap automatically). Press <kbd>ESC</kbd> to cancel, or <kbd>BACKSPACE</kbd> on a secondary slot to clear.</span>
+          <span>Click any key slot to rebind (conflicts swap). <kbd>ESC</kbd> cancels · <kbd>BACKSPACE</kbd> clears secondary.</span>
           <button id="opt-reset-keys" type="button" class="rpg-btn tiny">RESET KEYBINDS</button>
         </div>
         <div class="options-grid three-col">
@@ -1438,11 +1631,13 @@ export class OverlayUI {
       const gpRows = GAMEPAD_ACTION_META.map((m) => {
         const listening = this.listeningGpBind === m.id;
         return `
-          <div class="keybind-row">
-            <div>
-              <span class="keybind-label">${m.label}</span>
-              <small class="keybind-sub">${m.hint}</small>
-            </div>
+          <div
+            class="keybind-row"
+            data-ftip-title="${escapeAttr(m.label)}"
+            data-ftip-body="${escapeAttr(m.hint)}"
+            data-ftip-accent="#7ce8ff"
+          >
+            <span class="keybind-label">${m.label}</span>
             <button type="button" class="keybind-btn gp-btn ${listening ? 'listening' : ''}" data-rebind-gp="${m.id}">
               ${listening ? 'PRESS BTN...' : formatGamepadButton(gp.bindings[m.id], effectiveFamily)}
             </button>
@@ -1454,7 +1649,7 @@ export class OverlayUI {
           <span class="gp-dot"></span>
           <div>
             <strong>${gpInfo.connected ? `CONTROLLER CONNECTED (${gpInfo.family.toUpperCase()})` : 'NO CONTROLLER DETECTED'}</strong>
-            <span>${gpInfo.connected ? (gpInfo.name ?? 'Standard Gamepad') : 'Plug in any Xbox, PlayStation, or Switch Pro controller and press a button.'}</span>
+            <span>${gpInfo.connected ? (gpInfo.name ?? 'Standard Gamepad') : 'Plug in any Xbox, PlayStation, Switch Pro, or handheld controller and press a button.'}</span>
           </div>
           <button id="opt-reset-gp" type="button" class="rpg-btn tiny">RESET GAMEPAD</button>
         </div>
@@ -1462,22 +1657,28 @@ export class OverlayUI {
         <div class="options-grid">
           <section class="options-panel">
             <h2>CONTROLLER FEEL &amp; GLYPHS</h2>
-            <label class="rpg-check-row">
-              <input id="opt-gp-enabled" type="checkbox" ${gp.enabled ? 'checked' : ''} />
-              <div>
-                <strong>Enable Gamepad Support</strong>
-                <span>Twin-stick combat, menus, Casino &amp; all 6 Arcade cabinets</span>
-              </div>
-            </label>
+            <div class="opt-toggle-list">
+              ${optToggle('opt-gp-enabled', gp.enabled, 'Enable Gamepad Support', 'Twin-stick combat, spatial menu navigation, Casino & all 6 Sunken Arcade cabinets.', '#8cff9e')}
+              ${optToggle('opt-gp-vibration', gp.vibration, 'Dual-Rumble Haptic Feedback', 'Tactile vibration on Dash, Central Eye release, explosions & incoming damage.', '#ff9c6e')}
+            </div>
 
             <div class="gp-option-block">
-              <span class="gp-option-title">RIGHT-STICK AIM &amp; FIRE MODE</span>
+              <div class="opt-title-with-help">
+                <span class="gp-option-title">RIGHT-STICK AIM &amp; FIRE MODE</span>
+                <span
+                  class="opt-help-badge"
+                  data-ftip-title="Right-Stick Firing Mode"
+                  data-ftip-body="AUTO-FIRE fires automatically whenever you tilt the Right Stick (twin-stick default). MANUAL TRIGGER lets you aim freely with the Right Stick and fire only while holding the Fire trigger."
+                  data-ftip-accent="#ffe066"
+                  data-ftip-touch-inspect="true"
+                >?</span>
+              </div>
               <div class="gp-mode-group">
                 <button type="button" class="gp-mode-btn ${gp.aimMode === 'auto_fire' ? 'active' : ''}" data-gp-aim="auto_fire">
-                  AUTO-FIRE ON TILT (DEFAULT)
+                  AUTO-FIRE (DEFAULT)
                 </button>
                 <button type="button" class="gp-mode-btn ${gp.aimMode === 'trigger_fire' ? 'active' : ''}" data-gp-aim="trigger_fire">
-                  MANUAL TRIGGER (${formatGamepadButton(gp.bindings.fire, effectiveFamily)})
+                  TRIGGER (${formatGamepadButton(gp.bindings.fire, effectiveFamily)})
                 </button>
               </div>
             </div>
@@ -1492,22 +1693,14 @@ export class OverlayUI {
 
             <div class="gp-option-block">
               <span class="gp-option-title">HUD BUTTON GLYPH STYLE</span>
-              <div class="gp-mode-group four">
+              <div class="gp-mode-group four-inline">
                 ${(['auto', 'xbox', 'playstation', 'nintendo'] as GamepadGlyphPreference[])
                   .map(
-                    (g) => `<button type="button" class="gp-mode-btn ${gp.glyphStyle === g ? 'active' : ''}" data-gp-glyph="${g}">${g.toUpperCase()}</button>`,
+                    (g) => `<button type="button" class="gp-mode-btn ${gp.glyphStyle === g ? 'active' : ''}" data-gp-glyph="${g}">${g === 'playstation' ? 'PS' : g.toUpperCase()}</button>`,
                   )
                   .join('')}
               </div>
             </div>
-
-            <label class="rpg-check-row">
-              <input id="opt-gp-vibration" type="checkbox" ${gp.vibration ? 'checked' : ''} />
-              <div>
-                <strong>Dual-Rumble Haptic Feedback</strong>
-                <span>Tactile vibration on Dash, Central Eye &amp; incoming damage</span>
-              </div>
-            </label>
 
             <div class="audio-quick-btns">
               <button id="opt-test-rumble" type="button" class="rpg-btn tiny">TEST RUMBLE</button>
@@ -1516,8 +1709,50 @@ export class OverlayUI {
 
           <section class="options-panel">
             <h2>GAMEPAD BUTTON MAPPING</h2>
-            <p class="gp-remap-note">Click an action and press any controller button (conflicts swap automatically). Press <kbd>ESC</kbd> to cancel.</p>
-            <div class="keybind-list">${gpRows}</div>
+            <div class="keybind-list two-col-compact">${gpRows}</div>
+
+            <div class="gp-option-block" style="margin-top:10px;border-top:1px dashed #3a3052;padding-top:8px;">
+              <div class="opt-title-with-help">
+                <span class="gp-option-title">MOBILE VIRTUAL TOUCH CONTROLS (${s.touch.mode.toUpperCase()})</span>
+                <span
+                  class="opt-help-badge"
+                  data-ftip-title="Virtual Twin-Stick Touch Controls"
+                  data-ftip-body="AUTO shows floating Left/Right sticks & thumb-arc action buttons on phones/tablets and hides them immediately whenever a physical Gamepad or Keyboard is used (ideal for Android handhelds)."
+                  data-ftip-accent="#8cff9e"
+                  data-ftip-touch-inspect="true"
+                >?</span>
+              </div>
+              <div class="gp-mode-group three">
+                ${(
+                  [
+                    ['auto', 'AUTO'],
+                    ['on', 'ALWAYS ON'],
+                    ['off', 'OFF'],
+                  ] as [TouchControlsMode, string][]
+                )
+                  .map(
+                    ([modeId, lbl]) =>
+                      `<button type="button" class="gp-mode-btn ${s.touch.mode === modeId ? 'active' : ''}" data-touch-mode="${modeId}">${lbl}</button>`,
+                  )
+                  .join('')}
+              </div>
+              <div class="options-grid" style="margin-top:6px;margin-bottom:0;gap:10px;">
+                <div class="slider-row" style="margin-bottom:0;">
+                  <div class="slider-meta">
+                    <label for="opt-touch-opacity">TOUCH OPACITY</label>
+                    <output id="opt-touch-opacity-out">${s.touch.opacity}%</output>
+                  </div>
+                  <input id="opt-touch-opacity" type="range" min="35" max="100" step="1" value="${s.touch.opacity}" />
+                </div>
+                <div class="slider-row" style="margin-bottom:0;">
+                  <div class="slider-meta">
+                    <label for="opt-touch-scale">TOUCH SCALE</label>
+                    <output id="opt-touch-scale-out">${s.touch.scale}%</output>
+                  </div>
+                  <input id="opt-touch-scale" type="range" min="80" max="130" step="5" value="${s.touch.scale}" />
+                </div>
+              </div>
+            </div>
           </section>
         </div>
       `;
@@ -1530,13 +1765,7 @@ export class OverlayUI {
               ${progression.getUnlockedCount()} / ${progression.getTotalUnlockCount()} SECRETS &middot; ${progression.getTotalCompletionMarksCount()} MARKS
             </span>
           </div>
-          <label class="rpg-check-row">
-            <input id="opt-sandbox-unlock" type="checkbox" ${progression.isSandboxUnlockAll() ? 'checked' : ''} />
-            <div>
-              <strong>Sandbox Mode: Unlock All Content</strong>
-              <span>Temporarily unlock all Beholders, Eyes, Lenses, Scrolls, Relics &amp; Hard Mode for runs without altering earned Secrets</span>
-            </div>
-          </label>
+          ${optToggle('opt-sandbox-unlock', progression.isSandboxUnlockAll(), 'Sandbox Mode: Unlock All Content', 'Temporarily unlocks all 9 Beholders, 30 Eyes, 9 Lenses, 12 Scrolls, all Relics & Hard Mode for runs without erasing or modifying your earned Secrets.', '#c792ff')}
           <div class="progression-actions-row">
             <button id="opt-open-secrets" type="button" class="rpg-btn tiny">VIEW SECRETS (${progression.getUnlockedCount()}/${progression.getTotalUnlockCount()})</button>
             <button id="opt-reset-progress" type="button" class="rpg-btn tiny ${this.resetConfirmArmed ? 'danger' : ''}">
@@ -1642,6 +1871,28 @@ export class OverlayUI {
       this.renderOptionsContents();
     });
 
+    this.optionsDialog.querySelectorAll<HTMLButtonElement>('[data-audio-quality]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextQ = btn.dataset.audioQuality as AudioQualityPreference;
+        if (!nextQ) return;
+        this.callbacks.onUiClick();
+        this.settings = { ...this.settings, audioQuality: nextQ };
+        this.callbacks.onSettingsChanged(cloneSettings(this.settings));
+        this.renderOptionsContents();
+      });
+    });
+
+    this.optionsDialog.querySelectorAll<HTMLButtonElement>('[data-gfx-quality]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextG = btn.dataset.gfxQuality as GraphicsQualityPreference;
+        if (!nextG) return;
+        this.callbacks.onUiClick();
+        this.settings = { ...this.settings, graphicsQuality: nextG };
+        this.callbacks.onSettingsChanged(cloneSettings(this.settings));
+        this.renderOptionsContents();
+      });
+    });
+
     // Keyboard Remapper bindings
     this.optionsDialog.querySelectorAll<HTMLButtonElement>('[data-rebind-action]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -1718,6 +1969,37 @@ export class OverlayUI {
       this.callbacks.onSettingsChanged(cloneSettings(this.settings));
       this.renderOptionsContents();
     });
+
+    // Touch controls settings bindings
+    this.optionsDialog.querySelectorAll<HTMLButtonElement>('[data-touch-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mode = (btn.dataset.touchMode as TouchControlsMode) ?? 'auto';
+        this.callbacks.onUiClick();
+        this.settings = { ...this.settings, touch: { ...this.settings.touch, mode } };
+        this.callbacks.onSettingsChanged(cloneSettings(this.settings));
+        this.renderOptionsContents();
+      });
+    });
+    const tOpInput = this.optionsDialog.querySelector<HTMLInputElement>('#opt-touch-opacity');
+    const tOpOut = this.optionsDialog.querySelector<HTMLElement>('#opt-touch-opacity-out');
+    if (tOpInput) {
+      this.syncRangeSlider(tOpInput, tOpOut);
+      tOpInput.addEventListener('input', () => {
+        this.syncRangeSlider(tOpInput, tOpOut);
+        this.settings = { ...this.settings, touch: { ...this.settings.touch, opacity: Number(tOpInput.value) } };
+        this.callbacks.onSettingsChanged(cloneSettings(this.settings));
+      });
+    }
+    const tScInput = this.optionsDialog.querySelector<HTMLInputElement>('#opt-touch-scale');
+    const tScOut = this.optionsDialog.querySelector<HTMLElement>('#opt-touch-scale-out');
+    if (tScInput) {
+      this.syncRangeSlider(tScInput, tScOut);
+      tScInput.addEventListener('input', () => {
+        this.syncRangeSlider(tScInput, tScOut);
+        this.settings = { ...this.settings, touch: { ...this.settings.touch, scale: Number(tScInput.value) } };
+        this.callbacks.onSettingsChanged(cloneSettings(this.settings));
+      });
+    }
 
     this.optionsDialog.querySelector<HTMLButtonElement>('#opt-reset-defaults')?.addEventListener('click', () => {
       this.callbacks.onUiClick();
@@ -1797,71 +2079,59 @@ export class OverlayUI {
       player.astralMantle ? 'Mantle Ready' : '',
     ].filter(Boolean);
 
+    floatingTooltip.clearPrefix('pause:');
+
     const equippedEyesHtml = player.slots
       .map((eq, idx) => {
         if (!eq) return '';
         const def = EYE_DEFINITIONS[eq.id];
-        const tipId = `pause-eye-tip-${idx}-${eq.id}`;
+        const tipKey = `pause:eye:${idx}:${eq.id}`;
+        floatingTooltip.register(tipKey, () => this.makeEyeTooltip(eq.id, eq.tier, idx, player));
         const tierRoman = eq.tier === 1 ? 'I' : eq.tier === 2 ? 'II' : 'III';
         return `
-          <button type="button" class="pause-item-chip" interestfor="${tipId}" popovertarget="${tipId}" popovertargetaction="show" style="border-color:${def.color}">
+          <button type="button" class="pause-item-chip" data-ftip-key="${tipKey}" data-ftip-touch-inspect="true" style="border-color:${def.color}">
             <img class="pixel-icon-img" src="${getEyeOrbDataUrl(eq.id)}" alt="${def.name}" width="22" height="22" />
             <span class="pause-chip-label" style="color:${def.color}">${def.tierNames[eq.tier - 1]}</span>
             <span class="pause-chip-meta">S${idx + 1} &middot; T${tierRoman}</span>
-          </button>
-          <div id="${tipId}" popover="hint" class="rpg-tooltip">
-            <div class="tip-head" style="color:${def.color}">
-              <img class="pixel-icon-img" src="${getEyeOrbDataUrl(eq.id)}" alt="" width="24" height="24" />
-              <div><strong>${def.tierNames[eq.tier - 1]}</strong><small>STALK ${idx + 1} (${SLOT_NAMES[idx]}) &middot; TIER ${tierRoman}</small></div>
-            </div>
-            <p class="tip-body">${def.description}</p>
-            <div class="tip-stats">
-              <span>DMG ${def.baseDamage}</span>
-              <span>CD ${def.baseCooldown.toFixed(2)}s</span>
-              <span>RNG ${def.range}</span>
-            </div>
-          </div>`;
+          </button>`;
       })
       .filter(Boolean)
       .join('');
 
     const lensReady = player.centralCharge >= player.centralMaxCharge;
-    const lensTipId = `pause-lens-tip-${lens.id}`;
+    const lensTipKey = `pause:lens:${lens.id}`;
+    floatingTooltip.register(lensTipKey, () => this.makeLensTooltip(lens.id, player.centralCharge));
     const lensChipHtml = `
-      <button type="button" class="pause-item-chip" interestfor="${lensTipId}" popovertarget="${lensTipId}" popovertargetaction="show" style="border-color:${lens.color}">
+      <button type="button" class="pause-item-chip" data-ftip-key="${lensTipKey}" data-ftip-touch-inspect="true" style="border-color:${lens.color}">
         <img class="pixel-icon-img" src="${getLensDataUrl(lens.id)}" alt="${lens.name}" width="22" height="22" />
         <span class="pause-chip-label" style="color:${lens.color}">${lens.name}</span>
         <span class="pause-chip-meta">${lensReady ? 'READY' : `${player.centralCharge}/${player.centralMaxCharge}`}</span>
-      </button>
-      <div id="${lensTipId}" popover="hint" class="rpg-tooltip">
-        <div class="tip-head" style="color:${lens.color}">
-          <img class="pixel-icon-img" src="${getLensDataUrl(lens.id)}" alt="" width="24" height="24" />
-          <div><strong>${lens.name}</strong><small>CENTRAL EYE &middot; ${player.centralCharge}/${player.centralMaxCharge} PIPS</small></div>
-        </div>
-        <p class="tip-body">${lens.description}</p>
-      </div>`;
+      </button>`;
 
     const heldScrollHtml = player.heldScroll
       ? (() => {
           const sDef = SCROLL_DEFINITIONS[player.heldScroll];
+          const scrollTipKey = `pause:scroll:${player.heldScroll}`;
+          floatingTooltip.register(scrollTipKey, () => this.makeScrollTooltip(player.heldScroll!));
           return `
-            <div class="pause-scroll-row" style="border-left-color:${sDef.color}">
-              <img class="pixel-icon-img" src="${getScrollDataUrl(player.heldScroll)}" alt="" width="24" height="24" />
+            <button type="button" class="pause-scroll-row" data-ftip-key="${scrollTipKey}" data-ftip-touch-inspect="true" style="border-left-color:${sDef.color}">
+              <img class="pixel-icon-img" src="${getScrollDataUrl(player.heldScroll)}" alt="" width="22" height="22" />
               <div>
                 <strong style="color:${sDef.color}">${sDef.name}</strong>
-                <span>${sDef.description} &middot; Cast with <kbd>F</kbd></span>
+                <span>${sDef.description} &middot; Cast <kbd>F</kbd></span>
               </div>
-            </div>`;
+            </button>`;
         })()
-      : `<p class="pause-empty-note">No Scroll or Rune carried &mdash; find one in chambers and cast with <kbd>F</kbd>.</p>`;
+      : `<p class="pause-empty-note">No Scroll or Rune carried &mdash; cast with <kbd>F</kbd>.</p>`;
 
     const synergiesHtml =
       player.synergies.length > 0
         ? player.synergies
-            .map(
-              (s) =>
-                `<span class="pause-syn-badge" style="border-color:${s.color};color:${s.color}">${s.name}</span>`,
-            )
+            .map((s) => {
+              const synKey = `pause:syn:${s.id}:${s.slotA}`;
+              floatingTooltip.register(synKey, () => this.makeSynergyTooltip(s.id, player));
+              return `<button type="button" class="pause-syn-badge" data-ftip-key="${synKey}" data-ftip-touch-inspect="true" style="border-color:${s.color};color:${s.color}">${s.name}</button>`;
+            })
             .join('')
         : `<span class="pause-empty-note">Place paired eyes adjacent on the Ocular Wheel to unlock synergies.</span>`;
 
@@ -1871,19 +2141,13 @@ export class OverlayUI {
             .map((rid, idx) => {
               const relic = RELIC_BY_ID[rid];
               if (!relic) return '';
-              const tipId = `pause-relic-tip-${idx}-${rid}`;
+              const tipKey = `pause:relic:${idx}:${rid}`;
+              floatingTooltip.register(tipKey, () => this.makeRelicTooltip(rid));
               return `
-                <button type="button" class="pause-item-chip compact" interestfor="${tipId}" popovertarget="${tipId}" popovertargetaction="show" style="border-color:${relic.color}">
+                <button type="button" class="pause-item-chip compact" data-ftip-key="${tipKey}" data-ftip-touch-inspect="true" style="border-color:${relic.color}">
                   <img class="pixel-icon-img" src="${getRelicDataUrl(rid)}" alt="${relic.name}" width="20" height="20" />
                   <span style="color:${relic.color}">${relic.name}</span>
-                </button>
-                <div id="${tipId}" popover="hint" class="rpg-tooltip">
-                  <div class="tip-head" style="color:${relic.color}">
-                    <img class="pixel-icon-img" src="${getRelicDataUrl(rid)}" alt="" width="24" height="24" />
-                    <div><strong>${relic.name}</strong><small>${relic.pactOnly ? 'ELDRITCH PACT RELIC' : 'PASSIVE OCULAR GRAFT'}</small></div>
-                  </div>
-                  <p class="tip-body">${relic.subtitle}</p>
-                </div>`;
+                </button>`;
             })
             .join('')
         : `<span class="pause-empty-note">No relics grafted yet.</span>`;
@@ -1917,6 +2181,11 @@ export class OverlayUI {
                 <div class="pause-audio-btns">
                   <button id="pause-btn-bgm" type="button" class="rpg-btn tiny">BGM: ${audio.musicEnabled ? 'ON' : 'OFF'}</button>
                   <button id="pause-btn-mute" type="button" class="rpg-btn tiny">${audio.muted ? 'MUTED' : 'AUDIO: ON'}</button>
+                  ${
+                    this.canToggleFullscreen()
+                      ? `<button id="pause-btn-fs" type="button" class="rpg-btn tiny">${this.isFullscreenActive() ? 'EXIT FS' : 'FULLSCREEN'}</button>`
+                      : ''
+                  }
                 </div>
               </div>
             </div>
@@ -2041,6 +2310,11 @@ export class OverlayUI {
       this.callbacks.onToggleMute();
       this.renderPauseContents('#pause-btn-mute');
     });
+    this.pauseDialog.querySelector<HTMLButtonElement>('#pause-btn-fs')?.addEventListener('click', () => {
+      this.callbacks.onUiClick();
+      this.toggleFullscreen();
+      window.setTimeout(() => this.renderPauseContents('#pause-btn-fs'), 120);
+    });
     this.pauseDialog.querySelector<HTMLButtonElement>('#pause-btn-wheel')?.addEventListener('click', () => {
       this.callbacks.onUiClick();
       this.pauseDialog.close();
@@ -2086,9 +2360,18 @@ export class OverlayUI {
     }
   }
 
-  private buildEyeInspectHtml(eyeId: EyeId, tier: 1 | 2 | 3, slotIndex?: number): string {
-    const p = this.activePlayer;
+  // =========================================================================
+  // UNIFIED FLOATING PIXEL TOOLTIP BUILDERS (v5.0 Phase 3)
+  // =========================================================================
+  private makeEyeTooltip(
+    eyeId: EyeId,
+    tier: 1 | 2 | 3,
+    slotIndex?: number,
+    player: PlayerState | null = null,
+    lockedReq?: string,
+  ): FloatingTooltipContent {
     const def = EYE_DEFINITIONS[eyeId];
+    const p = player;
     const tierRoman = tier === 1 ? 'I' : tier === 2 ? 'II' : 'III';
     const tierDmgScale = tier === 1 ? 1 : tier === 2 ? 1.38 : 1.78;
     const tierCdScale = tier === 1 ? 1 : tier === 2 ? 0.88 : 0.78;
@@ -2102,126 +2385,221 @@ export class OverlayUI {
       ? new Set(p.slots.filter((s): s is NonNullable<typeof s> => s !== null).map((s) => s.id))
       : new Set<EyeId>();
 
-    const relatedSyns = SYNERGY_RULES.filter((r) => r.eyeA === eyeId || r.eyeB === eyeId);
-    const synHtml = relatedSyns
-      .map((r) => {
-        const partnerId = r.eyeA === eyeId ? r.eyeB : r.eyeA;
-        const partnerDef = EYE_DEFINITIONS[partnerId];
-        const isActive = Boolean(p?.synergies.some((s) => s.id === r.id));
-        const hasPartner = ownedEyes.has(partnerId);
-        const stateTag = isActive ? 'ACTIVE' : hasPartner ? 'PLACE ADJACENT' : 'SEEK';
-        const stateCls = isActive ? 'is-active' : hasPartner ? 'is-ready' : 'is-locked';
-        return `
-          <span class="inspect-syn-tag ${stateCls}" style="border-color:${r.color};color:${r.color}">
-            <img class="pixel-icon-img" src="${getEyeOrbDataUrl(partnerId)}" alt="" width="16" height="16" />
-            <span>+ ${partnerDef.name} &rarr; <strong>${r.name}</strong></span>
-            <em>${stateTag}</em>
-          </span>`;
-      })
-      .join('');
+    const relatedSyns = SYNERGY_RULES.filter((r) => r.eyeA === eyeId || r.eyeB === eyeId).slice(0, 4);
+    const tags = relatedSyns.map((r) => {
+      const partnerId = r.eyeA === eyeId ? r.eyeB : r.eyeA;
+      const partnerDef = EYE_DEFINITIONS[partnerId];
+      const isActive = Boolean(p?.synergies.some((s) => s.id === r.id));
+      const hasPartner = ownedEyes.has(partnerId);
+      const state = p ? (isActive ? 'ACTIVE' : hasPartner ? 'LINKABLE' : 'SEEK') : undefined;
+      return {
+        text: `+ ${partnerDef.name.split(' ')[0]} → ${r.name}`,
+        color: r.color,
+        iconUrl: getEyeOrbDataUrl(partnerId),
+        state,
+      };
+    });
 
-    let fuseActionHtml = '';
+    let action: FloatingTooltipContent['action'];
     if (p && slotIndex !== undefined && tier < 3) {
       const partnerSlot = p.slots.findIndex((s, idx) => idx !== slotIndex && canFuseWheelSlots(p, slotIndex, idx));
       if (partnerSlot !== -1) {
         const partnerTier = p.slots[partnerSlot]!.tier;
         const nextTier = Math.min(3, Math.max(tier, partnerTier) + 1) as 2 | 3;
-        fuseActionHtml = `
-          <div class="inspect-fuse-box">
-            <div class="inspect-fuse-text">
-              <strong>&#9889; DUPLICATE STALK DETECTED (STALK ${partnerSlot + 1})</strong>
-              <span>Merge Stalk ${slotIndex + 1} &amp; Stalk ${partnerSlot + 1} into <strong>${def.tierNames[nextTier - 1]} (T${nextTier})</strong> and free 1 socket.</span>
-            </div>
-            <button type="button" class="rpg-btn tiny primary wheel-fuse-btn" data-fuse-keep="${slotIndex}" data-fuse-consume="${partnerSlot}">
-              &#9889; FUSE &rarr; T${nextTier}
-            </button>
-          </div>
-        `;
+        action = {
+          label: `⚡ FUSE WITH S${partnerSlot + 1} → T${nextTier}`,
+          onClick: () => {
+            const res = fuseWheelSlots(p, slotIndex, partnerSlot);
+            if (res.ok) {
+              this.selectedSlot = null;
+              this.callbacks.onWheelChanged();
+              this.renderWheelContents(`[data-slot="${slotIndex}"]`);
+            }
+          },
+        };
       }
     }
 
-    return `
-      <div class="inspect-head">
-        <img class="pixel-icon-img inspect-icon" src="${getEyeOrbDataUrl(eyeId)}" alt="" width="38" height="38" />
-        <div>
-          <strong style="color:${def.color}">${def.tierNames[tier - 1]} <span class="tier-badge">TIER ${tierRoman}</span></strong>
-          <small>${def.archetype.toUpperCase()}${slotIndex !== undefined ? ` &middot; STALK ${slotIndex + 1} (${SLOT_NAMES[slotIndex]})` : ''}</small>
-        </div>
-      </div>
-      ${fuseActionHtml}
-      <p class="inspect-desc">${def.description}</p>
-      ${def.lore ? `<p class="item-lore-quote">&ldquo;${def.lore}&rdquo;</p>` : ''}
-      <div class="inspect-stat-row">
-        <span>DMG <strong>${effDmg}</strong></span>
-        <span>COOLDOWN <strong>${effCd.toFixed(2)}s</strong></span>
-        <span>RANGE <strong>${effRange}</strong></span>
-        <span>TARGETING <strong>${def.autoTrackRear ? 'AUTO-REAR' : 'AIMED'}</strong></span>
-      </div>
-      <div class="inspect-tiers">
-        <div class="${tier >= 2 ? 'unlocked' : ''}">${tier >= 2 ? '&#10003;' : '&bull;'} <strong>Tier II:</strong> ${def.tierBonuses[0]}</div>
-        <div class="${tier >= 3 ? 'unlocked' : ''}">${tier >= 3 ? '&#10003;' : '&bull;'} <strong>Tier III:</strong> ${def.tierBonuses[1]}</div>
-      </div>
-      ${synHtml ? `<div class="inspect-syns">${synHtml}</div>` : ''}
-    `;
+    return {
+      accentColor: lockedReq ? '#8a7ea6' : def.color,
+      iconUrl: getEyeOrbDataUrl(eyeId),
+      title: lockedReq ? `LOCKED: ${def.name}` : slotIndex !== undefined ? def.tierNames[tier - 1] : def.name,
+      badge: lockedReq ? 'LOCKED' : `TIER ${tierRoman}`,
+      subtitle: `${def.archetype.toUpperCase()}${slotIndex !== undefined ? ` · STALK ${slotIndex + 1} (${SLOT_NAMES[slotIndex]})` : ' · EYE RAY'}`,
+      body: lockedReq ? `Unlock Condition: ${lockedReq}` : def.description,
+      lore: !lockedReq && def.lore ? def.lore : undefined,
+      stats: [
+        { label: 'DMG', value: String(effDmg) },
+        { label: 'CD', value: `${effCd.toFixed(2)}s` },
+        { label: 'RNG', value: String(effRange) },
+        { label: 'AIM', value: def.autoTrackRear ? 'AUTO' : 'AIMED' },
+      ],
+      tiers: [
+        { label: 'T2', text: def.tierBonuses[0], active: tier >= 2 },
+        { label: 'T3', text: def.tierBonuses[1], active: tier >= 3 },
+      ],
+      tags,
+      action,
+    };
   }
 
-  private buildLensInspectHtml(lensId: CentralLensId, charge?: number): string {
+  private makeLensTooltip(lensId: CentralLensId, charge?: number, lockedReq?: string): FloatingTooltipContent {
     const lens = CENTRAL_LENSES[lensId];
-    return `
-      <div class="inspect-head">
-        <img class="pixel-icon-img inspect-icon" src="${getLensDataUrl(lensId)}" alt="" width="38" height="38" />
-        <div>
-          <strong style="color:${lens.color}">${lens.name} <span class="tier-badge">CENTRAL EYE</span></strong>
-          <small>ACTIVATE WITH [SPACE] OR [RMB]${charge !== undefined ? ` &middot; ${charge}/${lens.maxCharge} PIPS` : ''}</small>
-        </div>
-      </div>
-      <p class="inspect-desc">${lens.description}</p>
-      ${lens.lore ? `<p class="item-lore-quote">&ldquo;${lens.lore}&rdquo;</p>` : ''}
-      <div class="inspect-stat-row">
-        <span>CHARGE <strong>${lens.maxCharge} PIPS</strong></span>
-        <span>DURATION <strong>${lens.duration.toFixed(1)}s</strong></span>
-      </div>
-    `;
+    return {
+      accentColor: lockedReq ? '#8a7ea6' : lens.color,
+      iconUrl: getLensDataUrl(lensId),
+      title: lockedReq ? `LOCKED: ${lens.name}` : lens.name,
+      badge: lockedReq ? 'LOCKED' : 'CENTRAL EYE',
+      subtitle: `ACTIVATE [SPACE / RMB]${charge !== undefined ? ` · ${charge}/${lens.maxCharge} PIPS` : ''}`,
+      body: lockedReq ? `Unlock Condition: ${lockedReq}` : lens.description,
+      lore: !lockedReq && lens.lore ? lens.lore : undefined,
+      stats: [
+        { label: 'CHARGE', value: `${lens.maxCharge} PIPS` },
+        { label: 'DURATION', value: `${lens.duration.toFixed(1)}s` },
+      ],
+    };
   }
 
-  private buildRelicInspectHtml(relicId: string): string {
+  private makeRelicTooltip(relicId: string, lockedReq?: string): FloatingTooltipContent {
     const relic = RELIC_BY_ID[relicId];
-    if (!relic) return '';
-    return `
-      <div class="inspect-head">
-        <img class="pixel-icon-img inspect-icon" src="${getRelicDataUrl(relicId)}" alt="" width="38" height="38" />
-        <div>
-          <strong style="color:${relic.color}">${relic.name}</strong>
-          <small>${
-            relic.secretOnly
-              ? 'SECRET BOSS RELIC'
-              : relic.arcadeOnly
-                ? 'ARCADE PRIZE RELIC'
-                : relic.isFood
-                  ? 'UNDERDARK FEAST (+1 HEART)'
-                  : relic.pactOnly
-                    ? 'ELDRITCH PACT RELIC'
-                    : 'PASSIVE OCULAR GRAFT'
-          }</small>
-        </div>
-      </div>
-      <p class="inspect-desc">${relic.subtitle}</p>
-      ${relic.lore ? `<p class="item-lore-quote">&ldquo;${relic.lore}&rdquo;</p>` : ''}
-    `;
+    if (!relic) {
+      return { title: relicId };
+    }
+    const category = relic.secretOnly
+      ? 'SECRET BOSS RELIC'
+      : relic.arcadeOnly
+        ? 'ARCADE PRIZE RELIC'
+        : relic.isFood
+          ? 'UNDERDARK FEAST (+1 HEART)'
+          : relic.id === 'vault_lord_signet'
+            ? 'TREASURY VAULT RELIC'
+            : relic.pactOnly
+              ? 'ELDRITCH PACT RELIC'
+              : 'PASSIVE OCULAR GRAFT';
+    return {
+      accentColor: lockedReq ? '#8a7ea6' : relic.color,
+      iconUrl: getRelicDataUrl(relicId),
+      title: lockedReq ? `LOCKED: ${relic.name}` : relic.name,
+      badge: lockedReq ? 'LOCKED' : relic.isFood ? 'FEAST' : relic.pactOnly ? 'PACT' : 'RELIC',
+      subtitle: category,
+      body: lockedReq ? `Unlock Condition: ${lockedReq}` : relic.subtitle,
+      lore: !lockedReq && relic.lore ? relic.lore : undefined,
+    };
   }
 
-  private buildScrollInspectHtml(scrollId: ScrollId): string {
+  private makeScrollTooltip(scrollId: ScrollId, lockedReq?: string): FloatingTooltipContent {
     const def = SCROLL_DEFINITIONS[scrollId];
-    return `
-      <div class="inspect-head">
-        <img class="pixel-icon-img inspect-icon" src="${getScrollDataUrl(scrollId)}" alt="" width="38" height="38" />
-        <div>
-          <strong style="color:${def.color}">${def.name}</strong>
-          <small>${def.isRune ? 'SINGLE-USE RUNE' : 'SINGLE-USE SCROLL'} &middot; CAST WITH [F]</small>
-        </div>
-      </div>
-      <p class="inspect-desc">${def.description}</p>
-    `;
+    return {
+      accentColor: lockedReq ? '#8a7ea6' : def.color,
+      iconUrl: getScrollDataUrl(scrollId),
+      title: lockedReq ? `LOCKED: ${def.name}` : def.name,
+      badge: lockedReq ? 'LOCKED' : def.isRune ? 'RUNE' : 'SCROLL',
+      subtitle: `${def.isRune ? 'SINGLE-USE RUNE' : 'SINGLE-USE SCROLL'} · CAST [F]`,
+      body: lockedReq ? `Unlock Condition: ${lockedReq}` : def.description,
+    };
+  }
+
+  private makeSynergyTooltip(ruleId: string, player: PlayerState | null = null): FloatingTooltipContent {
+    const rule = SYNERGY_RULES.find((r) => r.id === ruleId);
+    if (!rule) return { title: ruleId };
+    const eA = EYE_DEFINITIONS[rule.eyeA];
+    const eB = EYE_DEFINITIONS[rule.eyeB];
+    const owned = player
+      ? new Set(player.slots.filter((s): s is NonNullable<typeof s> => s !== null).map((s) => s.id))
+      : null;
+    const isLinked = Boolean(player?.synergies.some((s) => s.id === rule.id));
+    const hasBoth = Boolean(owned && owned.has(rule.eyeA) && owned.has(rule.eyeB));
+    const badge = player ? (isLinked ? 'ACTIVE' : hasBoth ? 'READY!' : 'RECIPE') : 'SYNERGY';
+    const sub = `${eA.name} + ${eB.name}`;
+    return {
+      accentColor: rule.color,
+      iconUrl: getEyeOrbDataUrl(rule.eyeA),
+      iconUrl2: getEyeOrbDataUrl(rule.eyeB),
+      title: rule.name,
+      badge,
+      subtitle: sub,
+      body: rule.description,
+      hint: isLinked
+        ? 'Currently active on your Ocular Wheel.'
+        : hasBoth
+          ? 'You own both eyes — place them adjacent to ignite!'
+          : 'Place both eyes side-by-side on the Ocular Wheel to ignite.',
+    };
+  }
+
+  private makeBestiaryTooltip(e: (typeof ENEMY_ARCHETYPES)[EnemyKind], bossSlain: boolean): FloatingTooltipContent {
+    const roman = ['', 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII'];
+    const roleMeta = BESTIARY_ROLE_META[e.role] ?? BESTIARY_ROLE_META.skirmisher;
+    const accent = e.isBoss ? '#ff596c' : e.isHero ? '#78b8ff' : roleMeta.color;
+    const isSecretBoss = e.kind === 'boss_aldric' || e.kind === 'boss_xyrath';
+    const depthTag =
+      e.kind === 'boss_aldric'
+        ? "SECRET BOSS · ADVENTURERS' GUILDHALL"
+        : e.kind === 'boss_xyrath'
+          ? 'SECRET BOSS · MIND-FLAYER DEEP'
+          : e.isBoss
+            ? `BOSS · TIER ${roman[e.minFloor] ?? e.minFloor}`
+            : e.isHero
+              ? 'ADVENTURING PARTY HERO'
+              : e.kind === 'intellect_devourer' || e.kind === 'mind_thrall' || e.kind === 'illithid_arcanist'
+                ? 'SECRET · MIND-FLAYER DEEP'
+                : e.kind === 'synapse_node'
+                  ? 'XYRATH SYNAPSE ANCHOR'
+                  : e.kind === 'guild_banner'
+                    ? 'GUILD OATH TOTEM'
+                    : e.kind === 'chest_mimic'
+                      ? 'SPECIAL · AMBUSH MIMIC'
+                      : e.minFloor >= 99
+                        ? 'BOSS CONSTRUCT'
+                        : `TIER ${roman[e.minFloor] ?? e.minFloor}+`;
+    const bossMeta = e.isBoss && !isSecretBoss ? FLOOR_BOSSES[e.minFloor] : null;
+    const secretBossSub =
+      e.kind === 'boss_aldric'
+        ? 'THE EYE-SLAYER · GRAND MASTER OF THE GUILD'
+        : e.kind === 'boss_xyrath'
+          ? 'ELDER BRAIN OF BLACK LOCH'
+          : null;
+    const traits = [e.flying ? 'FLYING' : 'GROUNDED', e.armored ? 'ARMORED' : ''].filter(Boolean).join(' · ');
+    const stats = [
+      { label: 'BASE HP', value: String(e.hp) },
+      { label: 'SPD', value: String(e.speed) },
+      { label: 'MOVE', value: traits || 'GROUNDED' },
+    ];
+    if (!e.isBoss && !e.isHero) {
+      stats.push({ label: 'THREAT', value: String(e.threatCost) });
+    }
+
+    return {
+      accentColor: accent,
+      iconUrl: getBestiarySpriteDataUrl(e.kind) || undefined,
+      title: e.name,
+      badge: bossSlain ? '✓ SLAIN' : isSecretBoss ? 'SECRET BOSS' : e.isBoss ? 'BOSS' : e.isHero ? 'HERO' : roleMeta.label,
+      subtitle: `${depthTag}${bossMeta ? ` — ${bossMeta.subtitle}` : secretBossSub ? ` — ${secretBossSub}` : ''}`,
+      body: e.isBoss
+        ? 'Multi-phase Spire Guardian with Phase-Gate invulnerability barriers, tactical counterplay stances & Hard Mode overdrive.'
+        : e.isHero
+          ? 'Coordinates inside a 4-Hero Adventuring Party miniboss encounter.'
+          : roleMeta.tip,
+      stats,
+    };
+  }
+
+  private makeSecretTooltip(u: (typeof UNLOCK_DEFINITIONS)[number], isUnlocked: boolean): FloatingTooltipContent {
+    const rewardTypeLabels: Record<string, string> = {
+      character: 'BEHOLDER',
+      eye: 'EYE RAY',
+      lens: 'CENTRAL EYE',
+      scroll: 'SCROLL',
+      relic: 'RELIC',
+    };
+    return {
+      accentColor: isUnlocked ? u.color : '#8d80a8',
+      title: u.name,
+      badge: isUnlocked ? '★ UNLOCKED' : 'LOCKED',
+      subtitle: `REWARD: ${u.rewardName} (${rewardTypeLabels[u.rewardType] ?? u.rewardType.toUpperCase()})`,
+      body: u.conditionText,
+      hint: isUnlocked ? 'Permanently unlocked in your Spire profile!' : 'Complete this feat in any run to permanently unlock.',
+    };
   }
 
   private autoLinkSynergy(player: PlayerState, eyeA: EyeId, eyeB: EyeId): boolean {
@@ -2264,6 +2642,9 @@ export class OverlayUI {
     const p = this.activePlayer;
     const f = this.activeFloor;
     if (!p || !f) return;
+
+    floatingTooltip.clearPrefix('wheel:');
+    floatingTooltip.hide();
 
     const variant = VARIANT_BY_ID[p.variantId];
     const lens = CENTRAL_LENSES[p.centralLens];
@@ -2442,11 +2823,27 @@ export class OverlayUI {
               ? `<span class="slot-delta break">BREAKS</span>`
               : '';
 
+        const slotTipKey = `wheel:slot:${i}`;
+        floatingTooltip.register(slotTipKey, () => {
+          const cur = p.slots[i];
+          if (cur) {
+            return this.makeEyeTooltip(cur.id, cur.tier, i, p);
+          }
+          return {
+            accentColor: '#9c8fc0',
+            title: `EMPTY STALK SOCKET · S${i + 1}`,
+            badge: SLOT_NAMES[i],
+            subtitle: `ADJACENT TO STALK ${((i + 7) % 8) + 1} & STALK ${((i + 1) % 8) + 1}`,
+            body: 'Select an occupied socket, then click here to reposition an Eye Ray and link adjacent Synaptic Synergies.',
+          };
+        });
+
         return `
           <button
             type="button"
             class="${classes}"
             data-slot="${i}"
+            data-ftip-key="${slotTipKey}"
             style="left:${left}px; top:${top}px; border-color:${borderCol}; --slot-glow:${def ? def.color : '#5c5270'};"
             aria-label="${def && eq ? `Stalk ${i + 1}: ${def.tierNames[eq.tier - 1]} Tier ${eq.tier}` : `Stalk ${i + 1}: Empty`}"
           >
@@ -2471,16 +2868,7 @@ export class OverlayUI {
       return `<span class="core-pip ${filled ? 'filled' : ''}" style="${filled ? `background:${lens.color};box-shadow:0 0 6px ${lens.color};` : ''}"></span>`;
     }).join('');
 
-    const defaultSlot =
-      this.selectedSlot !== null && p.slots[this.selectedSlot]
-        ? { idx: this.selectedSlot, eq: p.slots[this.selectedSlot]! }
-        : (() => {
-            const idx = p.slots.findIndex((s) => s !== null);
-            return idx !== -1 ? { idx, eq: p.slots[idx]! } : null;
-          })();
-    const defaultInspect = defaultSlot
-      ? this.buildEyeInspectHtml(defaultSlot.eq.id, defaultSlot.eq.tier, defaultSlot.idx)
-      : this.buildLensInspectHtml(p.centralLens, p.centralCharge);
+    floatingTooltip.register('wheel:lens', () => this.makeLensTooltip(p.centralLens, p.centralCharge));
 
     const selectedEq = this.selectedSlot !== null ? p.slots[this.selectedSlot] : null;
     const selectedCanFuse =
@@ -2566,29 +2954,30 @@ export class OverlayUI {
         ? p.synergies
             .map((s) => {
               const rule = SYNERGY_RULES.find((r) => r.id === s.id);
+              const synTipKey = `wheel:syn:${s.id}:${s.slotA}`;
+              floatingTooltip.register(synTipKey, () => this.makeSynergyTooltip(s.id, p));
               const iconsHtml = rule
                 ? `<div class="syn-card-icons">
-                     <img class="pixel-icon-img" src="${getEyeOrbDataUrl(rule.eyeA)}" alt="" width="24" height="24" />
+                     <img class="pixel-icon-img" src="${getEyeOrbDataUrl(rule.eyeA)}" alt="" width="22" height="22" />
                      <span class="syn-plus">+</span>
-                     <img class="pixel-icon-img" src="${getEyeOrbDataUrl(rule.eyeB)}" alt="" width="24" height="24" />
+                     <img class="pixel-icon-img" src="${getEyeOrbDataUrl(rule.eyeB)}" alt="" width="22" height="22" />
                    </div>`
                 : '';
               return `
-                <button type="button" class="syn-card inspectable" data-inspect-type="synergy" data-inspect-id="${s.id}" style="border-left-color:${s.color}">
+                <button type="button" class="syn-card compact inspectable" data-ftip-key="${synTipKey}" data-ftip-touch-inspect="true" style="border-left-color:${s.color}">
                   ${iconsHtml}
                   <div class="syn-card-body">
                     <div class="syn-card-head">
                       <strong style="color:${s.color}">${s.name}</strong>
-                      <span class="syn-stalk-pill">STALK ${s.slotA + 1} &harr; STALK ${s.slotB + 1}</span>
+                      <span class="syn-stalk-pill">S${s.slotA + 1} &harr; S${s.slotB + 1}</span>
                     </div>
-                    <p>${s.description}</p>
                   </div>
                 </button>`;
             })
             .join('')
-        : `<p class="wheel-empty-note">No active synergies yet. Place compatible eyes in adjacent stalks on the wheel (for example: Stalk 1 &amp; Stalk 2, or Stalk 8 &amp; Stalk 1) to spark a glowing link.</p>`;
+        : `<p class="wheel-empty-note">No active synergies yet. Place paired eyes side-by-side on the wheel to spark a glowing link.</p>`;
 
-    // Sort all 12 recipes cleanly: Active -> Ready -> 1/2 Owned -> Unowned
+    // Sort all recipes cleanly: Active -> Ready -> 1/2 Owned -> Unowned
     const sortedRecipes = [...SYNERGY_RULES].sort((a, b) => {
       const score = (r: (typeof SYNERGY_RULES)[number]): number => {
         if (activeSynIds.has(r.id)) return 3;
@@ -2610,12 +2999,14 @@ export class OverlayUI {
         const isPartial = hasA !== hasB;
         const eA = EYE_DEFINITIONS[r.eyeA];
         const eB = EYE_DEFINITIONS[r.eyeB];
+        const recTipKey = `wheel:recipe:${r.id}`;
+        floatingTooltip.register(recTipKey, () => this.makeSynergyTooltip(r.id, p));
 
         const statusClass = isLinked ? 'linked' : isReady ? 'ready' : isPartial ? 'partial' : 'locked';
-        const statusLabel = isLinked ? 'ACTIVE' : isReady ? 'READY!' : isPartial ? '1 / 2' : 'LOCKED';
+        const statusLabel = isLinked ? 'ACTIVE' : isReady ? 'READY!' : isPartial ? '1/2' : 'LOCK';
 
         return `
-          <div class="recipe-card ${statusClass}" data-inspect-type="synergy" data-inspect-id="${r.id}" tabindex="0" role="button" style="--syn-col:${r.color}">
+          <div class="recipe-card compact ${statusClass}" data-ftip-key="${recTipKey}" data-ftip-touch-inspect="true" tabindex="0" role="button" style="--syn-col:${r.color}">
             <div class="recipe-card-top">
               <strong style="color:${r.color}">${r.name}</strong>
               <div class="recipe-top-right">
@@ -2637,7 +3028,6 @@ export class OverlayUI {
                 ${eB.name.split(' ')[0]}
               </span>
             </div>
-            <p class="recipe-desc">${r.description}</p>
           </div>`;
       })
       .join('');
@@ -2645,13 +3035,15 @@ export class OverlayUI {
     const relicsHtml =
       p.relicIds.length > 0
         ? p.relicIds
-            .map((id) => {
+            .map((id, idx) => {
               const r = RELIC_BY_ID[id];
               if (!r) return '';
+              const relTipKey = `wheel:relic:${idx}:${id}`;
+              floatingTooltip.register(relTipKey, () => this.makeRelicTooltip(id));
               return `
-                <button type="button" class="relic-pill inspectable" data-inspect-type="relic" data-inspect-id="${id}" style="border-left-color:${r.color}">
-                  <img class="pixel-icon-img" src="${getRelicDataUrl(id)}" alt="" width="26" height="26" />
-                  <div><strong style="color:${r.color}">${r.name}</strong><span>${r.subtitle}</span></div>
+                <button type="button" class="relic-icon-tile inspectable" data-ftip-key="${relTipKey}" data-ftip-touch-inspect="true" style="border-color:${r.color}">
+                  <img class="pixel-icon-img" src="${getRelicDataUrl(id)}" alt="${escapeAttr(r.name)}" width="28" height="28" />
+                  <span style="color:${r.color}">${r.name}</span>
                 </button>`;
             })
             .join('')
@@ -2660,9 +3052,11 @@ export class OverlayUI {
     const heldScrollHtml = p.heldScroll
       ? (() => {
           const sd = SCROLL_DEFINITIONS[p.heldScroll!];
+          const scTipKey = `wheel:scroll:${p.heldScroll}`;
+          floatingTooltip.register(scTipKey, () => this.makeScrollTooltip(p.heldScroll!));
           return `
-            <button type="button" class="held-scroll-pill inspectable" data-inspect-type="scroll" data-inspect-id="${p.heldScroll}" style="border-left-color:${sd.color}">
-              <img class="pixel-icon-img" src="${getScrollDataUrl(p.heldScroll)}" alt="" width="24" height="24" />
+            <button type="button" class="held-scroll-pill inspectable" data-ftip-key="${scTipKey}" data-ftip-touch-inspect="true" style="border-left-color:${sd.color}">
+              <img class="pixel-icon-img" src="${getScrollDataUrl(p.heldScroll)}" alt="" width="22" height="22" />
               <div>
                 <strong style="color:${sd.color}">${sd.name} <kbd>F</kbd></strong>
                 <span>${sd.description}</span>
@@ -2705,7 +3099,7 @@ export class OverlayUI {
 
             <section class="wheel-section">
               <h2>GRAFTED OCULAR RELICS (${p.relicIds.length})</h2>
-              <div class="relic-grid">${relicsHtml}</div>
+              <div class="${p.relicIds.length > 0 ? 'relic-icon-grid' : 'relic-grid'}">${relicsHtml}</div>
             </section>
           </div>`;
 
@@ -2727,7 +3121,7 @@ export class OverlayUI {
               <p class="wheel-sub">${headerPrompt}</p>
             </div>
             <div class="header-btn-group">
-              <button id="wheel-open-codex" type="button" class="rpg-btn">ARCANE GRIMOIRE</button>
+              <button id="wheel-open-codex" type="button" class="rpg-btn">GRIMOIRE</button>
               <form method="dialog">
                 <button type="submit" class="rpg-btn primary" autofocus>RESUME <kbd>TAB</kbd></button>
               </form>
@@ -2737,33 +3131,32 @@ export class OverlayUI {
           <div class="wheel-stage-layout">
             <div class="wheel-left-col">
               <div class="wheel-stage-box">
-                <div class="wheel-stage" style="width:${size}px; height:${size}px;">
-                  <svg class="wheel-svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" aria-hidden="true">
-                    <circle cx="${cx}" cy="${cy}" r="166" fill="none" stroke="#302845" stroke-width="1.5" />
-                    <circle cx="${cx}" cy="${cy}" r="${rad}" fill="none" stroke="#574a73" stroke-width="2" stroke-dasharray="6 6" />
-                    <circle cx="${cx}" cy="${cy}" r="62" fill="none" stroke="#3a3052" stroke-width="1.5" />
-                    ${spokeLines}
-                    ${svgSynArcs}
-                  </svg>
-                  <button type="button" class="wheel-center-core" id="wheel-central-btn" style="border-color:${lens.color}">
-                    <img class="pixel-icon-img" src="${getLensDataUrl(p.centralLens)}" alt="" width="26" height="26" />
-                    <strong style="color:${lens.color}">${lens.name}</strong>
-                    <div class="core-pip-row">${chargePips}</div>
-                    <span class="core-charge">${p.centralCharge}/${p.centralMaxCharge} PIPS &middot; [SPC]</span>
-                  </button>
-                  ${slotButtons}
+                <div class="wheel-stage-scaler">
+                  <div class="wheel-stage" style="width:${size}px; height:${size}px;">
+                    <svg class="wheel-svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" aria-hidden="true">
+                      <circle cx="${cx}" cy="${cy}" r="166" fill="none" stroke="#302845" stroke-width="1.5" />
+                      <circle cx="${cx}" cy="${cy}" r="${rad}" fill="none" stroke="#574a73" stroke-width="2" stroke-dasharray="6 6" />
+                      <circle cx="${cx}" cy="${cy}" r="62" fill="none" stroke="#3a3052" stroke-width="1.5" />
+                      ${spokeLines}
+                      ${svgSynArcs}
+                    </svg>
+                    <button type="button" class="wheel-center-core" id="wheel-central-btn" data-ftip-key="wheel:lens" data-ftip-touch-inspect="true" style="border-color:${lens.color}">
+                      <img class="pixel-icon-img" src="${getLensDataUrl(p.centralLens)}" alt="" width="26" height="26" />
+                      <strong style="color:${lens.color}">${lens.name}</strong>
+                      <div class="core-pip-row">${chargePips}</div>
+                      <span class="core-charge">${p.centralCharge}/${p.centralMaxCharge} PIPS &middot; [SPC]</span>
+                    </button>
+                    ${slotButtons}
+                  </div>
                 </div>
                 <div class="wheel-legend">
                   <span><i class="leg-dot active"></i> Active Link</span>
-                  <span><i class="leg-dot gain"></i> Swap Forms Synergy</span>
-                  ${fusablePairs.length > 0 ? '<span><i class="leg-dot fuse"></i> Fuse Duplicate</span>' : ''}
+                  <span><i class="leg-dot gain"></i> Swap Links</span>
+                  ${fusablePairs.length > 0 ? '<span><i class="leg-dot fuse"></i> Fuse Dup</span>' : ''}
                   <span><i class="leg-dot selected"></i> Selected</span>
                 </div>
+                <div class="wheel-hover-hint">HOVER, FOCUS OR TAP ANY SOCKET, LENS, SYNERGY OR RELIC FOR FLOATING STATS</div>
               </div>
-
-              <aside id="wheel-inspect-card" class="inspect-card rpg-scroll" aria-live="polite">
-                ${defaultInspect}
-              </aside>
             </div>
 
             <div class="wheel-ledger-col">
@@ -2807,18 +3200,15 @@ export class OverlayUI {
           </div>
 
           <div class="modal-control-legend">
-            <span><strong>CLICK / A</strong> SELECT &amp; SWAP OR FUSE DUPLICATES</span>
+            <span><strong>CLICK / A</strong> SWAP OR FUSE</span>
+            <span><strong>HOVER / FOCUS</strong> STATS TOOLTIP</span>
+            <span><strong>Y / &triangle;</strong> TOGGLE TOOLTIP</span>
             <span><strong>LB / RB</strong> SWITCH TAB</span>
             <span><strong>TAB / ESC / B</strong> RESUME</span>
           </div>
         </section>
       </div>
     `;
-
-    const inspectCard = this.wheelDialog.querySelector<HTMLElement>('#wheel-inspect-card');
-    const setInspect = (html: string) => {
-      if (inspectCard) inspectCard.innerHTML = html;
-    };
 
     // Tab switching (stays cleanly inside full-viewport workstation!)
     this.wheelDialog.querySelectorAll<HTMLButtonElement>('[data-wheel-tab]').forEach((tabBtn) => {
@@ -2837,7 +3227,7 @@ export class OverlayUI {
       this.renderWheelContents('[data-wheel-tab="recipes"]');
     });
 
-    // One-click FUSE DUPLICATE buttons (both banner rows and dynamically updated inspect card!)
+    // One-click FUSE DUPLICATE buttons
     const handleFuseClick = (btn: HTMLButtonElement) => {
       const keep = Number(btn.dataset.fuseKeep);
       const consume = Number(btn.dataset.fuseConsume);
@@ -2855,16 +3245,8 @@ export class OverlayUI {
         handleFuseClick(btn);
       });
     });
-    inspectCard?.addEventListener('click', (e) => {
-      const target = e.target as HTMLElement | null;
-      const fuseBtn = target?.closest<HTMLButtonElement>('.wheel-fuse-btn');
-      if (fuseBtn) {
-        e.stopPropagation();
-        handleFuseClick(fuseBtn);
-      }
-    });
 
-    // One-click AUTO-LINK buttons for unlinked owned pairs (stopPropagation prevents bubbling to recipe card)
+    // One-click AUTO-LINK buttons for unlinked owned pairs
     this.wheelDialog.querySelectorAll<HTMLButtonElement>('.auto-link-btn').forEach((btn) => {
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -2879,34 +3261,9 @@ export class OverlayUI {
       });
     });
 
-    // Inspect Central Eye Lens on hover/focus/click
-    const centralBtn = this.wheelDialog.querySelector<HTMLButtonElement>('#wheel-central-btn');
-    const showLens = () => setInspect(this.buildLensInspectHtml(p.centralLens, p.centralCharge));
-    centralBtn?.addEventListener('pointerenter', showLens);
-    centralBtn?.addEventListener('focus', showLens);
-    centralBtn?.addEventListener('click', showLens);
-
-    // Inspect & Swap 8 Eye Sockets
+    // Swap / Fuse 8 Eye Sockets (floating tooltip updates automatically on hover/focus/tap!)
     this.wheelDialog.querySelectorAll<HTMLButtonElement>('.wheel-slot-btn').forEach((btn) => {
       const idx = Number(btn.dataset.slot);
-      const showSlot = () => {
-        const eq = p.slots[idx];
-        if (eq) {
-          setInspect(this.buildEyeInspectHtml(eq.id, eq.tier, idx));
-        } else {
-          setInspect(`
-            <div class="inspect-head">
-              <div>
-                <strong style="color:#b8aed1">EMPTY STALK SOCKET &mdash; STALK ${idx + 1} (${SLOT_NAMES[idx]})</strong>
-                <small>ADJACENT TO STALK ${((idx + 7) % 8) + 1} &amp; STALK ${((idx + 1) % 8) + 1}</small>
-              </div>
-            </div>
-            <p class="inspect-desc">Click an occupied socket, then click here to reposition an Eye Ray and form adjacent Synaptic Synergies.</p>
-          `);
-        }
-      };
-      btn.addEventListener('pointerenter', showSlot);
-      btn.addEventListener('focus', showSlot);
       btn.addEventListener('click', () => {
         if (this.selectedSlot === null) {
           this.selectedSlot = idx;
@@ -2928,45 +3285,6 @@ export class OverlayUI {
           this.renderWheelContents(`[data-slot="${idx}"]`);
         }
       });
-    });
-
-    // Inspect Relics, Scrolls, Active Synergies & Recipes on hover/focus/click
-    this.wheelDialog.querySelectorAll<HTMLElement>('[data-inspect-type]').forEach((el) => {
-      const type = el.dataset.inspectType;
-      const id = el.dataset.inspectId ?? '';
-      const showItem = () => {
-        if (type === 'relic') {
-          setInspect(this.buildRelicInspectHtml(id));
-        } else if (type === 'scroll') {
-          setInspect(this.buildScrollInspectHtml(id as ScrollId));
-        } else if (type === 'synergy') {
-          const rule = SYNERGY_RULES.find((r) => r.id === id);
-          if (!rule) return;
-          const eA = EYE_DEFINITIONS[rule.eyeA];
-          const eB = EYE_DEFINITIONS[rule.eyeB];
-          const isLinked = activeSynIds.has(rule.id);
-          const hasBoth = ownedEyeSlots.has(rule.eyeA) && ownedEyeSlots.has(rule.eyeB);
-          const statusNote = isLinked
-            ? 'ACTIVE ON YOUR WHEEL'
-            : hasBoth
-              ? 'OWNED — PLACE ADJACENT TO ACTIVATE'
-              : 'REQUIRES BOTH EYES ADJACENT';
-          setInspect(`
-            <div class="inspect-head">
-              <img class="pixel-icon-img inspect-icon" src="${getEyeOrbDataUrl(rule.eyeA)}" alt="" width="30" height="30" />
-              <img class="pixel-icon-img inspect-icon" src="${getEyeOrbDataUrl(rule.eyeB)}" alt="" width="30" height="30" />
-              <div>
-                <strong style="color:${rule.color}">${rule.name}</strong>
-                <small>${statusNote} &middot; ${eA.name} + ${eB.name}</small>
-              </div>
-            </div>
-            <p class="inspect-desc">${rule.description}</p>
-          `);
-        }
-      };
-      el.addEventListener('pointerenter', showItem);
-      el.addEventListener('focus', showItem);
-      el.addEventListener('click', showItem);
     });
 
     this.wheelDialog.querySelector<HTMLButtonElement>('#wheel-open-codex')?.addEventListener('click', () => {
@@ -2995,78 +3313,96 @@ export class OverlayUI {
   }
 
   private renderCodexContents(): void {
+    floatingTooltip.clearPrefix('codex:');
+    floatingTooltip.hide();
     let bodyHtml = '';
     const unlockedCount = progression.getUnlockedCount();
     const totalCount = progression.getTotalUnlockCount();
     const allBestiaryEntries = Object.values(ENEMY_ARCHETYPES);
 
     if (this.codexTab === 'eyes') {
-      bodyHtml = `<div class="codex-grid">${ALL_EYE_IDS.map((id) => {
+      bodyHtml = `<div class="grimoire-tile-grid">${ALL_EYE_IDS.map((id) => {
         const d = EYE_DEFINITIONS[id];
         const unlocked = progression.isEyeUnlocked(id);
         const req = !unlocked ? getUnlockForReward('eye', id) : undefined;
+        const tipKey = `codex:eye:${id}`;
+        floatingTooltip.register(tipKey, () =>
+          this.makeEyeTooltip(id, 1, undefined, null, !unlocked ? req?.conditionText ?? 'Secret Achievement' : undefined),
+        );
+        const searchText = `${d.name} ${d.archetype} ${d.description} ${d.lore ?? ''} ${d.tierBonuses.join(' ')} ${req?.conditionText ?? ''}`;
         return `
-          <article class="codex-card ${unlocked ? '' : 'is-locked'}" style="border-color:${unlocked ? d.color : '#473e5c'}">
-            <div class="codex-card-head">
-              <img class="pixel-icon-img" src="${getEyeOrbDataUrl(id)}" alt="${d.name}" width="34" height="34" />
-              <div>
-                <strong style="color:${unlocked ? d.color : '#9b91b0'}">${unlocked ? d.name : `LOCKED: ${d.name}`}</strong>
-                <small>${d.archetype.toUpperCase()} &middot; DMG ${d.baseDamage} &middot; CD ${d.baseCooldown.toFixed(2)}s</small>
-              </div>
-            </div>
-            <p>${unlocked ? d.description : `Unlock: ${req?.conditionText ?? 'Secret Achievement'}`}</p>
-            ${unlocked && d.lore ? `<p class="item-lore-quote">&ldquo;${d.lore}&rdquo;</p>` : ''}
-            <div class="codex-tiers">
-              <span><strong>T2:</strong> ${d.tierBonuses[0]}</span>
-              <span><strong>T3:</strong> ${d.tierBonuses[1]}</span>
-            </div>
-          </article>`;
+          <button
+            type="button"
+            class="grimoire-tile ${unlocked ? '' : 'is-locked'}"
+            data-ftip-key="${tipKey}"
+            data-ftip-touch-inspect="true"
+            data-search-text="${escapeAttr(searchText)}"
+            style="--tile-col:${unlocked ? d.color : '#5a4e73'}"
+          >
+            <span class="gtile-badge">${unlocked ? d.archetype.slice(0, 6).toUpperCase() : 'LOCK'}</span>
+            <img class="pixel-icon-img gtile-icon" src="${getEyeOrbDataUrl(id)}" alt="${escapeAttr(d.name)}" width="36" height="36" />
+            <span class="gtile-name" style="color:${unlocked ? d.color : '#9b91b0'}">${unlocked ? d.name : '???'}</span>
+            <span class="gtile-meta">${unlocked ? `DMG ${d.baseDamage} · ${d.baseCooldown.toFixed(2)}s` : 'LOCKED'}</span>
+          </button>`;
       }).join('')}</div>`;
     } else if (this.codexTab === 'relics') {
-      bodyHtml = `<div class="codex-grid">${RELICS.map((r) => {
+      bodyHtml = `<div class="grimoire-tile-grid">${RELICS.map((r) => {
         const unlocked = progression.isRelicUnlocked(r.id);
         const req = !unlocked ? getUnlockForReward('relic', r.id) : undefined;
+        const tipKey = `codex:relic:${r.id}`;
+        floatingTooltip.register(tipKey, () =>
+          this.makeRelicTooltip(r.id, !unlocked ? req?.conditionText ?? 'Secret Achievement' : undefined),
+        );
+        const tag = !unlocked
+          ? 'LOCK'
+          : r.secretOnly
+            ? 'SECRET'
+            : r.arcadeOnly
+              ? 'ARCADE'
+              : r.isFood
+                ? 'FEAST'
+                : r.pactOnly
+                  ? 'PACT'
+                  : 'GRAFT';
+        const searchText = `${r.name} ${r.subtitle} ${r.lore ?? ''} ${tag} ${req?.conditionText ?? ''}`;
         return `
-          <article class="codex-card ${unlocked ? '' : 'is-locked'}" style="border-color:${unlocked ? r.color : '#473e5c'}">
-            <div class="codex-card-head">
-              <img class="pixel-icon-img" src="${getRelicDataUrl(r.id)}" alt="${r.name}" width="34" height="34" />
-              <div>
-                <strong style="color:${unlocked ? r.color : '#9b91b0'}">${unlocked ? r.name : `LOCKED: ${r.name}`}</strong>
-                <small>${
-                  r.secretOnly
-                    ? 'SECRET BOSS RELIC'
-                    : r.arcadeOnly
-                      ? 'ARCADE PRIZE RELIC'
-                      : r.isFood
-                        ? 'UNDERDARK FEAST (+1 HEART)'
-                        : r.id === 'vault_lord_signet'
-                          ? 'TREASURY VAULT RELIC'
-                          : r.pactOnly
-                            ? 'ELDRITCH PACT RELIC'
-                            : 'OCULAR RELIC'
-                }</small>
-              </div>
-            </div>
-            <p>${unlocked ? r.subtitle : `Unlock: ${req?.conditionText ?? 'Secret Achievement'}`}</p>
-            ${unlocked && r.lore ? `<p class="item-lore-quote">&ldquo;${r.lore}&rdquo;</p>` : ''}
-          </article>`;
+          <button
+            type="button"
+            class="grimoire-tile ${unlocked ? '' : 'is-locked'}"
+            data-ftip-key="${tipKey}"
+            data-ftip-touch-inspect="true"
+            data-search-text="${escapeAttr(searchText)}"
+            style="--tile-col:${unlocked ? r.color : '#5a4e73'}"
+          >
+            <span class="gtile-badge">${tag}</span>
+            <img class="pixel-icon-img gtile-icon" src="${getRelicDataUrl(r.id)}" alt="${escapeAttr(r.name)}" width="36" height="36" />
+            <span class="gtile-name" style="color:${unlocked ? r.color : '#9b91b0'}">${unlocked ? r.name : '???'}</span>
+          </button>`;
       }).join('')}</div>`;
     } else if (this.codexTab === 'synergies') {
-      bodyHtml = `<div class="codex-grid">${SYNERGY_RULES.map((r) => {
+      bodyHtml = `<div class="grimoire-tile-grid synergy-tiles">${SYNERGY_RULES.map((r) => {
         const eA = EYE_DEFINITIONS[r.eyeA];
         const eB = EYE_DEFINITIONS[r.eyeB];
+        const tipKey = `codex:syn:${r.id}`;
+        floatingTooltip.register(tipKey, () => this.makeSynergyTooltip(r.id, null));
+        const searchText = `${r.name} ${eA.name} ${eB.name} ${r.description}`;
         return `
-          <article class="codex-card" style="border-color:${r.color}">
-            <div class="codex-card-head">
-              <img class="pixel-icon-img" src="${getEyeOrbDataUrl(r.eyeA)}" alt="" width="28" height="28" />
-              <img class="pixel-icon-img" src="${getEyeOrbDataUrl(r.eyeB)}" alt="" width="28" height="28" />
-              <div>
-                <strong style="color:${r.color}">${r.name}</strong>
-                <small>${eA.name} + ${eB.name}</small>
-              </div>
+          <button
+            type="button"
+            class="grimoire-tile synergy-tile"
+            data-ftip-key="${tipKey}"
+            data-ftip-touch-inspect="true"
+            data-search-text="${escapeAttr(searchText)}"
+            style="--tile-col:${r.color}"
+          >
+            <div class="gtile-pair-icons">
+              <img class="pixel-icon-img" src="${getEyeOrbDataUrl(r.eyeA)}" alt="" width="26" height="26" />
+              <span class="gtile-plus">+</span>
+              <img class="pixel-icon-img" src="${getEyeOrbDataUrl(r.eyeB)}" alt="" width="26" height="26" />
             </div>
-            <p>${r.description}</p>
-          </article>`;
+            <span class="gtile-name" style="color:${r.color}">${r.name}</span>
+            <span class="gtile-meta">${eA.name.split(' ')[0]} + ${eB.name.split(' ')[0]}</span>
+          </button>`;
       }).join('')}</div>`;
     } else if (this.codexTab === 'lenses') {
       const lensesHtml = (Object.keys(CENTRAL_LENSES) as CentralLensId[])
@@ -3074,45 +3410,58 @@ export class OverlayUI {
           const l = CENTRAL_LENSES[id];
           const unlocked = progression.isLensUnlocked(id);
           const req = !unlocked ? getUnlockForReward('lens', id) : undefined;
+          const tipKey = `codex:lens:${id}`;
+          floatingTooltip.register(tipKey, () =>
+            this.makeLensTooltip(id, undefined, !unlocked ? req?.conditionText ?? 'Secret Achievement' : undefined),
+          );
+          const searchText = `${l.name} ${l.description} ${l.lore ?? ''} lens central eye ${req?.conditionText ?? ''}`;
           return `
-            <article class="codex-card ${unlocked ? '' : 'is-locked'}" style="border-color:${unlocked ? l.color : '#473e5c'}">
-              <div class="codex-card-head">
-                <img class="pixel-icon-img" src="${getLensDataUrl(id)}" alt="${l.name}" width="34" height="34" />
-                <div>
-                  <strong style="color:${unlocked ? l.color : '#9b91b0'}">${unlocked ? l.name : `LOCKED: ${l.name}`}</strong>
-                  <small>CENTRAL EYE &middot; ${l.maxCharge} PIPS &middot; ${l.duration.toFixed(1)}s</small>
-                </div>
-              </div>
-              <p>${unlocked ? l.description : `Unlock: ${req?.conditionText ?? 'Secret Achievement'}`}</p>
-              ${unlocked && l.lore ? `<p class="item-lore-quote">&ldquo;${l.lore}&rdquo;</p>` : ''}
-            </article>`;
+            <button
+              type="button"
+              class="grimoire-tile ${unlocked ? '' : 'is-locked'}"
+              data-ftip-key="${tipKey}"
+              data-ftip-touch-inspect="true"
+              data-search-text="${escapeAttr(searchText)}"
+              style="--tile-col:${unlocked ? l.color : '#5a4e73'}"
+            >
+              <span class="gtile-badge">${unlocked ? `${l.maxCharge} PIPS` : 'LOCK'}</span>
+              <img class="pixel-icon-img gtile-icon" src="${getLensDataUrl(id)}" alt="${escapeAttr(l.name)}" width="36" height="36" />
+              <span class="gtile-name" style="color:${unlocked ? l.color : '#9b91b0'}">${unlocked ? l.name : '???'}</span>
+              <span class="gtile-meta">${unlocked ? `${l.duration.toFixed(1)}s` : 'LOCKED'}</span>
+            </button>`;
         })
         .join('');
       const scrollsHtml = ALL_SCROLL_IDS.map((id) => {
         const sc = SCROLL_DEFINITIONS[id];
         const unlocked = progression.isScrollUnlocked(id);
         const req = !unlocked ? getUnlockForReward('scroll', id) : undefined;
+        const tipKey = `codex:scroll:${id}`;
+        floatingTooltip.register(tipKey, () =>
+          this.makeScrollTooltip(id, !unlocked ? req?.conditionText ?? 'Secret Achievement' : undefined),
+        );
+        const searchText = `${sc.name} ${sc.description} ${sc.isRune ? 'rune' : 'scroll'} ${req?.conditionText ?? ''}`;
         return `
-          <article class="codex-card ${unlocked ? '' : 'is-locked'}" style="border-color:${unlocked ? sc.color : '#473e5c'}">
-            <div class="codex-card-head">
-              <img class="pixel-icon-img" src="${getScrollDataUrl(id)}" alt="${sc.name}" width="32" height="32" />
-              <div>
-                <strong style="color:${unlocked ? sc.color : '#9b91b0'}">${unlocked ? sc.name : `LOCKED: ${sc.name}`}</strong>
-                <small>${sc.isRune ? 'RUNE [F]' : 'SCROLL [F]'}</small>
-              </div>
-            </div>
-            <p>${unlocked ? sc.description : `Unlock: ${req?.conditionText ?? 'Secret Achievement'}`}</p>
-          </article>`;
+          <button
+            type="button"
+            class="grimoire-tile ${unlocked ? '' : 'is-locked'}"
+            data-ftip-key="${tipKey}"
+            data-ftip-touch-inspect="true"
+            data-search-text="${escapeAttr(searchText)}"
+            style="--tile-col:${unlocked ? sc.color : '#5a4e73'}"
+          >
+            <span class="gtile-badge">${unlocked ? (sc.isRune ? 'RUNE' : 'SCROLL') : 'LOCK'}</span>
+            <img class="pixel-icon-img gtile-icon" src="${getScrollDataUrl(id)}" alt="${escapeAttr(sc.name)}" width="34" height="34" />
+            <span class="gtile-name" style="color:${unlocked ? sc.color : '#9b91b0'}">${unlocked ? sc.name : '???'}</span>
+          </button>`;
       }).join('');
       bodyHtml = `
         <h2 class="codex-subhead">CENTRAL EYE LENSES [SPACE / RMB]</h2>
-        <div class="codex-grid">${lensesHtml}</div>
+        <div class="grimoire-tile-grid">${lensesHtml}</div>
         <h2 class="codex-subhead">SCROLLS &amp; RUNES [F]</h2>
-        <div class="codex-grid">${scrollsHtml}</div>
+        <div class="grimoire-tile-grid">${scrollsHtml}</div>
       `;
     } else if (this.codexTab === 'bestiary') {
       const defeatedBosses = new Set(progression.getProfile().bossKindsDefeated);
-      const roman = ['', 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII'];
       const sortedAll = [...allBestiaryEntries].sort((a, b) => {
         const groupOf = (e: typeof a) => (e.isBoss ? 0 : e.isHero ? 2 : e.minFloor >= 99 ? 3 : 1);
         const ga = groupOf(a);
@@ -3143,76 +3492,44 @@ export class OverlayUI {
       const filterBtns: { id: BestiaryFilter; label: string }[] = [
         { id: 'all', label: `ALL (${sortedAll.length})` },
         { id: 'bosses', label: `BOSSES (${bossesList.length})` },
-        { id: 'anchors', label: `GIANT & WEIRD ANCHORS (${anchorsList.length})` },
+        { id: 'anchors', label: `ANCHORS (${anchorsList.length})` },
         { id: 'depths14', label: `TIERS I–IV (${d14List.length})` },
         { id: 'depths58', label: `TIERS V–VIII (${d58List.length})` },
-        { id: 'heroes', label: `HERO PARTIES (${heroesList.length})` },
+        { id: 'heroes', label: `HEROES (${heroesList.length})` },
       ];
 
       const bestiaryCardsHtml = shown
         .map((e) => {
           const roleMeta = BESTIARY_ROLE_META[e.role] ?? BESTIARY_ROLE_META.skirmisher;
           const borderCol = e.isBoss ? '#ff596c' : e.isHero ? '#78b8ff' : roleMeta.color;
-          const isSecretBoss = e.kind === 'boss_aldric' || e.kind === 'boss_xyrath';
-          const depthTag =
-            e.kind === 'boss_aldric'
-              ? "SECRET BOSS · ADVENTURERS' GUILDHALL"
-              : e.kind === 'boss_xyrath'
-                ? 'SECRET BOSS · MIND-FLAYER DEEP'
-                : e.isBoss
-                  ? `BOSS · TIER ${roman[e.minFloor] ?? e.minFloor}`
-                  : e.isHero
-                    ? 'ADVENTURING PARTY HERO'
-                    : e.kind === 'intellect_devourer' || e.kind === 'mind_thrall' || e.kind === 'illithid_arcanist'
-                      ? 'SECRET · MIND-FLAYER DEEP'
-                      : e.kind === 'synapse_node'
-                        ? 'XYRATH SYNAPSE ANCHOR'
-                        : e.kind === 'guild_banner'
-                          ? 'GUILD OATH TOTEM'
-                          : e.kind === 'chest_mimic'
-                            ? 'SPECIAL · AMBUSH MIMIC'
-                            : e.minFloor >= 99
-                              ? 'BOSS CONSTRUCT'
-                              : `TIER ${roman[e.minFloor] ?? e.minFloor}+`;
-          const bossMeta = e.isBoss && !isSecretBoss ? FLOOR_BOSSES[e.minFloor] : null;
-          const secretBossSub =
-            e.kind === 'boss_aldric'
-              ? 'THE EYE-SLAYER · GRAND MASTER OF THE GUILD'
-              : e.kind === 'boss_xyrath'
-                ? 'ELDER BRAIN OF BLACK LOCH'
-                : null;
           const bossSlain = e.isBoss && defeatedBosses.has(e.kind);
-          const traits = [
-            e.flying ? 'FLYING' : 'GROUNDED',
-            e.armored ? 'ARMORED' : '',
-            !e.isBoss && !e.isHero ? `THREAT ${e.threatCost}` : '',
-          ]
-            .filter(Boolean)
-            .join(' · ');
           const sprUrl = getBestiarySpriteDataUrl(e.kind);
+          const tipKey = `codex:bestiary:${e.kind}`;
+          floatingTooltip.register(tipKey, () => this.makeBestiaryTooltip(e, bossSlain));
+          const badge = bossSlain
+            ? '✓ SLAIN'
+            : e.isBoss
+              ? 'BOSS'
+              : e.isHero
+                ? 'HERO'
+                : roleMeta.label.split(' ')[0];
+          const searchText = `${e.name} ${e.kind} ${e.role} ${e.isBoss ? 'boss' : ''} ${e.isHero ? 'hero' : ''} ${roleMeta.tip} tier ${e.minFloor}`;
           return `
-            <article class="codex-card bestiary-card ${e.isBoss ? 'is-boss' : ''}" style="border-color:${borderCol}">
-              <div class="bestiary-sprite-box" style="border-color:${borderCol}">
-                ${sprUrl ? `<img class="pixel-icon-img bestiary-sprite" src="${sprUrl}" alt="${escapeAttr(e.name)}" />` : ''}
+            <button
+              type="button"
+              class="grimoire-tile bestiary-tile ${e.isBoss ? 'is-boss' : ''}"
+              data-ftip-key="${tipKey}"
+              data-ftip-touch-inspect="true"
+              data-search-text="${escapeAttr(searchText)}"
+              style="--tile-col:${borderCol}"
+            >
+              <span class="gtile-badge ${bossSlain ? 'slain' : ''}">${badge}</span>
+              <div class="gtile-sprite-box">
+                ${sprUrl ? `<img class="pixel-icon-img gtile-sprite" src="${sprUrl}" alt="${escapeAttr(e.name)}" />` : ''}
               </div>
-              <div class="bestiary-meta">
-                <div class="bestiary-head-row">
-                  <strong style="color:${borderCol}">${e.name}</strong>
-                  ${
-                    bossSlain
-                      ? '<span class="bestiary-slain-pill">&#10003; SLAIN</span>'
-                      : `<span class="bestiary-role-pill" style="color:${borderCol};border-color:${borderCol}">${isSecretBoss ? 'SECRET BOSS' : e.isBoss ? 'BOSS' : e.isHero ? 'HERO' : roleMeta.label}</span>`
-                  }
-                </div>
-                <div class="bestiary-sub">${depthTag}${bossMeta ? ` &mdash; ${bossMeta.subtitle}` : secretBossSub ? ` &mdash; ${secretBossSub}` : ''}</div>
-                <div class="bestiary-stats">
-                  <span>BASE HP <strong>${e.hp}</strong></span>
-                  <span>SPD <strong>${e.speed}</strong></span>
-                  <span>${traits}</span>
-                </div>
-                <p class="bestiary-tip">${e.isBoss ? 'Multi-phase Spire Guardian with tactical counterplay stances & Hard Mode overdrive.' : e.isHero ? 'Coordinates in a 4-Hero Adventuring Party miniboss encounter.' : roleMeta.tip}</p>
-              </div>
-            </article>`;
+              <span class="gtile-name" style="color:${borderCol}">${e.name}</span>
+              <span class="gtile-meta">HP ${e.hp} · SPD ${e.speed}</span>
+            </button>`;
         })
         .join('');
 
@@ -3229,7 +3546,7 @@ export class OverlayUI {
             )
             .join('')}
         </div>
-        <div class="bestiary-grid">${bestiaryCardsHtml}</div>
+        <div class="grimoire-tile-grid bestiary-tiles">${bestiaryCardsHtml}</div>
       `;
     } else {
       const stats = progression.getProfile().stats;
@@ -3242,8 +3559,8 @@ export class OverlayUI {
 
       const categoryButtons: { id: 'all' | UnlockCategory; label: string }[] = [
         { id: 'all', label: `ALL (${UNLOCK_DEFINITIONS.length})` },
-        { id: 'depths', label: `SPIRE TIERS (${UNLOCK_DEFINITIONS.filter((u) => u.category === 'depths').length})` },
-        { id: 'victories', label: `VICTORIES (${UNLOCK_DEFINITIONS.filter((u) => u.category === 'victories').length})` },
+        { id: 'depths', label: `TIERS (${UNLOCK_DEFINITIONS.filter((u) => u.category === 'depths').length})` },
+        { id: 'victories', label: `WINS (${UNLOCK_DEFINITIONS.filter((u) => u.category === 'victories').length})` },
         { id: 'combat', label: `COMBAT (${UNLOCK_DEFINITIONS.filter((u) => u.category === 'combat').length})` },
         { id: 'mastery', label: `MASTERY (${UNLOCK_DEFINITIONS.filter((u) => u.category === 'mastery').length})` },
         { id: 'secrets', label: `SECRETS (${UNLOCK_DEFINITIONS.filter((u) => u.category === 'secrets').length})` },
@@ -3251,8 +3568,8 @@ export class OverlayUI {
 
       const rewardTypeLabels: Record<string, string> = {
         character: 'BEHOLDER',
-        eye: 'EYE RAY',
-        lens: 'CENTRAL EYE',
+        eye: 'EYE',
+        lens: 'LENS',
         scroll: 'SCROLL',
         relic: 'RELIC',
       };
@@ -3260,43 +3577,41 @@ export class OverlayUI {
       const cardsHtml = filteredDefs
         .map((u) => {
           const isUnlocked = progression.isAchievementUnlocked(u.id);
+          const tipKey = `codex:secret:${u.id}`;
+          floatingTooltip.register(tipKey, () => this.makeSecretTooltip(u, isUnlocked));
+          const searchText = `${u.name} ${u.rewardName} ${u.rewardType} ${u.conditionText} ${u.category}`;
           return `
-            <article class="secret-card ${isUnlocked ? 'unlocked' : 'locked'}" style="--secret-col:${u.color}">
-              <div class="secret-card-top">
-                <span class="secret-type-pill" style="border-color:${u.color};color:${u.color}">${rewardTypeLabels[u.rewardType] ?? u.rewardType.toUpperCase()}</span>
-                <span class="secret-status-pill ${isUnlocked ? 'unlocked' : 'locked'}">${isUnlocked ? '&#9733; UNLOCKED' : 'LOCKED'}</span>
-              </div>
-              <strong class="secret-title">${u.name}</strong>
-              <div class="secret-reward" style="color:${u.color}">${u.rewardName}</div>
-              <p class="secret-cond">${u.conditionText}</p>
-            </article>`;
+            <button
+              type="button"
+              class="grimoire-tile secret-tile ${isUnlocked ? 'unlocked' : 'is-locked'}"
+              data-ftip-key="${tipKey}"
+              data-ftip-touch-inspect="true"
+              data-search-text="${escapeAttr(searchText)}"
+              style="--tile-col:${isUnlocked ? u.color : '#5a4e73'}"
+            >
+              <span class="gtile-badge ${isUnlocked ? 'slain' : ''}">${isUnlocked ? '★' : '🔒'} ${rewardTypeLabels[u.rewardType] ?? u.rewardType.toUpperCase()}</span>
+              <span class="gtile-name" style="color:${isUnlocked ? u.color : '#b7acc9'}">${u.name}</span>
+              <span class="gtile-meta">${u.rewardName}</span>
+            </button>`;
         })
         .join('');
 
       bodyHtml = `
-        <div class="secrets-summary-box">
+        <div class="secrets-summary-box compact">
           <div class="secrets-progress-head">
-            <div>
-              <strong>COMPENDIUM OF SECRETS</strong>
-              <span class="secrets-progress-sub">Accomplish feats across runs to permanently unlock Black Loch Beholders, Eyes, Lenses, Scrolls &amp; Relics.</span>
+            <strong>SECRETS ${unlockedCount}/${totalCount} (${pct}%)</strong>
+            ${sandboxOn ? '<span class="sandbox-active-badge">SANDBOX ON</span>' : ''}
+            <div class="secrets-progress-track inline">
+              <div class="secrets-progress-fill" style="width:${pct}%"></div>
             </div>
-            <div class="secrets-progress-nums">
-              ${sandboxOn ? '<span class="sandbox-active-badge">SANDBOX: ALL UNLOCKED</span>' : ''}
-              <strong>${unlockedCount} / ${totalCount} (${pct}%)</strong>
+            <div class="secrets-mini-stats">
+              <span>RUNS <b>${stats.runsStarted}</b></span>
+              <span>WINS <b>${stats.runsWon}</b></span>
+              <span>MAX <b>T${stats.deepestFloor}</b></span>
+              <span>KILLS <b>${stats.totalKills}</b></span>
+              <span>BOSS <b>${stats.bossesSlain}</b></span>
+              <span>MARKS <b>${progression.getTotalCompletionMarksCount()}</b></span>
             </div>
-          </div>
-          <div class="secrets-progress-track">
-            <div class="secrets-progress-fill" style="width:${pct}%"></div>
-          </div>
-          <div class="secrets-stats-grid">
-            <div><span>RUNS</span><strong>${stats.runsStarted}</strong></div>
-            <div><span>VICTORIES</span><strong>${stats.runsWon}</strong></div>
-            <div><span>HIGHEST TIER</span><strong>TIER ${stats.deepestFloor}</strong></div>
-            <div><span>FOES SLAIN</span><strong>${stats.totalKills}</strong></div>
-            <div><span>BOSSES</span><strong>${stats.bossesSlain}</strong></div>
-            <div><span>HERO PARTIES</span><strong>${stats.heroPartiesSlain}</strong></div>
-            <div><span>NO-HIT BOSS</span><strong>${stats.flawlessBosses}</strong></div>
-            <div><span>MARKS</span><strong>${progression.getTotalCompletionMarksCount()}</strong></div>
           </div>
         </div>
 
@@ -3313,7 +3628,7 @@ export class OverlayUI {
             .join('')}
         </div>
 
-        <div class="secrets-grid">${cardsHtml}</div>
+        <div class="grimoire-tile-grid secret-tiles">${cardsHtml}</div>
       `;
     }
 
@@ -3322,7 +3637,7 @@ export class OverlayUI {
         <header class="dialog-header">
           <div>
             <h1 id="codex-dialog-title">ARCANE GRIMOIRE &amp; COMPENDIUM</h1>
-            <p class="dialog-sub">Complete Illustrated Tome of Eyes, Relics, Synergies, Lenses, Bestiary &amp; Secrets</p>
+            <p class="dialog-sub">Hover, Focus or Tap any tile to inspect full stats, synergies &amp; lore</p>
           </div>
           <form method="dialog">
             <button type="submit" class="rpg-btn" autofocus>CLOSE [ESC]</button>
@@ -3330,10 +3645,10 @@ export class OverlayUI {
         </header>
 
         <nav class="codex-tabs" role="tablist" aria-label="Grimoire Categories">
-          <button type="button" role="tab" aria-selected="${this.codexTab === 'eyes'}" class="codex-tab ${this.codexTab === 'eyes' ? 'active' : ''}" data-tab="eyes">EYE POWERS (${ALL_EYE_IDS.length})</button>
+          <button type="button" role="tab" aria-selected="${this.codexTab === 'eyes'}" class="codex-tab ${this.codexTab === 'eyes' ? 'active' : ''}" data-tab="eyes">EYES (${ALL_EYE_IDS.length})</button>
           <button type="button" role="tab" aria-selected="${this.codexTab === 'relics'}" class="codex-tab ${this.codexTab === 'relics' ? 'active' : ''}" data-tab="relics">RELICS (${RELICS.length})</button>
           <button type="button" role="tab" aria-selected="${this.codexTab === 'synergies'}" class="codex-tab ${this.codexTab === 'synergies' ? 'active' : ''}" data-tab="synergies">SYNERGIES (${SYNERGY_RULES.length})</button>
-          <button type="button" role="tab" aria-selected="${this.codexTab === 'lenses'}" class="codex-tab ${this.codexTab === 'lenses' ? 'active' : ''}" data-tab="lenses">LENSES &amp; SCROLLS (${Object.keys(CENTRAL_LENSES).length}/${ALL_SCROLL_IDS.length})</button>
+          <button type="button" role="tab" aria-selected="${this.codexTab === 'lenses'}" class="codex-tab ${this.codexTab === 'lenses' ? 'active' : ''}" data-tab="lenses">LENSES (${Object.keys(CENTRAL_LENSES).length}/${ALL_SCROLL_IDS.length})</button>
           <button type="button" role="tab" aria-selected="${this.codexTab === 'bestiary'}" class="codex-tab bestiary-tab-btn ${this.codexTab === 'bestiary' ? 'active' : ''}" data-tab="bestiary">BESTIARY (${allBestiaryEntries.length})</button>
           <button type="button" role="tab" aria-selected="${this.codexTab === 'secrets'}" class="codex-tab secrets-tab-btn ${this.codexTab === 'secrets' ? 'active' : ''}" data-tab="secrets">&#9733; SECRETS (${unlockedCount}/${totalCount})</button>
         </nav>
@@ -3356,9 +3671,9 @@ export class OverlayUI {
         <div class="codex-body rpg-scroll">${bodyHtml}</div>
 
         <div class="modal-control-legend">
-          <span><strong>D-PAD / ARROWS</strong> NAVIGATE</span>
+          <span><strong>HOVER / FOCUS / TAP</strong> INSPECT DETAILS</span>
+          <span><strong>Y / &triangle;</strong> TOGGLE TOOLTIP</span>
           <span><strong>LB / RB</strong> SWITCH TAB</span>
-          <span><strong>TYPE IN FILTER</strong> INSTANT SEARCH</span>
           <span><strong>ESC / B</strong> CLOSE</span>
         </div>
       </div>
@@ -3369,10 +3684,11 @@ export class OverlayUI {
     const searchClear = this.codexDialog.querySelector<HTMLButtonElement>('#codex-search-clear');
     const applyCodexSearch = () => {
       const q = this.codexSearchQuery.trim().toLowerCase();
-      const cards = Array.from(this.codexDialog.querySelectorAll<HTMLElement>('.codex-body .codex-card, .codex-body .secret-card'));
+      const cards = Array.from(this.codexDialog.querySelectorAll<HTMLElement>('.codex-body .grimoire-tile'));
       let visible = 0;
       for (const card of cards) {
-        const matched = q.length === 0 || (card.textContent ?? '').toLowerCase().includes(q);
+        const hay = `${card.dataset.searchText ?? ''} ${card.textContent ?? ''}`.toLowerCase();
+        const matched = q.length === 0 || hay.includes(q);
         card.style.display = matched ? '' : 'none';
         if (matched) visible += 1;
       }
@@ -4363,7 +4679,13 @@ export class OverlayUI {
     sound: SoundEngine,
     onComplete: (result: ArcadeGameResult) => { ticketsAwarded: number; rank: string; chuteBonusText: string | null } | void,
     onCloseSave?: () => void,
-    replayOptions?: { costTeeth: number; playsLeft?: () => number; canAffordReplay: () => boolean; onPayReplay: () => boolean },
+    replayOptions?: {
+      costTeeth: number;
+      playsLeft?: () => number;
+      canAffordReplay: () => boolean;
+      onPayReplay: () => boolean;
+      showTouchControls?: boolean;
+    },
   ): void {
     this.openSpecialModal(
       (dlg, close) => mountArcadeCabinetModal(dlg, gameId, sound, onComplete, close, replayOptions),

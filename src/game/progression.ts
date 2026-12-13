@@ -7,6 +7,7 @@ import {
   UnlockRewardType,
 } from '../content/unlocks';
 import { MAX_TREASURY_DONATION, TREASURY_MILESTONES, TreasuryMilestone } from '../content/treasury';
+import { getStorageItem, setStorageItem } from './storageAdapter';
 import { BeholderVariantId, CentralLensId, EnemyKind, EyeId, ScrollId } from './types';
 
 const STORAGE_KEY = 'eye_destroyer_profile_v4';
@@ -151,7 +152,7 @@ class ProgressionManager {
 
   load(): void {
     try {
-      const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(STORAGE_KEY) : null;
+      const raw = getStorageItem(STORAGE_KEY);
       if (!raw) {
         this.profile = createFreshProfile();
         return;
@@ -184,12 +185,8 @@ class ProgressionManager {
   }
 
   save(): void {
-    if (!this.persistEnabled || typeof localStorage === 'undefined') return;
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(this.profile));
-    } catch {
-      // Ignore storage quota / private mode issues gracefully
-    }
+    if (!this.persistEnabled) return;
+    setStorageItem(STORAGE_KEY, JSON.stringify(this.profile));
   }
 
   getProfile(): ProgressionProfile {

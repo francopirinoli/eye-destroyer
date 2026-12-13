@@ -1,6 +1,12 @@
 import { drawPixelText } from '../art/pixelFont';
 import { ARCADE_CABINETS, MAX_TREASURY_DONATION, TREASURY_MILESTONES } from '../content/treasury';
 import { SoundEngine } from '../engine/audio';
+import {
+  clearArcadeTouchBridge,
+  setArcadeTouchAction,
+  setArcadeTouchMove,
+  triggerArcadeTouchRune,
+} from '../engine/gamepadNav';
 import { clamp } from '../engine/math';
 import { SeededRNG } from '../engine/rng';
 import { ArcadeGameResult, startArcadeMinigame } from './arcadeMinigames';
@@ -813,12 +819,46 @@ export function mountArcadeCabinetModal(
   sound: SoundEngine,
   onComplete: (result: ArcadeGameResult) => { ticketsAwarded: number; rank: string; chuteBonusText: string | null } | void,
   onClose: () => void,
-  replayOptions?: { costTeeth: number; playsLeft?: () => number; canAffordReplay: () => boolean; onPayReplay: () => boolean },
+  replayOptions?: {
+    costTeeth: number;
+    playsLeft?: () => number;
+    canAffordReplay: () => boolean;
+    onPayReplay: () => boolean;
+    showTouchControls?: boolean;
+  },
 ): () => void {
   const info = ARCADE_CABINETS[gameId];
   let session: { destroy: () => void } | null = null;
   let finishedAt = 0;
   let lastResult: ArcadeGameResult | null = null;
+  clearArcadeTouchBridge();
+
+  const showTouchDeck =
+    Boolean(replayOptions?.showTouchControls) ||
+    (typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(pointer: coarse)').matches);
+
+  const touchDeckHtml = showTouchDeck
+    ? gameId === 'drow_runes'
+      ? `
+        <div class="arc-touch-deck rune-pads" aria-label="Touch Rune Pads">
+          <button type="button" class="arc-touch-btn rune-0" data-arc-rune="0">RUNE I</button>
+          <button type="button" class="arc-touch-btn rune-1" data-arc-rune="1">RUNE II</button>
+          <button type="button" class="arc-touch-btn rune-2" data-arc-rune="2">RUNE III</button>
+          <button type="button" class="arc-touch-btn rune-3" data-arc-rune="3">RUNE IV</button>
+        </div>`
+      : `
+        <div class="arc-touch-deck" aria-label="Touch Arcade Controls">
+          <div class="arc-dpad">
+            <button type="button" class="arc-touch-btn d-up" data-arc-dir="up" aria-label="Up">&#9650;</button>
+            <button type="button" class="arc-touch-btn d-left" data-arc-dir="left" aria-label="Left">&#9664;</button>
+            <button type="button" class="arc-touch-btn d-right" data-arc-dir="right" aria-label="Right">&#9654;</button>
+            <button type="button" class="arc-touch-btn d-down" data-arc-dir="down" aria-label="Down">&#9660;</button>
+          </div>
+          <button type="button" class="arc-touch-btn arc-action-btn" id="arc-touch-action">ACTION / FIRE</button>
+        </div>`
+    : '';
 
   dlg.innerHTML = `
     <div class="special-modal-shell arcade-crt-shell" style="--sp-col:${info.accentColor}">
@@ -839,6 +879,7 @@ export function mountArcadeCabinetModal(
       <div class="arcade-crt-bezel">
         <canvas id="arcade-crt-canvas" width="240" height="160" class="arcade-crt-canvas"></canvas>
       </div>
+      ${touchDeckHtml}
       <div id="arc-status" class="sp-status-bar">${info.howToPlay}</div>
       <footer class="sp-footer">
         <span class="arc-controls-hint">CONTROLS: <strong>${info.controlsHint}</strong></span>
@@ -937,7 +978,64 @@ export function mountArcadeCabinetModal(
     onClose();
   });
 
+  // Wire Touch Arcade Deck controls (4-way D-Pad / Rune Pads / Action button -> GamepadArcadeReader bridge!)
+  if (showTouchDeck) {
+    const heldDirs = new Set<string>();
+    const syncDir = () => {
+      const mx = (heldDirs.has('right') ? 1 : 0) - (heldDirs.has('left') ? 1 : 0);
+      const my = (heldDirs.has('down') ? 1 : 0) - (heldDirs.has('up') ? 1 : 0);
+      setArcadeTouchMove(mx, my);
+    };
+    dlg.querySelectorAll<HTMLButtonElement>('[data-arc-dir]').forEach((btn) => {
+      const dir = btn.dataset.arcDir ?? '';
+      btn.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        heldDirs.add(dir);
+        btn.classList.add('is-pressed');
+        syncDir();
+      });
+      const release = () => {
+        heldDirs.delete(dir);
+        btn.classList.remove('is-pressed');
+        syncDir();
+      };
+      btn.addEventListener('pointerup', release);
+      btn.addEventListener('pointercancel', release);
+      btn.addEventListener('pointerleave', release);
+    });
+
+    const actBtn = dlg.querySelector<HTMLButtonElement>('#arc-touch-action');
+    if (actBtn) {
+      actBtn.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        actBtn.classList.add('is-pressed');
+        setArcadeTouchAction(true);
+      });
+      const releaseAct = () => {
+        actBtn.classList.remove('is-pressed');
+        setArcadeTouchAction(false);
+      };
+      actBtn.addEventListener('pointerup', releaseAct);
+      actBtn.addEventListener('pointercancel', releaseAct);
+      actBtn.addEventListener('pointerleave', releaseAct);
+    }
+
+    dlg.querySelectorAll<HTMLButtonElement>('[data-arc-rune]').forEach((btn) => {
+      const idx = Number(btn.dataset.arcRune);
+      btn.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        btn.classList.add('is-pressed');
+        if (Number.isInteger(idx)) triggerArcadeTouchRune(idx);
+      });
+      const rel = () => btn.classList.remove('is-pressed');
+      btn.addEventListener('pointerup', rel);
+      btn.addEventListener('pointercancel', rel);
+      btn.addEventListener('pointerleave', rel);
+    });
+  }
+
   return () => {
+    clearArcadeTouchBridge();
     if (session) session.destroy();
     window.removeEventListener('keydown', onKey);
   };

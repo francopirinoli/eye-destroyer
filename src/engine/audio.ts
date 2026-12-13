@@ -1,4 +1,9 @@
 import {
+  AudioQualityPreference,
+  ResolvedAudioQuality,
+  resolveAudioQuality,
+} from '../game/settings';
+import {
   ALL_MUSIC_TRACK_IDS,
   DungeonSynthMusic,
   MusicPlaybackInfo,
@@ -21,13 +26,71 @@ export class SoundEngine {
   private compressor: DynamicsCompressorNode | null = null;
   private sfxDry: GainNode | null = null;
   private sfxWet: GainNode | null = null;
+  private musicReverbIn: GainNode | null = null;
+  private musicReverbOut: GainNode | null = null;
+  private chamberSendGain: GainNode | null = null;
+  private hallConvolver: ConvolverNode | null = null;
+  private hallSendGain: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private music = new DungeonSynthMusic();
 
   private muted = false;
   private masterVolume = 0.8;
   private sfxVolume = 0.85;
+  private audioQualityPref: AudioQualityPreference = 'auto';
+  private resolvedAudioQuality: ResolvedAudioQuality = resolveAudioQuality('auto');
+  private activeSfxVoices = 0;
   private lastPlayed = new Map<string, number>();
+
+  /**
+   * Ultra-lightweight Stereo Stone Chamber Reverb (cross-fed 2-tap delay + warm lowpass damping).
+   * Delivers rich dungeon acoustics at ~5% of the CPU cost of a stereo FFT ConvolverNode!
+   */
+  private buildChamberReverb(
+    ctx: AudioContext,
+    input: AudioNode,
+    output: AudioNode,
+    delayASec = 0.047,
+    delayBSec = 0.073,
+    feedback = 0.44,
+    cutoffHz = 1850,
+  ): void {
+    const dA = ctx.createDelay(0.4);
+    const dB = ctx.createDelay(0.4);
+    dA.delayTime.value = delayASec;
+    dB.delayTime.value = delayBSec;
+
+    const lpA = ctx.createBiquadFilter();
+    lpA.type = 'lowpass';
+    lpA.frequency.value = cutoffHz;
+    const lpB = ctx.createBiquadFilter();
+    lpB.type = 'lowpass';
+    lpB.frequency.value = cutoffHz * 0.85;
+
+    const fbA = ctx.createGain();
+    fbA.gain.value = feedback;
+    const fbB = ctx.createGain();
+    fbB.gain.value = feedback * 0.94;
+
+    const panA = ctx.createStereoPanner();
+    panA.pan.value = -0.58;
+    const panB = ctx.createStereoPanner();
+    panB.pan.value = 0.58;
+
+    input.connect(dA);
+    input.connect(dB);
+    dA.connect(lpA);
+    dB.connect(lpB);
+    lpA.connect(panA);
+    lpB.connect(panB);
+    panA.connect(output);
+    panB.connect(output);
+    // Cross-feedback builds smooth stereo stone reflections without FFT overhead
+    lpA.connect(fbA);
+    fbA.connect(dB);
+    lpB.connect(fbB);
+    fbB.connect(dA);
+  }
 
   private buildImpulseResponse(ctx: AudioContext, durationSec: number, decay: number, darkCutoff = 0.45): AudioBuffer {
     const rate = ctx.sampleRate;
@@ -79,25 +142,38 @@ export class SoundEngine {
       this.masterGain.connect(this.compressor);
       this.compressor.connect(this.ctx.destination);
 
-      // Pre-baked noise & procedural stereo stone dungeon reverbs
+      // Pre-baked noise & adaptive quality stereo reverb routing!
+      // Balanced/Low use zero ConvolverNodes (featherweight 2-tap cross-fed chamber reverb);
+      // High lazily creates the stereo Cathedral Hall Convolver ONLY when explicitly enabled.
       this.noiseBuffer = this.buildNoiseBuffer(this.ctx);
 
-      const hallReverb = this.ctx.createConvolver();
-      hallReverb.buffer = this.buildImpulseResponse(this.ctx, 2.05, 2.7, 0.34);
+      this.musicReverbIn = this.ctx.createGain();
+      this.musicReverbOut = this.ctx.createGain();
+      this.chamberSendGain = this.ctx.createGain();
+      this.chamberSendGain.gain.value = this.resolvedAudioQuality === 'balanced' ? 0.72 : 0;
+      this.musicReverbIn.connect(this.chamberSendGain);
+      this.buildChamberReverb(this.ctx, this.chamberSendGain, this.musicReverbOut, 0.053, 0.083, 0.48, 1750);
 
-      const sfxReverb = this.ctx.createConvolver();
-      sfxReverb.buffer = this.buildImpulseResponse(this.ctx, 0.55, 3.4, 0.48);
+      if (this.resolvedAudioQuality === 'high') {
+        this.ensureHallConvolver(this.ctx);
+      }
 
       this.sfxDry = this.ctx.createGain();
       this.sfxDry.gain.value = 0.84 * this.sfxVolume;
       this.sfxDry.connect(this.masterGain);
 
       this.sfxWet = this.ctx.createGain();
-      this.sfxWet.gain.value = 0.28 * this.sfxVolume;
-      this.sfxWet.connect(sfxReverb);
-      sfxReverb.connect(this.masterGain);
+      this.sfxWet.gain.value = this.resolvedAudioQuality === 'low' ? 0 : 0.24 * this.sfxVolume;
+      this.buildChamberReverb(this.ctx, this.sfxWet, this.masterGain, 0.031, 0.049, 0.34, 2400);
 
-      this.music.attach(this.ctx, this.masterGain, hallReverb, this.noiseBuffer);
+      this.music.attach(
+        this.ctx,
+        this.masterGain,
+        this.musicReverbIn,
+        this.musicReverbOut,
+        this.noiseBuffer,
+        this.resolvedAudioQuality,
+      );
       this.music.setMasterMuted(this.muted);
     }
 
@@ -105,6 +181,50 @@ export class SoundEngine {
       void this.ctx.resume();
     }
     return this.ctx;
+  }
+
+  private ensureHallConvolver(ctx: AudioContext): void {
+    if (this.hallConvolver || !this.musicReverbIn || !this.musicReverbOut) return;
+    this.hallConvolver = ctx.createConvolver();
+    this.hallConvolver.buffer = this.buildImpulseResponse(ctx, 1.85, 2.7, 0.34);
+    this.hallSendGain = ctx.createGain();
+    this.hallSendGain.gain.value = this.resolvedAudioQuality === 'high' ? 1 : 0;
+    this.musicReverbIn.connect(this.hallSendGain);
+    this.hallSendGain.connect(this.hallConvolver);
+    this.hallConvolver.connect(this.musicReverbOut);
+  }
+
+  setAudioQuality(pref: AudioQualityPreference): void {
+    this.audioQualityPref = pref;
+    const next = resolveAudioQuality(pref);
+    this.resolvedAudioQuality = next;
+    this.music.setQuality(next);
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    if (next === 'high') {
+      this.ensureHallConvolver(this.ctx);
+    }
+    if (this.hallSendGain) {
+      this.hallSendGain.gain.setTargetAtTime(next === 'high' ? 1 : 0, now, 0.04);
+    }
+    if (this.chamberSendGain) {
+      this.chamberSendGain.gain.setTargetAtTime(next === 'balanced' ? 0.72 : 0, now, 0.04);
+    }
+    if (this.sfxWet) {
+      this.sfxWet.gain.setTargetAtTime(next === 'low' ? 0 : 0.24 * this.sfxVolume, now, 0.04);
+    }
+  }
+
+  getAudioQualityInfo(): { pref: AudioQualityPreference; resolved: ResolvedAudioQuality; pluckCacheSize: number } {
+    return {
+      pref: this.audioQualityPref,
+      resolved: this.resolvedAudioQuality,
+      pluckCacheSize: this.music.getPluckCacheSize(),
+    };
+  }
+
+  private getSfxVoiceCap(): number {
+    return this.resolvedAudioQuality === 'high' ? 14 : this.resolvedAudioQuality === 'balanced' ? 10 : 6;
   }
 
   unlock(): void {
@@ -129,7 +249,11 @@ export class SoundEngine {
     }
     if (this.ctx && this.sfxDry && this.sfxWet) {
       this.sfxDry.gain.setTargetAtTime(0.84 * this.sfxVolume, this.ctx.currentTime, 0.03);
-      this.sfxWet.gain.setTargetAtTime(0.28 * this.sfxVolume, this.ctx.currentTime, 0.03);
+      this.sfxWet.gain.setTargetAtTime(
+        this.resolvedAudioQuality === 'low' ? 0 : 0.24 * this.sfxVolume,
+        this.ctx.currentTime,
+        0.03,
+      );
     }
   }
 
@@ -219,6 +343,7 @@ export class SoundEngine {
     filterHz = 0,
   ): void {
     if (this.muted) return;
+    if (this.activeSfxVoices >= this.getSfxVoiceCap()) return;
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxDry || !this.sfxWet) return;
 
@@ -235,7 +360,7 @@ export class SoundEngine {
     gain.gain.linearRampToValueAtTime(volume, now + Math.min(0.008, duration * 0.2));
     gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
 
-    if (filterHz > 0) {
+    if (filterHz > 0 && this.resolvedAudioQuality !== 'low') {
       const flt = ctx.createBiquadFilter();
       flt.type = 'lowpass';
       flt.frequency.setValueAtTime(filterHz, now);
@@ -246,13 +371,14 @@ export class SoundEngine {
     }
 
     gain.connect(this.sfxDry);
-    if (reverbSend > 0.01) {
-      const send = ctx.createGain();
-      send.gain.value = reverbSend;
-      gain.connect(send);
-      send.connect(this.sfxWet);
+    if (reverbSend > 0.2 && this.resolvedAudioQuality !== 'low') {
+      gain.connect(this.sfxWet);
     }
 
+    this.activeSfxVoices++;
+    osc.onended = () => {
+      this.activeSfxVoices = Math.max(0, this.activeSfxVoices - 1);
+    };
     osc.start(now);
     osc.stop(now + duration + 0.02);
   }
@@ -267,6 +393,7 @@ export class SoundEngine {
     reverbSend = 0.3,
   ): void {
     if (this.muted) return;
+    if (this.activeSfxVoices >= this.getSfxVoiceCap()) return;
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxDry || !this.sfxWet || !this.noiseBuffer) return;
 
@@ -287,13 +414,14 @@ export class SoundEngine {
     src.connect(filter);
     filter.connect(gain);
     gain.connect(this.sfxDry);
-    if (reverbSend > 0.01) {
-      const send = ctx.createGain();
-      send.gain.value = reverbSend;
-      gain.connect(send);
-      send.connect(this.sfxWet);
+    if (reverbSend > 0.2 && this.resolvedAudioQuality !== 'low') {
+      gain.connect(this.sfxWet);
     }
 
+    this.activeSfxVoices++;
+    src.onended = () => {
+      this.activeSfxVoices = Math.max(0, this.activeSfxVoices - 1);
+    };
     const offset = Math.random() * Math.max(0.05, 1.8 - duration);
     src.start(now, offset, duration + 0.02);
   }

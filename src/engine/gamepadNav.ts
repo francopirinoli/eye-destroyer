@@ -1,4 +1,5 @@
 import { applyRadialDeadzone, getActiveStandardGamepad, VirtualGamepadSnapshot } from './input';
+import { floatingTooltip } from '../game/floatingTooltip';
 
 export interface GamepadArcadeSample {
   connected: boolean;
@@ -12,9 +13,41 @@ export interface GamepadArcadeSample {
   confirmJustPressed: boolean;
 }
 
+/** Shared virtual touch deck state merged seamlessly into GamepadArcadeReader for all 6 Sunken Arcade games. */
+const arcadeTouchBridge = {
+  moveX: 0,
+  moveY: 0,
+  actionHeld: false,
+  queuedRune: null as number | null,
+  queuedConfirm: false,
+};
+
+export function setArcadeTouchMove(mx: number, my: number): void {
+  arcadeTouchBridge.moveX = mx;
+  arcadeTouchBridge.moveY = my;
+}
+
+export function setArcadeTouchAction(held: boolean): void {
+  arcadeTouchBridge.actionHeld = held;
+  if (held) arcadeTouchBridge.queuedConfirm = true;
+}
+
+export function triggerArcadeTouchRune(runeIdx: number): void {
+  arcadeTouchBridge.queuedRune = runeIdx;
+  arcadeTouchBridge.queuedConfirm = true;
+}
+
+export function clearArcadeTouchBridge(): void {
+  arcadeTouchBridge.moveX = 0;
+  arcadeTouchBridge.moveY = 0;
+  arcadeTouchBridge.actionHeld = false;
+  arcadeTouchBridge.queuedRune = null;
+  arcadeTouchBridge.queuedConfirm = false;
+}
+
 /**
  * Lightweight stateful poller for Sunken Arcade 240x160 CRT minigames so all 6 retro games
- * play seamlessly with a connected gamepad alongside keyboard & mouse.
+ * play seamlessly with a connected gamepad OR mobile touch arcade deck alongside keyboard & mouse.
  */
 export class GamepadArcadeReader {
   private prevAction = false;
@@ -23,7 +56,14 @@ export class GamepadArcadeReader {
 
   sample(): GamepadArcadeSample {
     const pad = getActiveStandardGamepad();
-    if (!pad) {
+    const touchHasInput =
+      arcadeTouchBridge.moveX !== 0 ||
+      arcadeTouchBridge.moveY !== 0 ||
+      arcadeTouchBridge.actionHeld ||
+      arcadeTouchBridge.queuedRune !== null ||
+      arcadeTouchBridge.queuedConfirm;
+
+    if (!pad && !touchHasInput) {
       this.prevAction = false;
       this.prevBtns = [false, false, false, false];
       this.prevDpad = [false, false, false, false];
@@ -38,33 +78,56 @@ export class GamepadArcadeReader {
       };
     }
 
-    const ls = applyRadialDeadzone(pad.axes[0] ?? 0, pad.axes[1] ?? 0, 0.22);
-    let moveX = ls.x;
-    let moveY = ls.y;
-    const dUp = Boolean(pad.buttons[12]?.pressed);
-    const dDn = Boolean(pad.buttons[13]?.pressed);
-    const dLt = Boolean(pad.buttons[14]?.pressed);
-    const dRt = Boolean(pad.buttons[15]?.pressed);
-    if (dLt) moveX = -1;
-    if (dRt) moveX = 1;
-    if (dUp) moveY = -1;
-    if (dDn) moveY = 1;
+    let moveX = 0;
+    let moveY = 0;
+    let b0 = false;
+    let b1 = false;
+    let b2 = false;
+    let b3 = false;
+    let rt = false;
+    let dUp = false;
+    let dDn = false;
+    let dLt = false;
+    let dRt = false;
 
-    const b0 = Boolean(pad.buttons[0]?.pressed);
-    const b1 = Boolean(pad.buttons[1]?.pressed);
-    const b2 = Boolean(pad.buttons[2]?.pressed);
-    const b3 = Boolean(pad.buttons[3]?.pressed);
-    const rt = Boolean(pad.buttons[7]?.pressed || (pad.buttons[7]?.value ?? 0) > 0.35);
+    if (pad) {
+      const ls = applyRadialDeadzone(pad.axes[0] ?? 0, pad.axes[1] ?? 0, 0.22);
+      moveX = ls.x;
+      moveY = ls.y;
+      dUp = Boolean(pad.buttons[12]?.pressed);
+      dDn = Boolean(pad.buttons[13]?.pressed);
+      dLt = Boolean(pad.buttons[14]?.pressed);
+      dRt = Boolean(pad.buttons[15]?.pressed);
+      if (dLt) moveX = -1;
+      if (dRt) moveX = 1;
+      if (dUp) moveY = -1;
+      if (dDn) moveY = 1;
 
-    const actionHeld = b0 || rt;
+      b0 = Boolean(pad.buttons[0]?.pressed);
+      b1 = Boolean(pad.buttons[1]?.pressed);
+      b2 = Boolean(pad.buttons[2]?.pressed);
+      b3 = Boolean(pad.buttons[3]?.pressed);
+      rt = Boolean(pad.buttons[7]?.pressed || (pad.buttons[7]?.value ?? 0) > 0.35);
+    }
+
+    if (arcadeTouchBridge.moveX !== 0 || arcadeTouchBridge.moveY !== 0) {
+      moveX = arcadeTouchBridge.moveX;
+      moveY = arcadeTouchBridge.moveY;
+    }
+
+    const actionHeld = b0 || rt || arcadeTouchBridge.actionHeld;
     const actionJustPressed = actionHeld && !this.prevAction;
-    const confirmJustPressed = b0 && !this.prevBtns[0];
+    const confirmJustPressed = (b0 && !this.prevBtns[0]) || arcadeTouchBridge.queuedConfirm;
+    arcadeTouchBridge.queuedConfirm = false;
 
-    let runeJustPressed: number | null = null;
-    if ((b2 && !this.prevBtns[2]) || (dLt && !this.prevDpad[2])) runeJustPressed = 0;
-    else if ((b3 && !this.prevBtns[3]) || (dUp && !this.prevDpad[0])) runeJustPressed = 1;
-    else if ((b1 && !this.prevBtns[1]) || (dRt && !this.prevDpad[3])) runeJustPressed = 2;
-    else if ((b0 && !this.prevBtns[0]) || (dDn && !this.prevDpad[1])) runeJustPressed = 3;
+    let runeJustPressed: number | null = arcadeTouchBridge.queuedRune;
+    arcadeTouchBridge.queuedRune = null;
+    if (runeJustPressed === null && pad) {
+      if ((b2 && !this.prevBtns[2]) || (dLt && !this.prevDpad[2])) runeJustPressed = 0;
+      else if ((b3 && !this.prevBtns[3]) || (dUp && !this.prevDpad[0])) runeJustPressed = 1;
+      else if ((b1 && !this.prevBtns[1]) || (dRt && !this.prevDpad[3])) runeJustPressed = 2;
+      else if ((b0 && !this.prevBtns[0]) || (dDn && !this.prevDpad[1])) runeJustPressed = 3;
+    }
 
     this.prevAction = actionHeld;
     this.prevBtns = [b0, b1, b2, b3];
@@ -95,6 +158,7 @@ type NavDir = 'up' | 'down' | 'left' | 'right';
 export class GamepadUINavigator {
   private prevA = false;
   private prevB = false;
+  private prevY = false;
   private prevLB = false;
   private prevRB = false;
   private prevStart = false;
@@ -140,11 +204,20 @@ export class GamepadUINavigator {
     }
     el.focus({ preventScroll: true });
     el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    if (
+      !floatingTooltip.isGamepadSuppressed() &&
+      (el.hasAttribute('data-ftip-key') || el.hasAttribute('data-ftip-title'))
+    ) {
+      floatingTooltip.showForElement(el, false);
+    } else if (!el.closest('[data-ftip-key], [data-ftip-title]')) {
+      floatingTooltip.hide();
+    }
   }
 
   reset(): void {
     this.prevA = false;
     this.prevB = false;
+    this.prevY = false;
     this.prevLB = false;
     this.prevRB = false;
     this.prevStart = false;
@@ -187,7 +260,8 @@ export class GamepadUINavigator {
       focusables.find((el) => el.classList.contains('variant-crest') && el.classList.contains('active')) ??
       focusables.find((el) => el.classList.contains('options-tab-btn') && el.classList.contains('active')) ??
       focusables.find((el) => el.classList.contains('codex-tab') && el.classList.contains('active')) ??
-      focusables.find((el) => el.classList.contains('wheel-slot')) ??
+      focusables.find((el) => el.classList.contains('wheel-slot-btn')) ??
+      focusables.find((el) => el.classList.contains('grimoire-tile')) ??
       focusables.find((el) => el.classList.contains('primary')) ??
       focusables[0];
     return preferred ?? focusables[0];
@@ -385,6 +459,7 @@ export class GamepadUINavigator {
         // Track edges silently so reopening a menu doesn't fire stale clicks
         this.prevA = Boolean(pad.buttons[0]?.pressed);
         this.prevB = Boolean(pad.buttons[1]?.pressed);
+        this.prevY = Boolean(pad.buttons[3]?.pressed);
         this.prevLB = Boolean(pad.buttons[4]?.pressed);
         this.prevRB = Boolean(pad.buttons[5]?.pressed);
         this.prevStart = Boolean(pad.buttons[9]?.pressed);
@@ -425,9 +500,15 @@ export class GamepadUINavigator {
 
     const aDown = Boolean(pad.buttons[0]?.pressed);
     const bDown = Boolean(pad.buttons[1]?.pressed);
+    const yDown = Boolean(pad.buttons[3]?.pressed);
     const lbDown = Boolean(pad.buttons[4]?.pressed);
     const rbDown = Boolean(pad.buttons[5]?.pressed);
     const startDown = Boolean(pad.buttons[9]?.pressed);
+
+    if (yDown && !this.prevY) {
+      floatingTooltip.toggleGamepadSuppress();
+      onMoveSfx();
+    }
 
     if (aDown && !this.prevA) {
       const focusables = this.getFocusables(container);
@@ -468,6 +549,7 @@ export class GamepadUINavigator {
 
     this.prevA = aDown;
     this.prevB = bDown;
+    this.prevY = yDown;
     this.prevLB = lbDown;
     this.prevRB = rbDown;
     this.prevStart = startDown;

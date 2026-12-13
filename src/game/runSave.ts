@@ -2,6 +2,7 @@ import { evaluateSynergies } from '../content/eyes';
 import { VARIANT_BY_ID } from '../content/variants';
 import { SeededRNG } from '../engine/rng';
 import { LootPoolState, promoteBarrelsInRoom } from './dungeon';
+import { getStorageItem, removeStorageItem, setStorageItem } from './storageAdapter';
 import {
   BeholderVariantId,
   CentralLensId,
@@ -344,20 +345,17 @@ export function deserializeActiveRun(raw: SerializedRunSave | null | undefined):
 }
 
 export function saveActiveRun(state: ActiveRunSnapshot): boolean {
-  if (typeof localStorage === 'undefined') return false;
   try {
     const payload = serializeActiveRun(state);
-    localStorage.setItem(ACTIVE_RUN_SAVE_KEY, JSON.stringify(payload));
-    return true;
+    return setStorageItem(ACTIVE_RUN_SAVE_KEY, JSON.stringify(payload));
   } catch {
     return false;
   }
 }
 
 export function getSavedRunSummary(): SavedRunSummary | null {
-  if (typeof localStorage === 'undefined') return null;
   try {
-    const str = localStorage.getItem(ACTIVE_RUN_SAVE_KEY);
+    const str = getStorageItem(ACTIVE_RUN_SAVE_KEY);
     if (!str) return null;
     const parsed = JSON.parse(str) as Partial<SerializedRunSave>;
     if (!parsed || parsed.version !== SAVE_VERSION || !parsed.summary) return null;
@@ -369,9 +367,8 @@ export function getSavedRunSummary(): SavedRunSummary | null {
 }
 
 export function loadActiveRun(): RestoredRunState | null {
-  if (typeof localStorage === 'undefined') return null;
   try {
-    const str = localStorage.getItem(ACTIVE_RUN_SAVE_KEY);
+    const str = getStorageItem(ACTIVE_RUN_SAVE_KEY);
     if (!str) return null;
     const parsed = JSON.parse(str) as SerializedRunSave;
     const restored = deserializeActiveRun(parsed);
@@ -387,10 +384,5 @@ export function loadActiveRun(): RestoredRunState | null {
 }
 
 export function clearActiveRunSave(): void {
-  if (typeof localStorage === 'undefined') return;
-  try {
-    localStorage.removeItem(ACTIVE_RUN_SAVE_KEY);
-  } catch {
-    // ignore storage restriction
-  }
+  removeStorageItem(ACTIVE_RUN_SAVE_KEY);
 }

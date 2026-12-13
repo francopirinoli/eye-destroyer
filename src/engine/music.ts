@@ -2,6 +2,7 @@
 // Supports multi-section 1-2 minute seamlessly looping compositions (DarkFantasySynth + tape warmth)
 // while keeping legacy placeholder loops active for tracks not yet overhauled.
 
+import { ResolvedAudioQuality } from '../game/settings';
 import { createTapeWarmthCurve, DarkFantasySynth } from './music/synth';
 import { BOSS_TRACK } from './music/tracks/bossTrack';
 import { FINAL_BOSS_TRACK } from './music/tracks/finalBossTrack';
@@ -606,6 +607,8 @@ export class DungeonSynthMusic {
   private lastScheduledStep = 0;
   private nextStepTime = 0;
   private schedulerHandle: number | null = null;
+  private schedulerWorker: Worker | null = null;
+  private quality: ResolvedAudioQuality = 'balanced';
 
   // Dynamic adaptive layers!
   private combatIntensity = 0; // 0 = calm exploration, 1 = fierce combat
@@ -617,12 +620,15 @@ export class DungeonSynthMusic {
   attach(
     ctx: AudioContext,
     masterDest: AudioNode,
-    hallReverb: ConvolverNode,
+    reverbInput: AudioNode,
+    reverbOutput: AudioNode,
     noiseBuffer: AudioBuffer,
+    quality: ResolvedAudioQuality = 'balanced',
   ): void {
     if (this.ctx === ctx) return;
     this.ctx = ctx;
     this.noiseBuffer = noiseBuffer;
+    this.quality = quality;
 
     this.musicGain = ctx.createGain();
     this.musicGain.gain.value = this.enabled && !this.masterMuted ? 0.62 * this.volumeScale : 0;
@@ -634,23 +640,45 @@ export class DungeonSynthMusic {
 
     this.tapeWarmth = ctx.createWaveShaper();
     this.tapeWarmth.curve = createTapeWarmthCurve();
-    this.tapeWarmth.oversample = '2x';
+    // Avoid 2x FIR oversampling cost on balanced/low tiers (zero audible loss in dungeon mix!)
+    this.tapeWarmth.oversample = quality === 'high' ? '2x' : 'none';
 
     this.dryBus = ctx.createGain();
-    this.dryBus.gain.value = 0.76;
+    this.dryBus.gain.value = quality === 'low' ? 0.88 : 0.76;
 
     this.wetBus = ctx.createGain();
-    this.wetBus.gain.value = 0.56;
+    this.wetBus.gain.value = quality === 'low' ? 0.0001 : 0.56;
 
     this.dryBus.connect(this.tapeWarmth);
-    this.wetBus.connect(hallReverb);
-    hallReverb.connect(this.tapeWarmth);
+    this.wetBus.connect(reverbInput);
+    reverbOutput.connect(this.tapeWarmth);
     this.tapeWarmth.connect(this.busFilter);
     this.busFilter.connect(this.musicGain);
     this.musicGain.connect(masterDest);
 
-    this.synth = new DarkFantasySynth(ctx, this.dryBus, this.wetBus, noiseBuffer);
+    this.synth = new DarkFantasySynth(ctx, this.dryBus, this.wetBus, noiseBuffer, quality);
     this.startScheduler();
+  }
+
+  setQuality(quality: ResolvedAudioQuality): void {
+    this.quality = quality;
+    if (this.tapeWarmth) {
+      this.tapeWarmth.oversample = quality === 'high' ? '2x' : 'none';
+    }
+    if (this.ctx && this.dryBus && this.wetBus) {
+      const now = this.ctx.currentTime;
+      this.dryBus.gain.setTargetAtTime(quality === 'low' ? 0.88 : 0.76, now, 0.04);
+      this.wetBus.gain.setTargetAtTime(quality === 'low' ? 0.0001 : 0.56, now, 0.04);
+    }
+    this.synth?.setQuality(quality);
+  }
+
+  getQuality(): ResolvedAudioQuality {
+    return this.quality;
+  }
+
+  getPluckCacheSize(): number {
+    return this.synth?.getPluckCacheSize() ?? 0;
   }
 
   private startScheduler(): void {
@@ -659,8 +687,28 @@ export class DungeonSynthMusic {
     this.nextStepTime = this.ctx.currentTime + 0.08;
     if (this.schedulerHandle !== null) {
       window.clearInterval(this.schedulerHandle);
+      this.schedulerHandle = null;
     }
-    this.schedulerHandle = window.setInterval(() => this.tick(), 30);
+    if (this.schedulerWorker) {
+      this.schedulerWorker.terminate();
+      this.schedulerWorker = null;
+    }
+    // Drive the audio lookahead clock from a tiny off-main-thread Web Worker so heavy frames or
+    // browser timer throttling NEVER starve note scheduling and cause music skipping!
+    try {
+      if (typeof Worker !== 'undefined' && typeof Blob !== 'undefined' && typeof URL !== 'undefined') {
+        const blob = new Blob(['setInterval(() => postMessage(0), 40);'], { type: 'application/javascript' });
+        const url = URL.createObjectURL(blob);
+        const worker = new Worker(url);
+        URL.revokeObjectURL(url);
+        worker.onmessage = () => this.tick();
+        this.schedulerWorker = worker;
+        return;
+      }
+    } catch {
+      // Fall back cleanly to standard window interval if sandboxed CSP blocks Blob workers
+    }
+    this.schedulerHandle = window.setInterval(() => this.tick(), 40);
   }
 
   getTrackId(): MusicTrackId {
@@ -853,11 +901,12 @@ export class DungeonSynthMusic {
 
     const now = this.ctx.currentTime;
     // Recover cleanly if tab was backgrounded
-    if (this.nextStepTime < now - 0.25) {
-      this.nextStepTime = now + 0.05;
+    if (this.nextStepTime < now - 0.35) {
+      this.nextStepTime = now + 0.06;
     }
 
-    const lookAhead = 0.14;
+    // Generous 0.30s hardware audio lookahead absorbs main-thread frame spikes cleanly on low-end devices!
+    const lookAhead = 0.3;
     const composed = COMPOSED_TRACKS[this.trackId];
 
     if (composed && this.synth) {

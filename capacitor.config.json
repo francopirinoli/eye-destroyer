@@ -1,0 +1,12 @@
+{
+  "appId": "com.beholdr.eyedestroyer",
+  "appName": "Eye Destroyer",
+  "webDir": "dist",
+  "backgroundColor": "#08050f",
+  "android": {
+    "allowMixedContent": false,
+    "captureInput": true,
+    "webContentsDebuggingEnabled": false,
+    "backgroundColor": "#08050f"
+  }
+}

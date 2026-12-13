@@ -39,8 +39,8 @@ function spawnMatriarchOozelings(ctx: CombatContext, boss: Enemy): void {
     const oozeling = spawnEnemy('slime', ox, oy, 2, 'none', ctx.rng);
     oozeling.isOozeling = true;
     oozeling.name = 'Matriarch Oozeling';
-    oozeling.hp = 52;
-    oozeling.maxHp = 52;
+    oozeling.hp = 70;
+    oozeling.maxHp = 70;
     oozeling.radius = 7;
     oozeling.speed = 54;
     oozeling.spawnTimer = 0.4;
@@ -60,8 +60,8 @@ function spawnMalakorOculusDrone(ctx: CombatContext, boss: Enemy): void {
   const ox = clamp(boss.x + 56, ROOM_OFFSET_X + 32, ROOM_OFFSET_X + ROOM_INNER_W - 32);
   const oy = clamp(boss.y - 26, ROOM_OFFSET_Y + 32, ROOM_OFFSET_Y + ROOM_INNER_H - 32);
   const drone = spawnEnemy('oculus_drone', ox, oy, 3, 'none', ctx.rng);
-  drone.hp = 85;
-  drone.maxHp = 85;
+  drone.hp = 145;
+  drone.maxHp = 145;
   drone.spawnTimer = 0.45;
   ctx.room.enemies.push(drone);
   const bs = boss.bossState;
@@ -98,8 +98,8 @@ function ensureVeloraMirrors(ctx: CombatContext, boss: Enemy, desiredCount: numb
   for (let i = 0; i < toSpawn; i++) {
     const [mx, my] = spots[(existing.length + i) % spots.length];
     const m = spawnEnemy('ice_mirror', mx, my, 5, 'none', ctx.rng);
-    m.hp = 68;
-    m.maxHp = 68;
+    m.hp = 125;
+    m.maxHp = 125;
     m.spawnTimer = 0.4;
     ctx.room.enemies.push(m);
     existing.push(m);
@@ -125,8 +125,8 @@ function ensureXylosStalks(ctx: CombatContext, boss: Enemy, desiredCount: number
   for (let i = 0; i < toSpawn; i++) {
     const [sx, sy] = spots[(existing.length + i + Math.floor(boss.animTimer)) % spots.length];
     const stalk = spawnEnemy('spore_stalk', sx, sy, 6, 'none', ctx.rng);
-    stalk.hp = 105;
-    stalk.maxHp = 105;
+    stalk.hp = 195;
+    stalk.maxHp = 195;
     stalk.spawnTimer = 0.45;
     ctx.room.enemies.push(stalk);
     existing.push(stalk);
@@ -149,8 +149,8 @@ function spawnXylosHusks(ctx: CombatContext, boss: Enemy): void {
     const hx = clamp(boss.x + side * 62, ROOM_OFFSET_X + 34, ROOM_OFFSET_X + ROOM_INNER_W - 34);
     const hy = clamp(boss.y + (i === 0 ? -34 : 34), ROOM_OFFSET_Y + 34, ROOM_OFFSET_Y + ROOM_INNER_H - 34);
     const husk = spawnEnemy('spore_husk', hx, hy, 6, 'none', ctx.rng);
-    husk.hp = 95;
-    husk.maxHp = 95;
+    husk.hp = 185;
+    husk.maxHp = 185;
     husk.spawnTimer = 0.45;
     ctx.room.enemies.push(husk);
     ctx.particles.spawnShockwave(hx, hy, 24, '#a3ff57', 0.25);
@@ -175,8 +175,8 @@ function ensureAstraeosStarNodes(ctx: CombatContext, boss: Enemy, desiredCount: 
     const spot = spots.find(([sx, sy]) => !existing.some((n) => dist(n.x, n.y, sx, sy) < 35)) ?? spots[i % spots.length];
     const [nx, ny] = spot;
     const node = spawnEnemy('star_node', nx, ny, 7, 'none', ctx.rng);
-    node.hp = 86;
-    node.maxHp = 86;
+    node.hp = 160;
+    node.maxHp = 160;
     node.spawnTimer = 0.4;
     ctx.room.enemies.push(node);
     existing.push(node);
@@ -198,8 +198,8 @@ function ensureXanathosImperialNodes(ctx: CombatContext, boss: Enemy, desiredCou
     const nx = clamp(boss.x + side * 66, ROOM_OFFSET_X + 34, ROOM_OFFSET_X + ROOM_INNER_W - 34);
     const ny = clamp(boss.y + (side > 0 ? -32 : 32), ROOM_OFFSET_Y + 34, ROOM_OFFSET_Y + ROOM_INNER_H - 34);
     const node = spawnEnemy('imperial_node', nx, ny, 8, 'none', ctx.rng);
-    node.hp = 92;
-    node.maxHp = 92;
+    node.hp = 180;
+    node.maxHp = 180;
     node.spawnTimer = 0.4;
     ctx.room.enemies.push(node);
     existing.push(node);
@@ -343,6 +343,83 @@ export function updateBossAI(
       showBanner(ctx, 'PHASE III: DEATH TYRANT UNSHACKLED', 'SHIELD SHED — PURE BERSERK FURY!', '#c88aff', 2.8);
       return;
     }
+  }
+
+  // v5.0 Phase 2: Tick brief tactical invulnerability & handle universal Phase-Gate Invulnerability Shift!
+  if ((bs.invulnTimer ?? 0) > 0) {
+    bs.invulnTimer = Math.max(0, (bs.invulnTimer ?? 0) - dt);
+  }
+  if ((bs.phaseShiftTimer ?? 0) > 0) {
+    bs.phaseShiftTimer = Math.max(0, (bs.phaseShiftTimer ?? 0) - dt);
+    const cx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
+    const cy = ROOM_OFFSET_Y + ROOM_INNER_H / 2;
+    const toCenter = angleBetween(b.x, b.y, cx, cy);
+    const dCenter = dist(b.x, b.y, cx, cy);
+    if (dCenter > 16) {
+      b.vx = Math.cos(toCenter) * Math.min(85, dCenter * 1.8);
+      b.vy = Math.sin(toCenter) * Math.min(85, dCenter * 1.8);
+    } else {
+      b.vx *= 0.8;
+      b.vy *= 0.8;
+    }
+    if (Math.random() < 0.45) {
+      ctx.particles.spawnBurst(b.x, b.y, 2, '#ffe89c', 20, 75, 0.14, 0.3, 2);
+    }
+    if (bs.phaseShiftTimer <= 0) {
+      bs.action = 'idle';
+      b.attackCooldown = 0.45;
+      // Immediately re-engage each boss's signature defensive mechanic after Phase Shift!
+      if (b.kind === 'boss_ossuary') {
+        bs.shieldTimer = 3.2;
+        b.shieldActive = true;
+        bs.guardKind = 'frontal';
+        bs.guardAngle = toPlayerAng;
+        bs.guardHalfAngle = 1.1;
+        bs.guardMitigation = 0.25;
+        bs.guardLabel = 'BONE BULWARK';
+        bs.guardColor = '#f5ebd6';
+      } else if (b.kind === 'boss_matriarch') {
+        spawnMatriarchOozelings(ctx, b);
+      } else if (b.kind === 'boss_malakor') {
+        spawnMalakorOculusDrone(ctx, b);
+      } else if (b.kind === 'boss_ignis') {
+        bs.guardKind = 'all';
+        bs.guardMitigation = 0.22;
+        bs.guardLabel = 'SEALED FURNACE';
+        bs.guardColor = '#ff8533';
+        bs.shieldTimer = 2.6;
+        ctx.room.lavaVentTimer = Math.min(ctx.room.lavaVentTimer, 0.7);
+      } else if (b.kind === 'boss_velora') {
+        ensureVeloraMirrors(ctx, b, 3);
+        bs.guardKind = 'all';
+        bs.guardMitigation = 0.22;
+        bs.guardLabel = 'REFRACTION VEIL';
+        bs.guardColor = '#80f5ff';
+      } else if (b.kind === 'boss_xylos') {
+        ensureXylosStalks(ctx, b, 2);
+        bs.guardKind = 'all';
+        bs.guardMitigation = 0.25;
+        bs.guardLabel = 'IRONBARK SHELL';
+        bs.guardColor = '#a3ff57';
+      } else if (b.kind === 'boss_astraeos') {
+        ensureAstraeosStarNodes(ctx, b, 4);
+        bs.guardKind = 'all';
+        bs.guardMitigation = 0.24;
+        bs.guardLabel = 'ASTRAL SHIELD';
+        bs.guardColor = '#ffe382';
+      } else if (b.kind === 'boss_xanathos' && b.phase < 3) {
+        ensureXanathosImperialNodes(ctx, b, 2);
+      } else if (b.kind === 'boss_aldric') {
+        bs.guardKind = 'frontal';
+        bs.guardAngle = toPlayerAng;
+        bs.guardHalfAngle = 1.15;
+        bs.guardMitigation = 0.2;
+        bs.guardLabel = 'MIRRORED AEGIS';
+        bs.guardColor = '#7ac4ff';
+      }
+      ctx.particles.spawnShockwave(b.x, b.y, 76, '#ffe066', 0.34);
+    }
+    return;
   }
 
   // Handle Xanathos Phase 3 Awakening pause
@@ -841,6 +918,7 @@ export function updateBossAI(
         ctx.particles.spawnShockwave(b.x, b.y, 38, '#5ce1ff', 0.28);
         b.x = bs.targetX;
         b.y = bs.targetY;
+        bs.invulnTimer = Math.max(bs.invulnTimer ?? 0, 0.55);
         ctx.particles.spawnShockwave(b.x, b.y, 48, '#5ce1ff', 0.3);
         ctx.sound.playCentralEye();
         for (let k = 0; k < 12; k++) {
@@ -1244,6 +1322,7 @@ export function updateBossAI(
         bs.action = 'blizzard_spiral';
         bs.actionTimer = 1.65;
         bs.maxActionTimer = 1.65;
+        bs.invulnTimer = Math.max(bs.invulnTimer ?? 0, 0.55);
         bs.laserSweepDir = ctx.rng.chance(0.5) ? 1 : -1;
         bs.laserAngle = toPlayerAng;
         ctx.sound.playBossTelegraph('charge');
@@ -1553,6 +1632,9 @@ export function updateBossAI(
       b.vy += (cy - b.y) * Math.min(1, dt * 3.5);
       bs.actionTimer -= dt;
       const prog = 1 - clamp(bs.actionTimer / Math.max(0.01, bs.maxActionTimer), 0, 1);
+      if (prog < 0.08 && (bs.invulnTimer ?? 0) <= 0) {
+        bs.invulnTimer = 0.75;
+      }
       const pulling = prog < 0.5;
       const angToBoss = angleBetween(ctx.player.x, ctx.player.y, b.x, b.y);
       const force = pulling ? 175 : -185;

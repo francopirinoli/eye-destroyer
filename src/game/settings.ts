@@ -1,3 +1,5 @@
+import { getStorageItem, setStorageItem } from './storageAdapter';
+
 export type BindableAction =
   | 'moveUp'
   | 'moveDown'
@@ -35,7 +37,36 @@ export type GamepadBindings = Record<GamepadAction, number>;
 export type GamepadAimMode = 'auto_fire' | 'trigger_fire';
 export type GamepadGlyphPreference = 'auto' | 'xbox' | 'playstation' | 'nintendo';
 export type GamepadGlyphFamily = 'xbox' | 'playstation' | 'nintendo';
-export type ActiveInputDevice = 'kbm' | 'gamepad';
+export type ActiveInputDevice = 'kbm' | 'gamepad' | 'touch';
+export type TouchControlsMode = 'auto' | 'on' | 'off';
+export type AudioQualityPreference = 'auto' | 'high' | 'balanced' | 'low';
+export type ResolvedAudioQuality = 'high' | 'balanced' | 'low';
+export type GraphicsQualityPreference = 'auto' | 'high' | 'performance';
+export type ResolvedGraphicsQuality = 'high' | 'performance';
+
+export function detectLowPowerDevice(): { cores: number; isTouchPrimary: boolean } {
+  const cores = typeof navigator !== 'undefined' && navigator.hardwareConcurrency ? navigator.hardwareConcurrency : 4;
+  const isTouchPrimary =
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(pointer: coarse)').matches;
+  return { cores, isTouchPrimary };
+}
+
+export function resolveAudioQuality(pref: AudioQualityPreference): ResolvedAudioQuality {
+  if (pref !== 'auto') return pref;
+  const { cores, isTouchPrimary } = detectLowPowerDevice();
+  if (cores <= 2) return 'low';
+  if (isTouchPrimary || cores <= 6) return 'balanced';
+  return 'balanced';
+}
+
+export function resolveGraphicsQuality(pref: GraphicsQualityPreference): ResolvedGraphicsQuality {
+  if (pref !== 'auto') return pref;
+  const { cores, isTouchPrimary } = detectLowPowerDevice();
+  if (isTouchPrimary || cores <= 4) return 'performance';
+  return 'high';
+}
 
 export interface GamepadSettings {
   enabled: boolean;
@@ -44,6 +75,12 @@ export interface GamepadSettings {
   glyphStyle: GamepadGlyphPreference;
   vibration: boolean;
   bindings: GamepadBindings;
+}
+
+export interface TouchSettings {
+  mode: TouchControlsMode;
+  opacity: number; // 35..100 (percentage)
+  scale: number; // 80..130 (percentage)
 }
 
 export interface GameSettings {
@@ -56,8 +93,11 @@ export interface GameSettings {
   crtScanlines: boolean;
   hostileOutlines: boolean;
   playerShotOpacity: number; // 45..100
+  audioQuality: AudioQualityPreference;
+  graphicsQuality: GraphicsQualityPreference;
   keybinds: KeyBindings;
   gamepad: GamepadSettings;
+  touch: TouchSettings;
 }
 
 export const BINDABLE_ACTION_META: { id: BindableAction; label: string; group: 'movement' | 'combat' | 'menus' }[] = [
@@ -134,6 +174,12 @@ export const DEFAULT_GAMEPAD_SETTINGS: GamepadSettings = {
   bindings: { ...DEFAULT_GAMEPAD_BINDINGS },
 };
 
+export const DEFAULT_TOUCH_SETTINGS: TouchSettings = {
+  mode: 'auto',
+  opacity: 72,
+  scale: 100,
+};
+
 export const DEFAULT_SETTINGS: GameSettings = {
   masterVolume: 80,
   musicVolume: 75,
@@ -144,8 +190,11 @@ export const DEFAULT_SETTINGS: GameSettings = {
   crtScanlines: false,
   hostileOutlines: true,
   playerShotOpacity: 78,
+  audioQuality: 'auto',
+  graphicsQuality: 'auto',
   keybinds: cloneKeybinds(DEFAULT_KEYBINDS),
   gamepad: cloneGamepadSettings(DEFAULT_GAMEPAD_SETTINGS),
+  touch: { ...DEFAULT_TOUCH_SETTINGS },
 };
 
 export function cloneKeybinds(kb: KeyBindings): KeyBindings {
@@ -168,11 +217,21 @@ export function cloneGamepadSettings(gp: GamepadSettings): GamepadSettings {
   };
 }
 
+export function cloneTouchSettings(t?: TouchSettings): TouchSettings {
+  if (!t) return { ...DEFAULT_TOUCH_SETTINGS };
+  return {
+    mode: t.mode,
+    opacity: t.opacity,
+    scale: t.scale,
+  };
+}
+
 export function cloneSettings(s: GameSettings): GameSettings {
   return {
     ...s,
     keybinds: cloneKeybinds(s.keybinds),
     gamepad: cloneGamepadSettings(s.gamepad),
+    touch: cloneTouchSettings(s.touch),
   };
 }
 
@@ -411,6 +470,20 @@ export function buildControlPrompts(
   activeDevice: ActiveInputDevice,
   detectedFamily: GamepadGlyphFamily,
 ): ControlPrompts {
+  if (activeDevice === 'touch') {
+    return {
+      device: 'touch',
+      dash: 'DASH',
+      centralEye: 'EYE',
+      bomb: 'BOMB',
+      scroll: 'SCROLL',
+      interact: 'TAP',
+      wheel: 'WHEEL',
+      pause: 'PAUSE',
+      mute: 'MUTE',
+      music: 'BGM',
+    };
+  }
   const family = resolveGlyphFamily(settings.gamepad.glyphStyle, detectedFamily);
   if (activeDevice === 'gamepad' && settings.gamepad.enabled) {
     const gb = settings.gamepad.bindings;
@@ -446,7 +519,7 @@ const STORAGE_KEY = 'eye_destroyer_settings_v1';
 
 export function loadSettings(): GameSettings {
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
+    const raw = getStorageItem(STORAGE_KEY);
     if (!raw) return cloneSettings(DEFAULT_SETTINGS);
     const parsed = JSON.parse(raw) as Partial<GameSettings>;
 
@@ -488,6 +561,19 @@ export function loadSettings(): GameSettings {
       hostileOutlines:
         typeof parsed.hostileOutlines === 'boolean' ? parsed.hostileOutlines : DEFAULT_SETTINGS.hostileOutlines,
       playerShotOpacity: clampInt(parsed.playerShotOpacity, 45, 100, DEFAULT_SETTINGS.playerShotOpacity),
+      audioQuality:
+        parsed.audioQuality === 'high' ||
+        parsed.audioQuality === 'balanced' ||
+        parsed.audioQuality === 'low' ||
+        parsed.audioQuality === 'auto'
+          ? parsed.audioQuality
+          : DEFAULT_SETTINGS.audioQuality,
+      graphicsQuality:
+        parsed.graphicsQuality === 'high' ||
+        parsed.graphicsQuality === 'performance' ||
+        parsed.graphicsQuality === 'auto'
+          ? parsed.graphicsQuality
+          : DEFAULT_SETTINGS.graphicsQuality,
       keybinds,
       gamepad: {
         enabled: typeof gpRaw?.enabled === 'boolean' ? gpRaw.enabled : DEFAULT_GAMEPAD_SETTINGS.enabled,
@@ -506,6 +592,14 @@ export function loadSettings(): GameSettings {
         vibration: typeof gpRaw?.vibration === 'boolean' ? gpRaw.vibration : DEFAULT_GAMEPAD_SETTINGS.vibration,
         bindings: gpBindings,
       },
+      touch: {
+        mode:
+          parsed.touch?.mode === 'on' || parsed.touch?.mode === 'off' || parsed.touch?.mode === 'auto'
+            ? parsed.touch.mode
+            : DEFAULT_TOUCH_SETTINGS.mode,
+        opacity: clampInt(parsed.touch?.opacity, 35, 100, DEFAULT_TOUCH_SETTINGS.opacity),
+        scale: clampInt(parsed.touch?.scale, 80, 130, DEFAULT_TOUCH_SETTINGS.scale),
+      },
     };
   } catch {
     return cloneSettings(DEFAULT_SETTINGS);
@@ -513,11 +607,7 @@ export function loadSettings(): GameSettings {
 }
 
 export function saveSettings(settings: GameSettings): void {
-  try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
-  } catch {
-    // Ignore storage quota / private browsing errors
-  }
+  setStorageItem(STORAGE_KEY, JSON.stringify(settings));
 }
 
 function clampInt(val: unknown, min: number, max: number, fallback: number): number {

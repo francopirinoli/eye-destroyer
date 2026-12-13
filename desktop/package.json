@@ -1,0 +1,39 @@
+{
+  "name": "eye-destroyer-desktop",
+  "version": "5.0.0",
+  "description": "Eye Destroyer — Native PC Desktop Wrapper (itch.io Windows & Linux)",
+  "main": "main.cjs",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "dist:win": "electron-builder --win zip portable",
+    "dist:linux": "electron-builder --linux AppImage tar.gz"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.beholdr.eyedestroyer",
+    "productName": "Eye Destroyer",
+    "directories": {
+      "output": "../release/desktop"
+    },
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      {
+        "from": "../dist",
+        "to": "dist",
+        "filter": ["**/*"]
+      }
+    ],
+    "win": {
+      "target": ["zip", "portable"]
+    },
+    "linux": {
+      "category": "Game",
+      "target": ["AppImage", "tar.gz"]
+    }
+  }
+}

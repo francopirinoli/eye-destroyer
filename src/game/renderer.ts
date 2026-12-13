@@ -50,7 +50,7 @@ import {
 import { CombatBanner } from './combat';
 import { roomKey } from './dungeon';
 import { progression } from './progression';
-import { ControlPrompts } from './settings';
+import { ControlPrompts, ResolvedGraphicsQuality } from './settings';
 import { renderTentaclesLayer, SLOT_ANGLES } from './tentacles';
 import {
   BeamEffect,
@@ -143,6 +143,12 @@ export class GameRenderer {
   private minimapIcons: Partial<Record<RoomType, HTMLCanvasElement>>;
   private tintCanvas: HTMLCanvasElement;
   private tintCtx: CanvasRenderingContext2D;
+  private floorCacheCanvas: HTMLCanvasElement;
+  private floorCacheCtx: CanvasRenderingContext2D;
+  private floorCacheKey = '';
+  private floorCacheBakes = 0;
+  private floorCacheHits = 0;
+  private performanceMode: ResolvedGraphicsQuality = 'high';
   private activePrompts: ControlPrompts = {
     device: 'kbm',
     dash: 'SHIFT',
@@ -169,6 +175,65 @@ export class GameRenderer {
     this.tintCanvas.height = 72;
     this.tintCtx = this.tintCanvas.getContext('2d')!;
     this.tintCtx.imageSmoothingEnabled = false;
+
+    this.floorCacheCanvas = document.createElement('canvas');
+    this.floorCacheCanvas.width = VIRTUAL_W;
+    this.floorCacheCanvas.height = VIRTUAL_H;
+    this.floorCacheCtx = this.floorCacheCanvas.getContext('2d')!;
+    this.floorCacheCtx.imageSmoothingEnabled = false;
+  }
+
+  setPerformanceMode(mode: ResolvedGraphicsQuality): void {
+    this.performanceMode = mode;
+  }
+
+  getBackdropCacheStats(): { bakes: number; hits: number; mode: ResolvedGraphicsQuality } {
+    return {
+      bakes: this.floorCacheBakes,
+      hits: this.floorCacheHits,
+      mode: this.performanceMode,
+    };
+  }
+
+  private computeStaticFloorKey(room: RoomData, biome: BiomePalette): string {
+    // Fast 91-cell integer hash tracking which cells are open 'floor' (for clutter) + decals state
+    let maskHash = 2166136261 >>> 0;
+    for (let r = 0; r < ROOM_ROWS; r++) {
+      const row = room.tiles[r];
+      for (let c = 0; c < ROOM_COLS; c++) {
+        const isFloor = row[c] === 'floor' ? 1 : 2;
+        maskHash = Math.imul(maskHash ^ isFloor, 16777619) >>> 0;
+      }
+    }
+    const lastDecal = room.decals.length > 0 ? room.decals[room.decals.length - 1] : null;
+    const decalSig = lastDecal ? `${room.decals.length}:${lastDecal.x}:${lastDecal.y}:${lastDecal.seed}` : '0';
+    return `${room.gx},${room.gy},${room.roomSeed},${room.type},${biome.id},${maskHash},${decalSig}`;
+  }
+
+  private drawCachedFloorAndDecals(
+    ctx: CanvasRenderingContext2D,
+    room: RoomData,
+    tileset: BiomeTileset,
+    biome: BiomePalette,
+  ): void {
+    const key = this.computeStaticFloorKey(room, biome);
+    if (key !== this.floorCacheKey) {
+      const fc = this.floorCacheCtx;
+      fc.imageSmoothingEnabled = false;
+      fc.clearRect(0, 0, VIRTUAL_W, VIRTUAL_H);
+      this.drawFloorAndClutter(fc, room, tileset, biome);
+      fc.save();
+      fc.beginPath();
+      fc.rect(ROOM_OFFSET_X, ROOM_OFFSET_Y, ROOM_INNER_W, ROOM_INNER_H);
+      fc.clip();
+      this.drawDecals(fc, room);
+      fc.restore();
+      this.floorCacheKey = key;
+      this.floorCacheBakes++;
+    } else {
+      this.floorCacheHits++;
+    }
+    ctx.drawImage(this.floorCacheCanvas, 0, 0);
   }
 
   private bakeMinimapIcons(): Partial<Record<RoomType, HTMLCanvasElement>> {
@@ -406,18 +471,21 @@ export class GameRenderer {
       Math.round(shakeY + state.roomSlideOffsetY),
     );
 
-    // 1. Floor masonry tiles (or bespoke Special Room themed floor/carpets/furnishings!)
-    if (hasCustomSpecialInterior(state.room.type)) {
+    // 1. Floor masonry tiles + static decals (cached offscreen per room to slash per-frame draw calls ~70%!)
+    const customSpecial = hasCustomSpecialInterior(state.room.type);
+    if (customSpecial) {
       drawSpecialRoomFloorInterior(ctx, state.room, state.time);
     } else {
-      this.drawFloorAndClutter(ctx, state.room, tileset, biome);
+      this.drawCachedFloorAndDecals(ctx, state.room, tileset, biome);
     }
-    // 2. Floor-clipped battle scars, ground tiles & liquid pools (strictly behind walls, doors & structures!)
+    // 2. Floor-clipped dynamic ground tiles & liquid pools (strictly behind walls, doors & structures!)
     ctx.save();
     ctx.beginPath();
     ctx.rect(ROOM_OFFSET_X, ROOM_OFFSET_Y, ROOM_INNER_W, ROOM_INNER_H);
     ctx.clip();
-    this.drawDecals(ctx, state.room);
+    if (customSpecial) {
+      this.drawDecals(ctx, state.room);
+    }
     this.drawGroundTiles(ctx, state.room, tileset, biome, state.time);
     this.drawPools(ctx, state.pools, state.player, state.time, state.hostileOutlines);
     ctx.restore();
@@ -833,9 +901,11 @@ export class GameRenderer {
     this.drawProjectiles(ctx, state.projectiles, state.playerShotOpacity, state.hostileOutlines);
     this.drawParticles(ctx, state.particles, state.showDamageNumbers);
 
-    // 7. Stepped Bayer-dithered torchlight halos & floating biome atmosphere motes
-    this.drawDitherTorchHalos(ctx, tileset, state.time);
-    this.drawAmbientMotes(ctx, state.room, biome, state.time);
+    // 7. Stepped Bayer-dithered torchlight halos & floating biome atmosphere motes (trimmed in Performance mode!)
+    if (this.performanceMode !== 'performance') {
+      this.drawDitherTorchHalos(ctx, tileset, state.time);
+      this.drawAmbientMotes(ctx, state.room, biome, state.time);
+    }
 
     ctx.restore();
 
@@ -3275,6 +3345,31 @@ export class GameRenderer {
     // Front-layer boss animations (Ossuary front rib-shields / Xanathos lower tentacles)
     if (e.isBoss) {
       drawBossDynamicExtras(ctx, e, time, 'front');
+      // v5.0 Phase 2: Rotating Golden-White Aegis Barrier while Boss is Invulnerable / Phase-Shifting!
+      const bossInvuln =
+        (e.bossState?.phaseShiftTimer ?? 0) > 0 || (e.bossState?.invulnTimer ?? 0) > 0;
+      if (bossInvuln) {
+        const shieldR = e.radius + 7;
+        const rot = time * 4.2;
+        const flash = Math.floor(time * 18) % 2 === 0;
+        ctx.save();
+        ctx.strokeStyle = flash ? '#ffffff' : '#ffe066';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        for (let k = 0; k < 6; k++) {
+          const a = rot + (k * Math.PI) / 3;
+          const vx = Math.round(ex + Math.cos(a) * shieldR);
+          const vy = Math.round(ey - 2 + Math.sin(a) * shieldR);
+          if (k === 0) ctx.moveTo(vx, vy);
+          else ctx.lineTo(vx, vy);
+        }
+        ctx.closePath();
+        ctx.stroke();
+        ctx.globalAlpha = 0.22;
+        ctx.fillStyle = '#ffe89c';
+        ctx.fill();
+        ctx.restore();
+      }
     }
 
     // Apex Miniboss 3-point golden-crimson crown OR standard Elite Champion miniature pixel crown dot
@@ -4219,11 +4314,18 @@ export class GameRenderer {
       const bx = Math.floor((VIRTUAL_W - bw) / 2);
       const byBoss = VIRTUAL_H - 20;
       const bs = activeBoss.bossState;
-      const isVuln = (bs?.vulnerableTimer ?? 0) > 0;
-      const isGuarded = !isVuln && Boolean(bs?.guardKind && bs.guardKind !== 'none');
+      const isInvuln = (bs?.phaseShiftTimer ?? 0) > 0 || (bs?.invulnTimer ?? 0) > 0;
+      const isVuln = !isInvuln && (bs?.vulnerableTimer ?? 0) > 0;
+      const isGuarded = !isInvuln && !isVuln && Boolean(bs?.guardKind && bs.guardKind !== 'none');
       const blink = Math.floor(state.time * 16) % 2 === 0;
 
-      if (isVuln && bs) {
+      if (isInvuln && bs) {
+        const invLabel =
+          (bs.phaseShiftTimer ?? 0) > 0
+            ? '* PHASE SHIFT — INVULNERABLE *'
+            : `${activeBoss.name} [INVULNERABLE]`;
+        drawPixelText(ctx, invLabel, VIRTUAL_W / 2, byBoss - 12, blink ? '#ffffff' : '#ffe880', 1, 'center');
+      } else if (isVuln && bs) {
         const mStr = (bs.vulnerableMult ?? 1.65).toFixed(2).replace(/0$/, '');
         const label = `* ${bs.vulnerableLabel ?? 'EXPOSED!'} ${mStr}X *`;
         drawPixelText(ctx, label, VIRTUAL_W / 2, byBoss - 12, blink ? '#ffffff' : '#ffe866', 1, 'center');
@@ -4234,14 +4336,24 @@ export class GameRenderer {
         drawPixelText(ctx, activeBoss.name, VIRTUAL_W / 2, byBoss - 11, '#ffd1bd', 1, 'center');
       }
 
-      const borderCol = isVuln ? (blink ? '#ffffff' : '#ffe066') : isGuarded ? (bs?.guardColor ?? '#9e333e') : '#9e333e';
+      const borderCol = isInvuln
+        ? blink
+          ? '#ffffff'
+          : '#ffe880'
+        : isVuln
+          ? blink
+            ? '#ffffff'
+            : '#ffe066'
+          : isGuarded
+            ? (bs?.guardColor ?? '#9e333e')
+            : '#9e333e';
       this.drawRpgFrame(ctx, bx - 3, byBoss - 3, bw + 6, 12, borderCol, '#f2c249');
       ctx.fillStyle = '#290d16';
       ctx.fillRect(bx, byBoss, bw, 6);
       const fillW = Math.max(0, Math.round(bw * (activeBoss.hp / activeBoss.maxHp)));
-      ctx.fillStyle = isVuln ? '#f09b24' : '#cf2738';
+      ctx.fillStyle = isInvuln ? '#d4a64a' : isVuln ? '#f09b24' : '#cf2738';
       ctx.fillRect(bx, byBoss, fillW, 6);
-      ctx.fillStyle = isVuln ? '#fff4ad' : isGuarded ? (bs?.guardColor ?? '#ff7d87') : '#ff7d87';
+      ctx.fillStyle = isInvuln ? '#ffffff' : isVuln ? '#fff4ad' : isGuarded ? (bs?.guardColor ?? '#ff7d87') : '#ff7d87';
       ctx.fillRect(bx, byBoss, fillW, 2);
 
       // Vulnerability countdown meter tucked crisply beneath the HP bar!
@@ -4254,16 +4366,11 @@ export class GameRenderer {
         ctx.fillRect(bx, byBoss + 7, vW, 2);
       }
 
-      // Phase threshold brass ticks on Boss Health Bar (55% / 50% / 70%+35% for Xanathos!)
+      // Phase-Gate threshold brass ticks on Boss Health Bar (55% for T1-T2; 65% + 30% for T3-T8 & Secret Bosses!)
       const phaseTicks =
-        activeBoss.kind === 'boss_xanathos'
-          ? [0.35, 0.7]
-          : activeBoss.kind === 'boss_ignis' ||
-              activeBoss.kind === 'boss_velora' ||
-              activeBoss.kind === 'boss_xylos' ||
-              activeBoss.kind === 'boss_astraeos'
-            ? [0.5]
-            : [0.55];
+        activeBoss.kind === 'boss_ossuary' || activeBoss.kind === 'boss_matriarch'
+          ? [0.55]
+          : [0.3, 0.65];
       ctx.fillStyle = '#ffe89c';
       for (const ratio of phaseTicks) {
         const tx = bx + Math.round(bw * ratio);

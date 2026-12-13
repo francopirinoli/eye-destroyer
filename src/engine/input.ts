@@ -12,6 +12,7 @@ import {
   KeyBindings,
 } from '../game/settings';
 import { clamp } from './math';
+import { TouchControlSnapshot } from './touchControls';
 
 export interface VirtualGamepadSnapshot {
   id: string;
@@ -152,6 +153,8 @@ export class InputManager {
   private connectedPadName: string | null = null;
   private testGamepad: VirtualGamepadSnapshot | null = null;
   private rebindListening = false;
+  private onPhysicalInputCb: ((device: 'kbm' | 'gamepad') => void) | null = null;
+  private lastTouchAt = 0;
 
   constructor(canvas: HTMLCanvasElement, virtualW: number, virtualH: number) {
     this.canvas = canvas;
@@ -163,10 +166,27 @@ export class InputManager {
     window.addEventListener('blur', this.onBlur);
     window.addEventListener('gamepadconnected', this.onGamepadChange);
     window.addEventListener('gamepaddisconnected', this.onGamepadChange);
+    window.addEventListener(
+      'pointerdown',
+      (e) => {
+        if (e.pointerType === 'touch') {
+          this.lastTouchAt = performance.now();
+        }
+      },
+      { passive: true, capture: true },
+    );
     canvas.addEventListener('mousemove', this.onMouseMove);
     canvas.addEventListener('mousedown', this.onMouseDown);
     window.addEventListener('mouseup', this.onMouseUp);
     canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+  }
+
+  setOnPhysicalInput(cb: ((device: 'kbm' | 'gamepad') => void) | null): void {
+    this.onPhysicalInputCb = cb;
+  }
+
+  private hadRecentTouch(): boolean {
+    return this.lastTouchAt > 0 && performance.now() - this.lastTouchAt < 500;
   }
 
   applyControlSettings(keybinds: KeyBindings, gamepad: GamepadSettings): void {
@@ -269,6 +289,7 @@ export class InputManager {
     if (this.rebindListening) return;
     const code = e.code;
     this.activeDevice = 'kbm';
+    this.onPhysicalInputCb?.('kbm');
     if (
       code === 'Space' ||
       code === 'Tab' ||
@@ -306,6 +327,7 @@ export class InputManager {
   }
 
   private onMouseMove = (e: MouseEvent): void => {
+    if (this.hadRecentTouch()) return;
     const rect = this.canvas.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
     if (this.lastMouseClientX !== -999) {
@@ -319,6 +341,7 @@ export class InputManager {
   };
 
   private onMouseDown = (e: MouseEvent): void => {
+    if (this.hadRecentTouch()) return;
     this.activeDevice = 'kbm';
     this.onMouseMove(e);
     if (e.button === 0) {
@@ -345,7 +368,7 @@ export class InputManager {
     }
   }
 
-  sample(playerX: number, playerY: number, dt: number): InputState {
+  sample(playerX: number, playerY: number, dt: number, touch: TouchControlSnapshot | null = null): InputState {
     let moveX = 0;
     let moveY = 0;
     if (this.isActionHeld('moveLeft')) moveX -= 1;
@@ -394,10 +417,12 @@ export class InputManager {
         moveX = left.x;
         moveY = left.y;
         this.activeDevice = 'gamepad';
+        this.onPhysicalInputCb?.('gamepad');
       } else if (dpadX !== 0 || dpadY !== 0) {
         moveX = dpadX;
         moveY = dpadY;
         this.activeDevice = 'gamepad';
+        this.onPhysicalInputCb?.('gamepad');
       }
 
       const right = applyRadialDeadzone(pad.axes[2] ?? 0, pad.axes[3] ?? 0, dz);
@@ -405,6 +430,7 @@ export class InputManager {
         gpAimActive = true;
         gpAimAngle = Math.atan2(right.y, right.x);
         this.activeDevice = 'gamepad';
+        this.onPhysicalInputCb?.('gamepad');
         if (this.gamepadSettings.aimMode === 'auto_fire') {
           gpFire = true;
         }
@@ -415,6 +441,7 @@ export class InputManager {
         if (isGpBtnDown(pad, bMap[act])) {
           gpHeld[act] = true;
           this.activeDevice = 'gamepad';
+          this.onPhysicalInputCb?.('gamepad');
         }
       }
       // Intuitive ergonomic backup: B / Circle (button 1) also triggers Dash if unbound to any other action
@@ -441,6 +468,27 @@ export class InputManager {
     };
     this.prevGpState = { ...gpHeld };
 
+    // Blend Floating Twin-Stick Virtual Touch Controls (when visible/active)
+    let touchAimActive = false;
+    let touchAimAngle = this.lastAimAngle;
+    let touchFiring = false;
+    if (touch && touch.visible) {
+      if (Math.hypot(touch.moveX, touch.moveY) > 0.01) {
+        moveX = touch.moveX;
+        moveY = touch.moveY;
+        this.activeDevice = 'touch';
+      }
+      if (touch.aimActive) {
+        touchAimActive = true;
+        touchAimAngle = touch.aimAngle;
+        touchFiring = touch.firing;
+        this.activeDevice = 'touch';
+      }
+      if (touch.anyTouchActive) {
+        this.activeDevice = 'touch';
+      }
+    }
+
     const moveLen = Math.hypot(moveX, moveY);
     if (moveLen > 1) {
       moveX /= moveLen;
@@ -456,13 +504,17 @@ export class InputManager {
       aimAngle = Math.atan2(arrowY, arrowX);
       aimX = playerX + Math.cos(aimAngle) * 120;
       aimY = playerY + Math.sin(aimAngle) * 120;
+    } else if (touchAimActive) {
+      aimAngle = touchAimAngle;
+      aimX = playerX + Math.cos(aimAngle) * 120;
+      aimY = playerY + Math.sin(aimAngle) * 120;
     } else if (gpAimActive) {
       aimAngle = gpAimAngle;
       aimX = playerX + Math.cos(aimAngle) * 120;
       aimY = playerY + Math.sin(aimAngle) * 120;
-    } else if (this.activeDevice === 'gamepad') {
-      // Hold last aimed angle cleanly on gamepad (or gently face movement when firing without right-stick tilt)
-      if (gpFire && moveLen > 0.2) {
+    } else if (this.activeDevice === 'gamepad' || this.activeDevice === 'touch') {
+      // Hold last aimed angle cleanly on gamepad/touch (or gently face movement when firing without right-stick tilt)
+      if ((gpFire || touchFiring) && moveLen > 0.2) {
         aimAngle = Math.atan2(moveY, moveX);
       }
       aimX = playerX + Math.cos(aimAngle) * 120;
@@ -484,19 +536,22 @@ export class InputManager {
       aimX,
       aimY,
       aimAngle,
-      firing: this.mouseDown || useArrowAim || gpFire,
+      firing: this.mouseDown || useArrowAim || gpFire || touchFiring,
       useArrowAim,
-      dashPressed: this.isActionJustPressed('dash') || gpJust.dash,
+      dashPressed: this.isActionJustPressed('dash') || gpJust.dash || Boolean(touch?.dashPressed),
       centralEyePressed:
-        this.isActionJustPressed('centralEye') || this.rightMouseJustPressed || gpJust.centralEye,
-      bombPressed: this.isActionJustPressed('bomb') || gpJust.bomb,
-      useScrollPressed: this.isActionJustPressed('scroll') || gpJust.scroll,
-      wheelTogglePressed: this.isActionJustPressed('wheel') || gpJust.wheel,
-      interactPressed: this.isActionJustPressed('interact') || gpJust.interact,
+        this.isActionJustPressed('centralEye') ||
+        this.rightMouseJustPressed ||
+        gpJust.centralEye ||
+        Boolean(touch?.centralEyePressed),
+      bombPressed: this.isActionJustPressed('bomb') || gpJust.bomb || Boolean(touch?.bombPressed),
+      useScrollPressed: this.isActionJustPressed('scroll') || gpJust.scroll || Boolean(touch?.useScrollPressed),
+      wheelTogglePressed: this.isActionJustPressed('wheel') || gpJust.wheel || Boolean(touch?.wheelTogglePressed),
+      interactPressed: this.isActionJustPressed('interact') || gpJust.interact || Boolean(touch?.interactPressed),
       restartHeldSeconds: this.restartHold,
       mutedTogglePressed: this.isActionJustPressed('mute'),
       musicTogglePressed: this.isActionJustPressed('music'),
-      pauseTogglePressed: this.isActionJustPressed('pause') || gpJust.pause,
+      pauseTogglePressed: this.isActionJustPressed('pause') || gpJust.pause || Boolean(touch?.pauseTogglePressed),
       activeDevice: this.activeDevice,
       glyphFamily: this.detectedFamily,
     };

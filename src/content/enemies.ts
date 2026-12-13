@@ -699,7 +699,7 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
     name: 'THE OSSUARY WARDEN',
     role: 'heavy',
     threatCost: 10,
-    hp: 680,
+    hp: 740,
     speed: 54,
     radius: 16,
     flying: false,
@@ -712,7 +712,7 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
     name: 'BLOAT-SLIME MATRIARCH',
     role: 'heavy',
     threatCost: 10,
-    hp: 1450,
+    hp: 1550,
     speed: 44,
     radius: 17,
     flying: false,
@@ -725,7 +725,7 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
     name: 'VIVISECTOR MALAKOR',
     role: 'weird',
     threatCost: 10,
-    hp: 2350,
+    hp: 2400,
     speed: 52,
     radius: 16,
     flying: false,
@@ -738,7 +738,7 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
     name: 'IGNIS-KAR, IRON CENSER',
     role: 'heavy',
     threatCost: 10,
-    hp: 3350,
+    hp: 3400,
     speed: 46,
     radius: 18,
     flying: false,
@@ -751,7 +751,7 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
     name: 'VELORA, FROSTED MIRROR',
     role: 'weird',
     threatCost: 10,
-    hp: 4500,
+    hp: 4400,
     speed: 50,
     radius: 17,
     flying: true,
@@ -764,7 +764,7 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
     name: 'XYLOS, MYCELIAL OVERMIND',
     role: 'heavy',
     threatCost: 10,
-    hp: 5800,
+    hp: 5600,
     speed: 38,
     radius: 20,
     flying: false,
@@ -777,7 +777,7 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
     name: 'ASTRAEOS, GRAND ASTROLABE',
     role: 'weird',
     threatCost: 10,
-    hp: 7200,
+    hp: 6800,
     speed: 48,
     radius: 19,
     flying: true,
@@ -790,7 +790,7 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
     name: 'XANATHOS, UNDYING TYRANT',
     role: 'heavy',
     threatCost: 12,
-    hp: 9200,
+    hp: 8600,
     speed: 60,
     radius: 20,
     flying: true,
@@ -856,7 +856,7 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
     name: 'HIGH COMMANDER ALDRIC',
     role: 'heavy',
     threatCost: 20,
-    hp: 3800,
+    hp: 4400,
     speed: 58,
     radius: 18,
     flying: false,
@@ -869,7 +869,7 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
     name: 'XYRATH, ELDER BRAIN',
     role: 'weird',
     threatCost: 22,
-    hp: 4900,
+    hp: 5800,
     speed: 14,
     radius: 25,
     flying: true,
@@ -983,10 +983,10 @@ export const CHAMPION_COLORS: Record<ChampionKind, string> = {
   gilded: '#ffd54f',
 };
 
-// Progressive 8-tier scaling curves (v4.0 tuned so Tier I stays crisp while Tiers II-VIII resist snowballing!)
-const FLOOR_HP_SCALE = [1.15, 1.9, 2.95, 4.25, 5.8, 7.55, 9.5, 11.8];
+// Progressive 8-tier scaling curves (v5.0: Tiers I-II stay crisp, Tiers III-VIII resist 6-8 stalk snowballing!)
+export const FLOOR_HP_SCALE = [1.15, 2.05, 3.75, 5.9, 8.75, 12.4, 16.8, 22.0];
 const FLOOR_SPD_SCALE = [1.06, 1.13, 1.2, 1.27, 1.33, 1.39, 1.45, 1.52];
-const HERO_HP_SCALE = [1.35, 2.35, 3.65, 5.2, 7.0, 9.1, 11.5, 14.2];
+export const HERO_HP_SCALE = [1.35, 2.5, 4.5, 7.1, 10.4, 14.5, 19.5, 25.5];
 const HERO_SPD_SCALE = [1.06, 1.12, 1.18, 1.24, 1.3, 1.36, 1.42, 1.48];
 
 let nextEnemyId = 1;
@@ -1004,8 +1004,18 @@ export function spawnEnemy(
   const arch = ENEMY_ARCHETYPES[kind];
   const isHero = Boolean(arch.isHero);
   const flIdx = Math.min(FLOOR_HP_SCALE.length - 1, Math.max(0, floorLevel - 1));
-  const baseHpMult = arch.isBoss ? 1 : isHero ? HERO_HP_SCALE[flIdx] : FLOOR_HP_SCALE[flIdx];
-  const baseSpdMult = arch.isBoss ? 1 : isHero ? HERO_SPD_SCALE[flIdx] : FLOOR_SPD_SCALE[flIdx];
+  const isBossConstruct =
+    kind === 'oculus_drone' ||
+    kind === 'ice_mirror' ||
+    kind === 'spore_stalk' ||
+    kind === 'star_node' ||
+    kind === 'imperial_node' ||
+    kind === 'synapse_node' ||
+    kind === 'guild_banner';
+  const baseHpMult =
+    arch.isBoss || isBossConstruct ? 1 : isHero ? HERO_HP_SCALE[flIdx] : FLOOR_HP_SCALE[flIdx];
+  const baseSpdMult =
+    arch.isBoss || isBossConstruct ? 1 : isHero ? HERO_SPD_SCALE[flIdx] : FLOOR_SPD_SCALE[flIdx];
   const hpMult = baseHpMult * (hardMode ? (arch.isBoss ? 1.35 : 1.3) : 1);
   const spdMult = baseSpdMult * (hardMode ? (arch.isBoss ? 1.08 : 1.1) : 1);
 

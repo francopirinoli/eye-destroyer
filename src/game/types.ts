@@ -776,6 +776,11 @@ export interface BossState {
   // v4.0 Phase 6 Secret Boss trackers
   volleyZones?: Array<{ x: number; y: number; timer: number; maxTimer: number; radius: number }>;
   flankCritsTaken?: number;
+  // v5.0 Phase 2 Universal Phase-Gate Invulnerability & Punish Window Cap
+  phaseShiftTimer?: number;
+  phaseGatesTriggered?: number;
+  invulnTimer?: number;
+  vulnDamageTaken?: number;
 }
 
 export type HeroActionKind =

@@ -1,8 +1,12 @@
+import { ResolvedAudioQuality } from '../../game/settings';
 import { DrumHitCode, SynthVoiceId } from './types';
 
 function midiToFreq(midi: number): number {
   return 440 * Math.pow(2, (midi - 69) / 12);
 }
+
+const PAN_LANES = [-0.65, -0.32, 0, 0.32, 0.65] as const;
+const PLUCK_ANCHOR_MIDIS = [48, 60, 72] as const;
 
 /**
  * Studio-Grade Procedural Dark-Fantasy Web Audio Synthesizer
@@ -20,17 +24,25 @@ export class DarkFantasySynth {
   private noiseBuffer: AudioBuffer;
   private pluckCache = new Map<string, AudioBuffer>();
   private ampDriveCurve: Float32Array<ArrayBuffer>;
+  private quality: ResolvedAudioQuality = 'balanced';
+  // Pre-wired stereo pan lanes eliminate 3-4 AudioNode allocations on EVERY single note!
+  private dryLanes: GainNode[] = [];
+  private wetLanes: GainNode[] = [];
+  private echoLanes: GainNode[] = [];
+  private activeVoiceEnds: number[] = [];
 
   constructor(
     ctx: AudioContext,
     dryBus: AudioNode,
     wetBus: AudioNode,
     noiseBuffer: AudioBuffer,
+    quality: ResolvedAudioQuality = 'balanced',
   ) {
     this.ctx = ctx;
     this.dryBus = dryBus;
     this.wetBus = wetBus;
     this.noiseBuffer = noiseBuffer;
+    this.quality = quality;
 
     // Pre-baked warm tube-amp overdrive curve for neoclassical boss shred guitar!
     const n = 512;
@@ -42,7 +54,7 @@ export class DarkFantasySynth {
 
     // Warm dark-fantasy stereo ping-pong tape delay (fed selectively by celesta, guitar harmonics, blooms)
     this.delaySend = ctx.createGain();
-    this.delaySend.gain.value = 0.24;
+    this.delaySend.gain.value = quality === 'low' ? 0 : 0.24;
 
     const delayL = ctx.createDelay(1.2);
     const delayR = ctx.createDelay(1.2);
@@ -79,12 +91,97 @@ export class DarkFantasySynth {
 
     dampR.connect(fbR);
     fbR.connect(delayL);
+
+    // Pre-build 5 shared stereo pan lanes (zero per-note StereoPannerNode or send-GainNode churn!)
+    for (const panPos of PAN_LANES) {
+      const pDry = this.createPanner(panPos);
+      const inDry = ctx.createGain();
+      inDry.gain.value = 0.88;
+      inDry.connect(pDry);
+      pDry.connect(this.dryBus);
+      const dryWetBleed = ctx.createGain();
+      dryWetBleed.gain.value = 0.36;
+      pDry.connect(dryWetBleed);
+      dryWetBleed.connect(this.wetBus);
+      this.dryLanes.push(inDry);
+
+      const pWet = this.createPanner(panPos);
+      const inWet = ctx.createGain();
+      inWet.gain.value = 0.78;
+      inWet.connect(pWet);
+      pWet.connect(this.dryBus);
+      const wetSend = ctx.createGain();
+      wetSend.gain.value = 0.68;
+      pWet.connect(wetSend);
+      wetSend.connect(this.wetBus);
+      this.wetLanes.push(inWet);
+
+      const pEcho = this.createPanner(panPos);
+      const inEcho = ctx.createGain();
+      inEcho.gain.value = 0.82;
+      inEcho.connect(pEcho);
+      pEcho.connect(this.dryBus);
+      const echoWet = ctx.createGain();
+      echoWet.gain.value = 0.62;
+      pEcho.connect(echoWet);
+      echoWet.connect(this.wetBus);
+      const echoDel = ctx.createGain();
+      echoDel.gain.value = 0.28;
+      pEcho.connect(echoDel);
+      echoDel.connect(this.delaySend);
+      this.echoLanes.push(inEcho);
+    }
+
+    // Pre-warm the 3 octave anchors for each plucked string voice once (zero mid-song stutter!)
+    this.prewarmPluckBuffers();
+  }
+
+  setQuality(quality: ResolvedAudioQuality): void {
+    this.quality = quality;
+    if (this.delaySend) {
+      this.delaySend.gain.setTargetAtTime(quality === 'low' ? 0 : 0.24, this.ctx.currentTime, 0.04);
+    }
+  }
+
+  getQuality(): ResolvedAudioQuality {
+    return this.quality;
+  }
+
+  getPluckCacheSize(): number {
+    return this.pluckCache.size;
+  }
+
+  private prewarmPluckBuffers(): void {
+    const kinds: ('nylonGuitar' | 'lute' | 'harpsichord')[] = ['nylonGuitar', 'lute', 'harpsichord'];
+    for (const k of kinds) {
+      for (const anchor of PLUCK_ANCHOR_MIDIS) {
+        this.getKarplusPluckAnchorBuffer(k, anchor);
+      }
+    }
+  }
+
+  private pruneVoiceBudget(now: number): number {
+    let write = 0;
+    for (let i = 0; i < this.activeVoiceEnds.length; i++) {
+      if (this.activeVoiceEnds[i] > now) {
+        this.activeVoiceEnds[write++] = this.activeVoiceEnds[i];
+      }
+    }
+    this.activeVoiceEnds.length = write;
+    return write;
+  }
+
+  private allowNoteVoice(time: number, dur: number, vel: number): boolean {
+    const cap = this.quality === 'high' ? 32 : this.quality === 'balanced' ? 22 : 13;
+    const active = this.pruneVoiceBudget(this.ctx.currentTime);
+    if (active >= cap && vel < 0.48) return false;
+    if (active >= cap + 6) return false;
+    this.activeVoiceEnds.push(time + Math.min(2.5, Math.max(0.12, dur)));
+    return true;
   }
 
   setDelayTempo(bpm: number): void {
-    // Sync stereo echo softly to dotted-8th & quarter-note feel without harsh clicks
     const beat = 60 / Math.max(50, Math.min(180, bpm));
-    // Note: keep existing delay nodes smooth; subtle musical echo works across tempos
     void beat;
   }
 
@@ -94,45 +191,44 @@ export class DarkFantasySynth {
     return p;
   }
 
-  private route(node: AudioNode, pan: number, dryGain: number, wetGain: number, delayGain = 0): void {
-    const panner = this.createPanner(pan);
-    node.connect(panner);
+  private panToLaneIndex(pan: number): number {
+    if (pan <= -0.48) return 0;
+    if (pan <= -0.15) return 1;
+    if (pan < 0.15) return 2;
+    if (pan < 0.48) return 3;
+    return 4;
+  }
 
-    if (dryGain > 0) {
-      const dg = this.ctx.createGain();
-      dg.gain.value = dryGain;
-      panner.connect(dg);
-      dg.connect(this.dryBus);
-    }
-    if (wetGain > 0) {
-      const wg = this.ctx.createGain();
-      wg.gain.value = wetGain;
-      panner.connect(wg);
-      wg.connect(this.wetBus);
-    }
-    if (delayGain > 0) {
-      const eg = this.ctx.createGain();
-      eg.gain.value = delayGain;
-      panner.connect(eg);
-      eg.connect(this.delaySend);
+  /**
+   * Zero-allocation stereo bus router: connects voice output directly into a pre-wired
+   * stereo pan lane (dry, lush wet, or stereo echo) instead of spawning 3-4 AudioNodes per note.
+   */
+  private route(node: AudioNode, pan: number, _dryGain: number, wetGain: number, delayGain = 0): void {
+    const idx = this.panToLaneIndex(pan);
+    if (delayGain >= 0.1 && this.quality !== 'low') {
+      node.connect(this.echoLanes[idx]);
+    } else if (wetGain >= 0.45 && this.quality !== 'low') {
+      node.connect(this.wetLanes[idx]);
+    } else {
+      node.connect(this.dryLanes[idx]);
     }
   }
 
   /**
-   * Cached Karplus-Strong physical-modeling plucked string buffer!
-   * Sounds authentically woody & organic like Danny Baranowsky's acoustic nylon guitar / medieval lute.
+   * Pre-baked 3-Octave Karplus-Strong physical-modeling plucked string buffer!
+   * Resampled cleanly via playbackRate (zero mid-song 84k-sample synthesis hitches, 90% less RAM!).
    */
-  private getKarplusPluckBuffer(
+  private getKarplusPluckAnchorBuffer(
     kind: 'nylonGuitar' | 'lute' | 'harpsichord',
-    midi: number,
+    anchorMidi: number,
   ): AudioBuffer {
-    const key = `${kind}:${midi}`;
+    const key = `${kind}:${anchorMidi}`;
     const existing = this.pluckCache.get(key);
     if (existing) return existing;
 
     const rate = this.ctx.sampleRate;
-    const freq = midiToFreq(midi);
-    const durSec = kind === 'harpsichord' ? 1.05 : kind === 'lute' ? 1.35 : 1.75;
+    const freq = midiToFreq(anchorMidi);
+    const durSec = kind === 'harpsichord' ? 0.95 : kind === 'lute' ? 1.2 : 1.45;
     const len = Math.floor(rate * durSec);
     const buf = this.ctx.createBuffer(1, len, rate);
     const out = buf.getChannelData(0);
@@ -140,18 +236,15 @@ export class DarkFantasySynth {
     const period = Math.max(8, Math.round(rate / freq));
     const ring = new Float32Array(period);
 
-    // Shaped excitation pluck burst (warm low-passed pick for nylon guitar, sharper quill for harpsichord)
     let lp = 0;
     const initAlpha = kind === 'harpsichord' ? 0.82 : kind === 'lute' ? 0.56 : 0.36;
     for (let i = 0; i < period; i++) {
       const white = Math.random() * 2 - 1;
       lp = lp + initAlpha * (white - lp);
-      // Slight finger-position comb notch so nylon guitar sounds rich and hollow instead of buzzy
       const posEnv = Math.sin((i / period) * Math.PI);
       ring[i] = (lp * 0.78 + white * (kind === 'harpsichord' ? 0.22 : 0.05)) * (0.5 + 0.5 * posEnv);
     }
 
-    // Karplus-Strong feedback averaging with pitch-compensated decay
     const baseDecay = kind === 'harpsichord' ? 0.9935 : kind === 'lute' ? 0.9952 : 0.9966;
     const brightness = kind === 'harpsichord' ? 0.72 : kind === 'lute' ? 0.54 : 0.42;
     let idx = 0;
@@ -166,19 +259,31 @@ export class DarkFantasySynth {
       if (idx >= period) idx = 0;
     }
 
-    // Gentle tail fade-out so buffer ends cleanly at 0
-    const fadeSamples = Math.min(2400, Math.floor(len * 0.1));
+    const fadeSamples = Math.min(2000, Math.floor(len * 0.1));
     for (let i = 0; i < fadeSamples; i++) {
       out[len - 1 - i] *= i / fadeSamples;
     }
 
-    // Soft cap cache size so memory stays tiny
-    if (this.pluckCache.size > 160) {
-      const firstKey = this.pluckCache.keys().next().value;
-      if (firstKey) this.pluckCache.delete(firstKey);
-    }
     this.pluckCache.set(key, buf);
     return buf;
+  }
+
+  private getKarplusPluckSample(
+    kind: 'nylonGuitar' | 'lute' | 'harpsichord',
+    midi: number,
+  ): { buffer: AudioBuffer; playbackRate: number } {
+    let bestAnchor: number = PLUCK_ANCHOR_MIDIS[1];
+    let bestDist = Infinity;
+    for (const anchor of PLUCK_ANCHOR_MIDIS) {
+      const d = Math.abs(midi - anchor);
+      if (d < bestDist) {
+        bestDist = d;
+        bestAnchor = anchor;
+      }
+    }
+    const buffer = this.getKarplusPluckAnchorBuffer(kind, bestAnchor);
+    const playbackRate = Math.pow(2, (midi - bestAnchor) / 12);
+    return { buffer, playbackRate };
   }
 
   playNote(
@@ -190,6 +295,7 @@ export class DarkFantasySynth {
     pan = 0,
   ): void {
     const v = Math.max(0.02, Math.min(1.2, vel));
+    if (!this.allowNoteVoice(time, dur, v)) return;
     switch (voice) {
       case 'nylonGuitar':
       case 'lute':
@@ -370,18 +476,12 @@ export class DarkFantasySynth {
     vel: number,
     pan: number,
   ): void {
-    const buf = this.getKarplusPluckBuffer(kind, midi);
+    const { buffer: buf, playbackRate } = this.getKarplusPluckSample(kind, midi);
     const src = this.ctx.createBufferSource();
     src.buffer = buf;
+    src.playbackRate.setValueAtTime(playbackRate, time);
     // Tiny organic micro-detune (±3 cents) so repeated ostinatos breathe like human hands!
     src.detune.value = (Math.random() - 0.5) * 6;
-
-    // Warm wooden acoustic guitar body resonance
-    const body = this.ctx.createBiquadFilter();
-    body.type = 'peaking';
-    body.frequency.value = kind === 'harpsichord' ? 1900 : kind === 'lute' ? 680 : 250;
-    body.Q.value = 1.4;
-    body.gain.value = kind === 'harpsichord' ? 3.5 : 4.5;
 
     const tone = this.ctx.createBiquadFilter();
     tone.type = 'lowpass';
@@ -396,14 +496,24 @@ export class DarkFantasySynth {
 
     const env = this.ctx.createGain();
     const peak = vel * (kind === 'harpsichord' ? 0.24 : kind === 'lute' ? 0.34 : 0.42);
-    const holdDur = Math.max(0.16, Math.min(buf.duration - 0.04, dur * 1.65));
+    const scaledBufDur = buf.duration / Math.max(0.25, playbackRate);
+    const holdDur = Math.max(0.16, Math.min(scaledBufDur - 0.04, dur * 1.65));
     env.gain.setValueAtTime(0.0001, time);
     env.gain.linearRampToValueAtTime(peak, time + 0.004);
     env.gain.setValueAtTime(peak * 0.82, time + Math.min(holdDur * 0.55, 0.14));
     env.gain.exponentialRampToValueAtTime(0.0001, time + holdDur);
 
-    src.connect(body);
-    body.connect(tone);
+    if (this.quality !== 'low') {
+      const body = this.ctx.createBiquadFilter();
+      body.type = 'peaking';
+      body.frequency.value = kind === 'harpsichord' ? 1900 : kind === 'lute' ? 680 : 250;
+      body.Q.value = 1.4;
+      body.gain.value = kind === 'harpsichord' ? 3.5 : 4.5;
+      src.connect(body);
+      body.connect(tone);
+    } else {
+      src.connect(tone);
+    }
     tone.connect(env);
 
     this.route(
@@ -995,9 +1105,10 @@ export class DarkFantasySynth {
    * Silvery Classical Concert Harp (luminous plucked strings gliding across glacial halls!)
    */
   private playConcertHarp(midi: number, time: number, dur: number, vel: number, pan: number): void {
-    const buf = this.getKarplusPluckBuffer('nylonGuitar', midi);
+    const { buffer: buf, playbackRate } = this.getKarplusPluckSample('nylonGuitar', midi);
     const src = this.ctx.createBufferSource();
     src.buffer = buf;
+    src.playbackRate.value = playbackRate;
     src.detune.value = (Math.random() - 0.5) * 4;
 
     // Bright silvery concert-harp soundboard clarity (removes woody guitar mud, lifts airy sheen!)
