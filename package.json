@@ -1,6 +1,6 @@
 {
   "name": "eye-destroyer",
-  "version": "5.0.0",
+  "version": "6.0.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -8,6 +8,7 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "zip:web": "npm run build && node scripts/zip-web.mjs",
+    "icons:generate": "node scripts/generate-icons.mjs",
     "stage:itch": "node scripts/stage-itch-uploads.mjs",
     "desktop:start": "npm run build && npm --prefix desktop start",
     "desktop:win": "npm run build && npm --prefix desktop run dist:win",

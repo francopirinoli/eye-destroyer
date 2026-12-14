@@ -1450,37 +1450,7 @@ function buildEyeOrbs(): Record<EyeId, HTMLCanvasElement> {
     mid: string,
     bright: string,
     pupil: string,
-    style:
-      | 'amber'
-      | 'cinder'
-      | 'rime'
-      | 'bile'
-      | 'tempest'
-      | 'void'
-      | 'ossuary'
-      | 'sovereign'
-      | 'enthrall'
-      | 'leech'
-      | 'hive'
-      | 'mirror'
-      | 'nova'
-      | 'gravity'
-      | 'thorn'
-      | 'mortar'
-      | 'chronos'
-      | 'wraith'
-      | 'hex'
-      | 'halo'
-      | 'midas'
-      | 'spore'
-      | 'parasite'
-      | 'prism_lance'
-      | 'echo_orb'
-      | 'quasar'
-      | 'cinder_mine'
-      | 'vortex_chain'
-      | 'seraph'
-      | 'abyss_maw',
+    style: EyeId,
   ): HTMLCanvasElement => {
     const pal = { K: INK, r: rim, m: mid, b: bright, p: pupil, w: '#ffffff', s: '#ebe2cf' };
     const grids: Record<typeof style, string[]> = {
@@ -2024,6 +1994,187 @@ function buildEyeOrbs(): Record<EyeId, HTMLCanvasElement> {
         '................',
         '................',
       ],
+      // v6.0 Phase 3: 10 Weird Secret Eye Orbs
+      mimic_pupil: [
+        '....KKKKKKKK....',
+        '..KKrrrrrrrrKK..',
+        '.KrrwwKmmKwwrrK.',
+        'KrmmwwmbbmwwmmrK',
+        'KrmmbbbbbbbbmmrK',
+        'KrmbbpwwppbbmmrK',
+        'KrmbbpKwwKpbbmrK',
+        'KrmbbppwwpbbmmrK',
+        'KrmmbbbbbbbbmmrK',
+        'KrmmKKwwwwKKmmrK',
+        '.KrrKwwKKwwKrrK.',
+        '..KKrrrrrrrrKK..',
+        '....KKKKKKKK....',
+        '................',
+        '................',
+        '................',
+      ],
+      blink_iris: [
+        '.......KK.......',
+        '.....KKbbKK.....',
+        '...KKrrbbwwKK...',
+        '..KrrbbwwbbmrK..',
+        '.KrbbwwppwwbbrK.',
+        'KrbwwppKKppwwbrK',
+        'KrbwppKwwKppwbrK',
+        'KrbwwppKKppwwbrK',
+        '.KrbbwwppwwbbrK.',
+        '..KrrbbwwbbmrK..',
+        '...KKrrbbwwKK...',
+        '.....KKbbKK.....',
+        '.......KK.......',
+        '................',
+        '................',
+        '................',
+      ],
+      dice_eye: [
+        '..KKKKKKKKKKKK..',
+        '.KbbbbbbbbbbbbK.',
+        '.KbwwbbbbbbwwbK.',
+        '.KbwKbbbbbbKwbK.',
+        '.KbbbbmmmmbbbbK.',
+        '.KbbbmmwwmmbbbK.',
+        '.KbbbmmKKmmbbbK.',
+        '.KbbbmmwwmmbbbK.',
+        '.KbbbbmmmmbbbbK.',
+        '.KbwKbbbbbbKwbK.',
+        '.KbwwbbbbbbwwbK.',
+        '.KrrrrrrrrrrrrK.',
+        '..KKKKKKKKKKKK..',
+        '................',
+        '................',
+        '................',
+      ],
+      symbiote_lash: [
+        '....KKKKKKKK....',
+        '..KKrrrrrrrrKK..',
+        '.KrrbbbbbbbbrrK.',
+        'KrbwwbbbbbbwwbrK',
+        'KrbbmmppppmmbbrK',
+        'KrbmmppwwppmmbrK',
+        'KrbmmppKKppmmbrK',
+        'KrbbmmppppmmbbrK',
+        '.KrrbbbbbbbbrrK.',
+        '..KKrrKbbKrrKK..',
+        '.....KbbwK......',
+        '....KbbwK.......',
+        '.....KbbK.......',
+        '......KK........',
+        '................',
+        '................',
+      ],
+      mirror_twin: [
+        '....KKKKKKKK....',
+        '..KKbbKKKKbbKK..',
+        '.KbbwwKrrKwwbbK.',
+        'KbwmbbKmmKbbmwbK',
+        'KbmbbpKbbKpbbmbK',
+        'KbmbpwKwwKwpbmbK',
+        'KbmbbpKbbKpbbmbK',
+        'KbwmbbKmmKbbmwbK',
+        '.KbbwwKrrKwwbbK.',
+        '..KKbbKKKKbbKK..',
+        '....KKKKKKKK....',
+        '................',
+        '................',
+        '................',
+        '................',
+        '................',
+      ],
+      blood_tax: [
+        '....KKKKKKKK....',
+        '..KKrrrrrrrrKK..',
+        '.KrrbbbbbbbbrrK.',
+        'KrbKrrrrrrrrKbrK',
+        'KrbKrrmmmmrKrbrK',
+        'KrbKrmpwwpmKrbrK',
+        'KrbKrmpKKpmKrbrK',
+        'KrbKrrmmmmrKrbrK',
+        'KrbKrrrrrrrrKbrK',
+        '.KrrbbbbbbbbrrK.',
+        '..KKrrrbbrmrKK..',
+        '....KKKbbKKK....',
+        '......KwwK......',
+        '.......KK.......',
+        '................',
+        '................',
+      ],
+      fractal_prism: [
+        '.......KK.......',
+        '......KwwK......',
+        '.....KwbbwK.....',
+        '....KwbmmbwK....',
+        '...KwbKwwKbwK...',
+        '..KwbmKppKmbwK..',
+        '..KwbKppppKbwK..',
+        '.KwbmKwwwwKmbwK.',
+        '.KwbKmmKKmmKbwK.',
+        'KwbmmmrKKrmmmbwK',
+        'KbbbbbrKKrbbbbbK',
+        'KKKKKKKKKKKKKKKK',
+        '................',
+        '................',
+        '................',
+        '................',
+      ],
+      psionic_inversion: [
+        '....KKKKKKKK....',
+        '..KKbbwwwwbbKK..',
+        '.KbbmmrrrrrmbbK.',
+        'KbmmrrbbbbmrmmbK',
+        'KbmrbbppppbbrmbK',
+        'KbmrbpKwwKpbrmbK',
+        'KbmrbpKwwKpbrmbK',
+        'KbmrbbppppbbrmbK',
+        'KbmmrrbbbbmrmmbK',
+        '.KbbmmrrrrrmbbK.',
+        '..KKbbwwwwbbKK..',
+        '....KKKKKKKK....',
+        '................',
+        '................',
+        '................',
+        '................',
+      ],
+      clockwork_pendulum: [
+        '......KKKK......',
+        '.....KwwwwK.....',
+        '....KKbbbbKK....',
+        '..KKrrbbbbmrKK..',
+        '.KrrmmppppmmrrK.',
+        '.KrmppwwwwppmrK.',
+        '.KrmppwKKwppmrK.',
+        '.KrrmmppppmmrrK.',
+        '..KKrrrrrrrrKK..',
+        '.....KKbbKK.....',
+        '......KbbK......',
+        '.....KwwwwK.....',
+        '....KbbbbbbK....',
+        '.....KKKKKK.....',
+        '................',
+        '................',
+      ],
+      abyssal_ink: [
+        '....KKKKKKKK....',
+        '..KKrrrrrrrrKK..',
+        '.KrrmmmmmmmmrrK.',
+        'KrmmbbppppbbmmrK',
+        'KrmbbpwwwwpbbmrK',
+        'KrmbbpwKKwpbbmrK',
+        'KrmbbpwwwwpbbmrK',
+        'KrmmbbppppbbmmrK',
+        '.KrrmmbbbbmmrrK.',
+        '..KKrrKrrKrrKK..',
+        '...KrrK..KrrK...',
+        '...KbbK..KbbK...',
+        '....KK....KK....',
+        '................',
+        '................',
+        '................',
+      ],
     };
     return bake(grids[style], { ...pal, k: INK });
   };
@@ -2059,6 +2210,16 @@ function buildEyeOrbs(): Record<EyeId, HTMLCanvasElement> {
     vortex_chain: makeOrb('#124a42', '#4ae8b8', '#d6fff2', '#06211d', 'vortex_chain'),
     seraph: makeOrb('#876419', '#ffdf6b', '#fffbe0', '#402c06', 'seraph'),
     abyss_maw: makeOrb('#420c1d', '#d92b5e', '#ffb3c6', '#1a030a', 'abyss_maw'),
+    mimic_pupil: makeOrb('#4c1d6e', '#c46eff', '#ffe89c', '#1a0726', 'mimic_pupil'),
+    blink_iris: makeOrb('#311c6b', '#9e70ff', '#9cf5ff', '#0e0726', 'blink_iris'),
+    dice_eye: makeOrb('#755414', '#ffe066', '#ffffff', '#291a04', 'dice_eye'),
+    symbiote_lash: makeOrb('#0f4d42', '#3ee0b8', '#d4fff5', '#05211c', 'symbiote_lash'),
+    mirror_twin: makeOrb('#1b4966', '#78e6ff', '#ffffff', '#081e2e', 'mirror_twin'),
+    blood_tax: makeOrb('#4d0a1a', '#e82e52', '#ffd4de', '#1c0208', 'blood_tax'),
+    fractal_prism: makeOrb('#1c4c6e', '#6cf2ff', '#ff9cf5', '#0a1c2e', 'fractal_prism'),
+    psionic_inversion: makeOrb('#5c1466', '#e85ce0', '#8cf7ff', '#1e0426', 'psionic_inversion'),
+    clockwork_pendulum: makeOrb('#6e4e18', '#f5c75c', '#fff9d6', '#291c06', 'clockwork_pendulum'),
+    abyssal_ink: makeOrb('#161b4d', '#4c57c4', '#6ef2dc', '#07091f', 'abyssal_ink'),
   };
 }
 

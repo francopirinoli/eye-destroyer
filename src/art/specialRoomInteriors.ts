@@ -872,6 +872,62 @@ export function drawSecretFloorInteriorDecor(
     return;
   }
 
+  // THE BLACK LOCH (v6.0 Phase 4): Animated Underwater Caustics, Swaying Kelp Fronds, Rising Air Bubbles & Central Spire Island!
+  if (secretFloorId === 'black_loch') {
+    // Swaying bioluminescent kelp fronds & sunken coral clusters along the North wall
+    const sway = Math.round(Math.sin(time * 2.6) * 2);
+    for (const sx of [ox + 26, ox + 64, ox + iw - 74, ox + iw - 36]) {
+      px(ctx, sx, wy + 5, 4, 15, '#0b3838');
+      px(ctx, sx + 1 + (sway > 0 ? 1 : 0), wy + 3, 3, 14, '#1b6b66');
+      px(ctx, sx + 2 + sway, wy + 2, 2, 6, '#4af5d8');
+      px(ctx, sx - 2, wy + 16, 8, 4, '#245263');
+    }
+
+    // Subtle animated underwater caustic light ribbons & rising bubbles clipped cleanly inside the room!
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(ox, oy, iw, ih);
+    ctx.clip();
+    ctx.fillStyle = 'rgba(74, 245, 216, 0.055)';
+    for (let i = 0; i < 6; i++) {
+      const rx = ox + ((Math.round(time * (14 + i * 3) + i * 73) % (iw + 80)) - 40);
+      const ry = oy + 18 + i * 34 + Math.round(Math.sin(time * 2.1 + i * 1.4) * 8);
+      ctx.fillRect(rx, ry, 58, 3);
+      ctx.fillRect(rx + 12, ry + 3, 34, 2);
+    }
+    // Gentle rising underwater pixel air bubbles!
+    for (let b = 0; b < 10; b++) {
+      const seed = (b * 97 + room.roomSeed) >>> 0;
+      const bx = ox + 16 + (seed % (iw - 32)) + Math.round(Math.sin(time * 2.4 + b) * 4);
+      const by = oy + ih - ((Math.floor(time * (18 + (b % 4) * 5) + seed) % (ih - 8)) + 4);
+      ctx.fillStyle = 'rgba(120, 255, 224, 0.42)';
+      ctx.fillRect(bx, by, 2, 2);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.65)';
+      ctx.fillRect(bx, by, 1, 1);
+    }
+
+    // Central Spire Island (Boss Room): Monumental Submerged Spire Base & Bioluminescent Abyssal Maelstrom Ring!
+    if (room.type === 'boss') {
+      const pulse = 0.6 + 0.25 * Math.sin(time * 3.0);
+      ctx.strokeStyle = `rgba(74, 245, 216, ${0.34 * pulse})`;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy + 4, 82, 56, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = `rgba(255, 71, 105, ${0.24 * pulse})`;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy + 4, 54, 36, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      // 4 Sunken Runic Causeway Channels pointing N/S/E/W toward the center
+      ctx.fillStyle = 'rgba(74, 245, 216, 0.12)';
+      ctx.fillRect(cx - 10, oy + 4, 20, ih - 8);
+      ctx.fillRect(ox + 4, cy - 8, iw - 8, 16);
+    }
+    ctx.restore();
+    return;
+  }
+
   // MIND-FLAYER DEEP: North Wall Illuminated Brine Tanks + Xyrath Central Elder-Brain Brine Vat!
   if (room.type === 'start' || room.type === 'boss') {
     const pulse = Math.floor(time * 4) % 2 === 0;

@@ -154,6 +154,39 @@ function applyDashStartRelicProcs(
     p.dashInvulnTimer = Math.max(p.dashInvulnTimer, 0.1);
     ctx.particles.spawnShockwave(startX, startY - 4, 20, '#d28aff', 0.18);
   }
+
+  // v6.0 Weird Eye: Doppelgänger Gaze (mirror_twin) spawns a floating Phantom Eye-Stalk Turret at dash origin!
+  const mirrorSlot = p.slots.find((s) => s?.id === 'mirror_twin');
+  if (mirrorSlot) {
+    if (!p.mirrorTurrets) p.mirrorTurrets = [];
+    const maxTurrets = mirrorSlot.tier >= 3 ? 3 : 2;
+    const temporal = p.synergies.some((sy) => sy.id === 'temporal_afterimage');
+    const triGuard = p.synergies.some((sy) => sy.id === 'triangulation_guard');
+    const dur = (mirrorSlot.tier >= 2 ? 5.2 : 4.5) + (temporal ? 2.0 : 0);
+    if (p.mirrorTurrets.length >= maxTurrets) {
+      p.mirrorTurrets.shift();
+    }
+    p.mirrorTurrets.push({
+      x: startX,
+      y: startY - 4,
+      life: dur,
+      maxLife: dur,
+      fireTimer: 0.12,
+      tier: mirrorSlot.tier,
+      stasisTimer: temporal ? 0.1 : 99,
+    });
+    ctx.particles.spawnShockwave(startX, startY - 4, 24, '#78e6ff', 0.22);
+    ctx.particles.spawnBurst(startX, startY - 4, 8, '#a6f4ff', 20, 75, 0.14, 0.3, 2);
+    if (triGuard) {
+      for (let i = ctx.projectiles.length - 1; i >= 0; i--) {
+        const ep = ctx.projectiles[i];
+        if (!ep.fromPlayer && !ep.lobArc && dist(startX, startY - 4, ep.x, ep.y) <= 44) {
+          ctx.particles.spawnBurst(ep.x, ep.y, 4, '#7cb8ff', 16, 60, 0.1, 0.22, 2);
+          ctx.projectiles.splice(i, 1);
+        }
+      }
+    }
+  }
 }
 
 function applyDashEndRelicProcs(

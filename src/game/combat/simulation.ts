@@ -1,8 +1,10 @@
 import { ENEMY_ARCHETYPES } from '../../content/enemies';
-import { angleBetween, clamp, dist, resolveCircleRect } from '../../engine/math';
+import { angleBetween, clamp, dist, pointToSegmentDistSq, resolveCircleRect } from '../../engine/math';
 import { getEffectiveDamageMult, getSynergyPower, getWarpSigilPairs, hasSynergy } from '../beholder';
+import { makePickup } from '../dungeon';
 import {
   Enemy,
+  Projectile,
   ROOM_COLS,
   ROOM_INNER_H,
   ROOM_INNER_W,
@@ -26,6 +28,7 @@ import {
   implodeGravityWell,
   openSarcophagus,
   popSporeBulb,
+  raycastBeam,
   scorchMyceliumInRadius,
   spawnStasisPool,
   splashBilePool,
@@ -41,6 +44,141 @@ import { CombatContext } from './types';
 import { updateCentralEyeActive, updatePlayerWeapons } from './weapons';
 import { updatePlayerDashEffects } from './dash';
 import { damageFriendlyMinion, updateFriendlyMinions } from './minions';
+
+function spawnFractalSplit(ctx: CombatContext, pr: Projectile): void {
+  const depth = pr.fractalDepth ?? 0;
+  if (depth <= 0) return;
+  pr.fractalDepth = 0;
+  const baseAng = Math.atan2(pr.vy, pr.vx);
+  const baseSpd = Math.max(155, Math.hypot(pr.vx, pr.vy) * 1.08);
+  const nextDepth = depth - 1;
+  const isKaleidoscope = hasSynergy(ctx.player, 'kaleidoscope_cataclysm');
+  const isRicochet = hasSynergy(ctx.player, 'sacred_ricochet');
+  const synPow = getSynergyPower(ctx.player);
+  const shardCount = 3;
+
+  ctx.particles.spawnShockwave(pr.x, pr.y, 18, '#6cf2ff', 0.16);
+  ctx.particles.spawnBurst(pr.x, pr.y, 6, '#ff9cf5', 20, 72, 0.12, 0.26, 2);
+
+  for (let k = 0; k < shardCount; k++) {
+    const a = baseAng + (k - 1) * 1.05 + (nextDepth === 0 ? 0.2 : 0);
+    const child = spawnPlayerProjectile(
+      ctx,
+      pr.x,
+      pr.y,
+      a,
+      baseSpd,
+      pr.damage * 0.56,
+      k === 1 ? '#ff9cf5' : '#6cf2ff',
+      '#ffffff',
+      0.52,
+      'fractal_prism',
+      pr.tier ?? 1,
+      (pr.tier ?? 1) >= 3 || isRicochet ? 1 : 0,
+      false,
+      20,
+    );
+    child.fractalDepth = nextDepth;
+    child.radius = Math.max(3.2, pr.radius - 1.4);
+    if ((pr.tier ?? 1) >= 3 && nextDepth === 0) child.homing = true;
+
+    if (isKaleidoscope) {
+      const end = raycastBeam(ctx, pr.x, pr.y, a, 115, false, false);
+      ctx.beams.push({
+        x1: pr.x,
+        y1: pr.y,
+        x2: end.x,
+        y2: end.y,
+        color: '#8cf7ff',
+        coreColor: '#ffffff',
+        width: 2.2,
+        life: 0.14,
+        maxLife: 0.14,
+      });
+      for (const foe of ctx.room.enemies) {
+        if (foe.hp <= 0 || foe.submergeTimer > 0) continue;
+        const seg = pointToSegmentDistSq(foe.x, foe.y, pr.x, pr.y, end.x, end.y);
+        if (seg.distSq <= (foe.radius + 5) * (foe.radius + 5)) {
+          damageEnemy(ctx, foe, pr.damage * 0.35 * synPow, '#8cf7ff', a, 15, 'prism_lance', pr.tier ?? 1);
+        }
+      }
+    }
+  }
+}
+
+function updateMirrorTurrets(ctx: CombatContext, isFiring: boolean, dt: number): void {
+  const p = ctx.player;
+  const turrets = p.mirrorTurrets;
+  if (!turrets || turrets.length === 0) return;
+
+  const ambush = hasSynergy(p, 'spectral_ambush');
+  const triGuard = hasSynergy(p, 'triangulation_guard');
+  const temporal = hasSynergy(p, 'temporal_afterimage');
+  const synPow = getSynergyPower(p);
+  const dmgMult = getEffectiveDamageMult(p);
+
+  for (let i = turrets.length - 1; i >= 0; i--) {
+    const t = turrets[i];
+    t.life -= dt;
+    if (t.life <= 0) {
+      ctx.particles.spawnBurst(t.x, t.y, 6, '#78e6ff', 16, 55, 0.12, 0.25, 2);
+      turrets.splice(i, 1);
+      continue;
+    }
+
+    if (temporal) {
+      t.stasisTimer -= dt;
+      if (t.stasisTimer <= 0) {
+        t.stasisTimer = 2.4;
+        spawnStasisPool(ctx, t.x, t.y, 1);
+      }
+    }
+
+    t.fireTimer -= dt;
+    const hasEnemies = ctx.room.enemies.some((e) => e.hp > 0 && e.spawnTimer <= 0 && e.submergeTimer <= 0);
+    if (t.fireTimer <= 0 && (isFiring || hasEnemies)) {
+      t.fireTimer = t.tier >= 2 ? 0.34 : 0.44;
+      let aimA = angleBetween(t.x, t.y, p.aimX, p.aimY);
+      if (!isFiring) {
+        let nearest: Enemy | null = null;
+        let bestD = 260;
+        for (const e of ctx.room.enemies) {
+          if (e.hp <= 0 || e.spawnTimer > 0 || e.submergeTimer > 0) continue;
+          const d = dist(t.x, t.y, e.x, e.y);
+          if (d < bestD) {
+            bestD = d;
+            nearest = e;
+          }
+        }
+        if (nearest) aimA = angleBetween(t.x, t.y, nearest.x, nearest.y);
+      }
+      const shots = triGuard ? 2 : 1;
+      for (let s = 0; s < shots; s++) {
+        const off = shots === 1 ? 0 : (s - 0.5) * 0.14;
+        const pr = spawnPlayerProjectile(
+          ctx,
+          t.x,
+          t.y,
+          aimA + off,
+          290,
+          9.5 * dmgMult * (ambush ? 1.35 * synPow : 1),
+          ambush ? '#85ffe6' : '#78e6ff',
+          '#ffffff',
+          0.85,
+          'mirror_twin',
+          t.tier,
+          0,
+          t.tier >= 2,
+          20,
+        );
+        pr.radius = 3.2;
+        pr.ignoreObstacles = ambush;
+        pr.ignoreShield = ambush;
+        if (t.tier >= 3) pr.homing = true;
+      }
+    }
+  }
+}
 
 function updateProjectiles(ctx: CombatContext, dt: number, chronoActive: boolean): void {
   const p = ctx.player;
@@ -62,6 +200,8 @@ function updateProjectiles(ctx: CombatContext, dt: number, chronoActive: boolean
         detonateMortar(ctx, pr.x, pr.y, pr.damage, pr.explosive.blastRadius, pr.explosive.breaksRocks, pr.explosive.clusters ?? 0, pr.tier ?? 1);
       } else if (pr.dropsStasis && pr.fromPlayer) {
         spawnStasisPool(ctx, pr.x, pr.y, pr.tier ?? 1);
+      } else if ((pr.fractalDepth ?? 0) > 0 && pr.fromPlayer) {
+        spawnFractalSplit(ctx, pr);
       } else if (pr.starMine && !pr.fromPlayer) {
         ctx.particles.spawnShockwave(pr.x, pr.y, 22, '#ffe382', 0.22);
         ctx.particles.spawnBurst(pr.x, pr.y, 9, '#d996ff', 22, 78, 0.14, 0.3, 2);
@@ -140,17 +280,244 @@ function updateProjectiles(ctx: CombatContext, dt: number, chronoActive: boolean
       }
     }
 
-    // Quasar Whip Tier III: cleaving plasma crescent vaporizes hostile bullets on contact!
-    if (pr.isQuasarWave && pr.fromPlayer && (pr.tier ?? 1) >= 3) {
+    // Quasar Whip: Tier III vaporizes hostile bullets + Synergy Plasma Detonator super-pops Pyre Mines!
+    if (pr.isQuasarWave && pr.fromPlayer) {
+      const plasmaDet = hasSynergy(p, 'plasma_detonator');
       for (let j = ctx.projectiles.length - 1; j >= 0; j--) {
         if (j === i) continue;
         const other = ctx.projectiles[j];
-        if (other.fromPlayer || other.lobArc) continue;
-        if (dist(pr.x, pr.y, other.x, other.y) <= pr.radius + other.radius + 3) {
-          ctx.particles.spawnBurst(other.x, other.y, 4, '#ff8cf0', 18, 60, 0.1, 0.22, 2);
+        if (plasmaDet && other.fromPlayer && other.pyreMine && dist(pr.x, pr.y, other.x, other.y) <= pr.radius + 22) {
+          other.pyreMine.blastRadius = Math.round(other.pyreMine.blastRadius * 1.5);
+          other.damage *= 1.45 * getSynergyPower(p);
+          ctx.sound.playSynergyProc();
+          ctx.particles.spawnText(other.x, other.y - 16, 'PLASMA DETONATION!', '#ff8cf5', 0.78);
+          detonatePyreMine(ctx, other);
           ctx.projectiles.splice(j, 1);
           if (j < i) i--;
+          continue;
         }
+        if ((pr.tier ?? 1) >= 3 && !other.fromPlayer && !other.lobArc) {
+          if (dist(pr.x, pr.y, other.x, other.y) <= pr.radius + other.radius + 3) {
+            ctx.particles.spawnBurst(other.x, other.y, 4, '#ff8cf0', 18, 60, 0.1, 0.22, 2);
+            ctx.projectiles.splice(j, 1);
+            if (j < i) i--;
+          }
+        }
+      }
+    }
+
+    // v6.0 Inverted Cortex (psionic_inversion): FLIPS nearby hostile bullets into player-owned missiles!
+    if (pr.isPsionicBaffle && pr.fromPlayer) {
+      const pTier = pr.tier ?? 1;
+      const hiveMutiny = hasSynergy(p, 'hive_mutiny');
+      const synCollapse = hasSynergy(p, 'synapse_collapse');
+      const flipR = pr.radius + (pTier >= 2 ? 16 : 11);
+      for (let j = 0; j < ctx.projectiles.length; j++) {
+        if (j === i) continue;
+        const other = ctx.projectiles[j];
+        if (other.fromPlayer || other.lobArc) continue;
+        if (dist(pr.x, pr.y, other.x, other.y) <= flipR + other.radius) {
+          other.fromPlayer = true;
+          other.eyeId = synCollapse ? 'void' : 'psionic_inversion';
+          other.damage =
+            (pTier >= 2 ? 22 : 14) *
+            getEffectiveDamageMult(p) *
+            (synCollapse ? 1.4 * getSynergyPower(p) : 1);
+          other.color = synCollapse ? '#cf7dff' : '#5cf2de';
+          other.coreColor = '#ffffff';
+          other.life = Math.max(other.life, 1.4);
+          other.maxLife = other.life;
+          other.hitEnemyIds.clear();
+          other.homing = pTier >= 3 || hiveMutiny;
+          // Aim inverted bullet straight at nearest enemy (or reverse velocity!)
+          let nearest: Enemy | null = null;
+          let bestD = 260;
+          for (const e of ctx.room.enemies) {
+            if (e.hp <= 0 || e.spawnTimer > 0 || e.submergeTimer > 0) continue;
+            const d = dist(other.x, other.y, e.x, e.y);
+            if (d < bestD) {
+              bestD = d;
+              nearest = e;
+            }
+          }
+          const spd = Math.max(220, Math.hypot(other.vx, other.vy) * 1.45);
+          const retAng = nearest ? angleBetween(other.x, other.y, nearest.x, nearest.y) : Math.atan2(-other.vy, -other.vx);
+          other.vx = Math.cos(retAng) * spd;
+          other.vy = Math.sin(retAng) * spd;
+          ctx.particles.spawnShockwave(other.x, other.y, 14, '#e85ce0', 0.16);
+          ctx.sound.playShieldBlock(true);
+        }
+      }
+    }
+
+    // v6.0 Pendulum Reticle (clockwork_pendulum): Smooth Sweeping Arc Blade + Resonant Apex Chime!
+    if (pr.pendulum && pr.fromPlayer) {
+      const pend = pr.pendulum;
+      pend.originAngle = p.aimAngle;
+      const maxArm = ((pr.tier ?? 1) >= 2 ? 128 : 114) * Math.min(1.25, p.stats.rangeMult);
+      const aimDist = dist(p.x, p.y, p.aimX, p.aimY);
+      if (aimDist > 12) {
+        const desiredR = clamp(aimDist, 66, maxArm);
+        pend.radius += (desiredR - pend.radius) * Math.min(1, dt * 8);
+      }
+      pend.phase += pend.swingSpeed * dt;
+      const sVal = Math.sin(pend.phase);
+      const curAngle = pend.originAngle + sVal * pend.arcSpan;
+      pr.x = p.x + Math.cos(curAngle) * pend.radius;
+      pr.y = p.y - 4 + Math.sin(curAngle) * pend.radius;
+      pr.vx = Math.cos(curAngle + Math.PI / 2) * 10;
+      pr.vy = Math.sin(curAngle + Math.PI / 2) * 10;
+      pend.hitResetTimer -= dt;
+      if (pend.hitResetTimer <= 0) {
+        pend.hitResetTimer = 0.24;
+        pr.hitEnemyIds.clear();
+      }
+
+      const cosVal = Math.cos(pend.phase);
+      const curSign = cosVal >= 0 ? 1 : -1;
+      if (curSign !== pend.lastSign) {
+        pend.lastSign = curSign;
+        // APEX CHIME SHOCKWAVE!
+        const apexR = (pr.tier ?? 1) >= 2 ? 46 : 36;
+        ctx.particles.spawnShockwave(pr.x, pr.y, apexR, '#f5c75c', 0.24);
+        ctx.particles.spawnBurst(pr.x, pr.y, 8, '#fff9d6', 25, 95, 0.14, 0.3, 2);
+        const isOblivion = hasSynergy(p, 'pendulum_of_oblivion');
+        const isGalvanic = hasSynergy(p, 'galvanic_metronome');
+        const isSacred = hasSynergy(p, 'sacred_pendulum');
+        const synPow = getSynergyPower(p);
+        for (const e of ctx.room.enemies) {
+          if (e.hp > 0 && e.spawnTimer <= 0 && e.submergeTimer <= 0 && dist(pr.x, pr.y, e.x, e.y) <= apexR + e.radius) {
+            damageEnemy(
+              ctx,
+              e,
+              pr.damage * (isOblivion ? 1.35 * synPow : 0.85),
+              isOblivion ? '#c980ff' : '#f5c75c',
+              angleBetween(p.x, p.y, e.x, e.y),
+              60,
+              isOblivion ? 'void' : 'clockwork_pendulum',
+              pr.tier ?? 1,
+            );
+          }
+        }
+        if ((pr.tier ?? 1) >= 3 || isOblivion) {
+          for (let j = ctx.projectiles.length - 1; j >= 0; j--) {
+            if (j === i) continue;
+            const ep = ctx.projectiles[j];
+            if (!ep.fromPlayer && !ep.lobArc && dist(pr.x, pr.y, ep.x, ep.y) <= apexR + 6) {
+              ctx.particles.spawnBurst(ep.x, ep.y, 4, '#c980ff', 15, 55, 0.1, 0.2, 2);
+              ctx.projectiles.splice(j, 1);
+              if (j < i) i--;
+            }
+          }
+        }
+        if (isGalvanic) {
+          let hits = 0;
+          for (const e of ctx.room.enemies) {
+            if (e.hp > 0 && e.spawnTimer <= 0 && dist(pr.x, pr.y, e.x, e.y) <= 135 && hits < 2) {
+              hits++;
+              ctx.beams.push({
+                x1: pr.x,
+                y1: pr.y,
+                x2: e.x,
+                y2: e.y,
+                color: '#70ccff',
+                coreColor: '#ffffff',
+                width: 2.5,
+                life: 0.16,
+                maxLife: 0.16,
+                jagged: true,
+              });
+              damageEnemy(ctx, e, pr.damage * 0.75 * synPow, '#70ccff', 0, 20, 'tempest', pr.tier ?? 1);
+            }
+          }
+        }
+        if (isSacred) {
+          for (let k = 0; k < 3; k++) {
+            const fa = curAngle + (k - 1) * 0.55;
+            const sh = spawnPlayerProjectile(
+              ctx,
+              pr.x,
+              pr.y,
+              fa,
+              195,
+              pr.damage * 0.52 * synPow,
+              '#6cf2ff',
+              '#ffe382',
+              0.55,
+              'fractal_prism',
+              1,
+              1,
+              false,
+              20,
+            );
+            sh.fractalDepth = 1;
+            sh.radius = 4.6;
+          }
+        }
+      }
+
+      // Slice enemies colliding with the pendulum blade
+      for (const e of ctx.room.enemies) {
+        if (e.hp <= 0 || e.spawnTimer > 0 || e.submergeTimer > 0 || pr.hitEnemyIds.has(e.id)) continue;
+        if (dist(pr.x, pr.y, e.x, e.y) <= pr.radius + e.radius) {
+          pr.hitEnemyIds.add(e.id);
+          damageEnemy(ctx, e, pr.damage, pr.color, curAngle, pr.knockback, 'clockwork_pendulum', pr.tier ?? 1);
+        }
+      }
+      continue;
+    }
+
+    // v6.0 Tongue of the Deep (symbiote_lash): Yanks loose free pickups straight toward the Beholder!
+    if (pr.isSymbioteLash && pr.fromPlayer) {
+      const yankR = (pr.tier ?? 1) >= 3 ? 42 : 28;
+      for (const pk of ctx.room.pickups) {
+        if (pk.price) continue;
+        if (dist(pr.x, pr.y, pk.x, pk.y) <= yankR) {
+          const pullA = angleBetween(pk.x, pk.y, p.x, p.y);
+          pk.vx = Math.cos(pullA) * 260;
+          pk.vy = Math.sin(pullA) * 260;
+          ctx.particles.spawnBurst(pk.x, pk.y, 3, '#3ee0b8', 12, 42, 0.1, 0.2, 1.5);
+        }
+      }
+    }
+
+    // v6.0 Blinkfold Iris (blink_iris): Swaps struck bombs or barrels straight toward the nearest enemy!
+    if (pr.isBlinkTear && pr.fromPlayer) {
+      let swappedProp = false;
+      for (const b of ctx.bombs) {
+        if (dist(pr.x, pr.y, b.x, b.y) <= pr.radius + b.radius + 4) {
+          const target = ctx.room.enemies.find((e) => e.hp > 0 && e.spawnTimer <= 0 && e.submergeTimer <= 0);
+          if (target) {
+            const ox = b.x;
+            const oy = b.y;
+            b.x = clamp(target.x + ctx.rng.range(-12, 12), ROOM_OFFSET_X + 16, ROOM_OFFSET_X + ROOM_INNER_W - 16);
+            b.y = clamp(target.y + ctx.rng.range(-12, 12), ROOM_OFFSET_Y + 16, ROOM_OFFSET_Y + ROOM_INNER_H - 16);
+            ctx.particles.spawnShockwave(ox, oy, 18, '#9e70ff', 0.18);
+            ctx.particles.spawnShockwave(b.x, b.y, 24, '#9cf5ff', 0.22);
+            ctx.particles.spawnText(b.x, b.y - 14, 'WARP BOMB!', '#9cf5ff', 0.72);
+            swappedProp = true;
+            break;
+          }
+        }
+      }
+      if (!swappedProp && ctx.room.barrels) {
+        for (const bar of ctx.room.barrels) {
+          if (dist(pr.x, pr.y, bar.x, bar.y) <= pr.radius + bar.radius + 4) {
+            const target = ctx.room.enemies.find((e) => e.hp > 0 && e.spawnTimer <= 0 && e.submergeTimer <= 0);
+            if (target) {
+              bar.x = clamp(target.x, ROOM_OFFSET_X + 18, ROOM_OFFSET_X + ROOM_INNER_W - 18);
+              bar.y = clamp(target.y, ROOM_OFFSET_Y + 18, ROOM_OFFSET_Y + ROOM_INNER_H - 18);
+              ctx.particles.spawnShockwave(bar.x, bar.y, 24, '#9cf5ff', 0.22);
+              ctx.particles.spawnText(bar.x, bar.y - 16, 'WARP BARREL!', '#ffe073', 0.72);
+              swappedProp = true;
+              break;
+            }
+          }
+        }
+      }
+      if (swappedProp) {
+        ctx.projectiles.splice(i, 1);
+        continue;
       }
     }
 
@@ -578,6 +945,14 @@ function updateProjectiles(ctx: CombatContext, dt: number, chronoActive: boolean
     }
     if (bounced) {
       ctx.particles.spawnBurst(pr.x, pr.y, 4, pr.color, 25, 75, 0.1, 0.22, 2);
+      // v6.0 Sierpinski Lens (fractal_prism): splits recursively on wall bounce!
+      if ((pr.fractalDepth ?? 0) > 0 && pr.fromPlayer) {
+        spawnFractalSplit(ctx, pr);
+        if (!hasSynergy(p, 'sacred_ricochet')) {
+          ctx.projectiles.splice(i, 1);
+          continue;
+        }
+      }
       if (pr.eyeId === 'mirror' && (pr.tier ?? 1) >= 3 && pr.bouncesLeft === 5) {
         const ba = Math.atan2(pr.vy, pr.vx);
         const bSpd = Math.hypot(pr.vx, pr.vy);
@@ -844,6 +1219,31 @@ function updateProjectiles(ctx: CombatContext, dt: number, chronoActive: boolean
               e.igniteTimer = Math.max(e.igniteTimer, 2.8);
               e.igniteDps = Math.max(e.igniteDps, 6.5 * getEffectiveDamageMult(ctx.player));
             }
+            if (hasSynergy(ctx.player, 'chromatic_cleave')) {
+              ctx.sound.playSynergyProc();
+              for (const off of [-0.52, 0.52]) {
+                const subA = hitAng + off;
+                const subEnd = raycastBeam(ctx, e.x, e.y, subA, 130, false, false);
+                ctx.beams.push({
+                  x1: e.x,
+                  y1: e.y,
+                  x2: subEnd.x,
+                  y2: subEnd.y,
+                  color: '#ff8cf5',
+                  coreColor: '#ffffff',
+                  width: 2.6,
+                  life: 0.15,
+                  maxLife: 0.15,
+                });
+                for (const other of ctx.room.enemies) {
+                  if (other.hp <= 0 || other.id === e.id || other.submergeTimer > 0) continue;
+                  const seg = pointToSegmentDistSq(other.x, other.y, e.x, e.y, subEnd.x, subEnd.y);
+                  if (seg.distSq <= (other.radius + 5) * (other.radius + 5)) {
+                    damageEnemy(ctx, other, pr.damage * 0.48 * getSynergyPower(ctx.player), '#ff8cf5', subA, 25, 'prism_lance', qTier);
+                  }
+                }
+              }
+            }
             if (hasSynergy(ctx.player, 'absolute_cleave')) {
               const wasChilled = e.chillTimer > 0;
               e.chillTimer = Math.max(e.chillTimer, 2.8);
@@ -904,9 +1304,25 @@ function updateProjectiles(ctx: CombatContext, dt: number, chronoActive: boolean
               partner.soulTetherShare = share;
               ctx.particles.spawnText(e.x, e.y - 16, 'SOUL LINKED!', '#5ef0c2', 0.65);
             }
+            if (hasSynergy(ctx.player, 'tethered_payload') && e.hp > 0) {
+              e.igniteTimer = Math.max(e.igniteTimer, 3.0);
+              e.igniteDps = Math.max(e.igniteDps, 7 * getEffectiveDamageMult(ctx.player));
+              ctx.particles.spawnShockwave(e.x, e.y, 40, '#ff9c47', 0.22);
+              for (const other of ctx.room.enemies) {
+                if (other.hp > 0 && other.id !== e.id && dist(e.x, e.y, other.x, other.y) <= 44) {
+                  damageEnemy(ctx, other, pr.damage * 0.55 * getSynergyPower(ctx.player), '#ff9c47', angleBetween(e.x, e.y, other.x, other.y), 45, 'cinder_mine', vTier);
+                }
+              }
+            }
+            if (hasSynergy(ctx.player, 'reeling_jaws') && e.hp > 0) {
+              ctx.sound.playSynergyProc();
+              ctx.particles.spawnShockwave(e.x, e.y, 26, '#e8437f', 0.2);
+              damageEnemy(ctx, e, pr.damage * 0.65 * getSynergyPower(ctx.player), '#e8437f', hitAng, 35, 'abyss_maw', vTier);
+            }
           } else if (pr.eyeId === 'abyss_maw') {
             const aTier = pr.tier ?? 1;
             const feast = hasSynergy(ctx.player, 'feast_of_fangs');
+            const cursedDevourer = hasSynergy(ctx.player, 'cursed_devourer');
             if (aTier >= 2) {
               e.bleedTimer = Math.max(e.bleedTimer, 3.0);
               e.bleedDps = Math.max(e.bleedDps, 6.5 * getEffectiveDamageMult(ctx.player));
@@ -924,12 +1340,20 @@ function updateProjectiles(ctx: CombatContext, dt: number, chronoActive: boolean
                 }
               }
             }
-            const execPct = aTier >= 2 ? 0.24 : 0.18;
+            const execPct = cursedDevourer && e.hexTimer > 0 ? 0.32 : aTier >= 2 ? 0.24 : 0.18;
             if (!e.isBoss && e.hp > 0 && e.hp <= e.maxHp * execPct) {
               ctx.particles.spawnShockwave(e.x, e.y, 34, '#ff4d6d', 0.24);
               ctx.particles.spawnText(e.x, e.y - 20, 'DEVOUR!', '#ff4d6d', 0.85);
               ctx.player.frenzyTimer = Math.max(ctx.player.frenzyTimer ?? 0, 3.2);
               damageEnemy(ctx, e, e.hp + 10, '#ff4d6d', hitAng, 90, 'abyss_maw', aTier);
+              if (cursedDevourer) {
+                for (const other of ctx.room.enemies) {
+                  if (other.hp > 0 && other.id !== e.id && dist(e.x, e.y, other.x, other.y) <= 84) {
+                    other.hexTimer = Math.max(other.hexTimer, 5.0);
+                    other.hexTier = Math.max(other.hexTier, 2);
+                  }
+                }
+              }
               if (feast) {
                 ctx.sound.playSynergyProc();
                 ctx.player.leechProgress = Math.min(9, ctx.player.leechProgress + 2);
@@ -946,15 +1370,189 @@ function updateProjectiles(ctx: CombatContext, dt: number, chronoActive: boolean
                 });
               }
             }
-          } else if (pr.eyeId === 'nova' && hasSynergy(ctx.player, 'solar_inferno')) {
-            e.igniteTimer = Math.max(e.igniteTimer, 3.0);
-            e.igniteDps = Math.max(e.igniteDps, 6.5 * getSynergyPower(ctx.player) * getEffectiveDamageMult(ctx.player));
+          } else if (pr.eyeId === 'nova') {
+            if (hasSynergy(ctx.player, 'solar_inferno')) {
+              e.igniteTimer = Math.max(e.igniteTimer, 3.0);
+              e.igniteDps = Math.max(e.igniteDps, 6.5 * getSynergyPower(ctx.player) * getEffectiveDamageMult(ctx.player));
+            }
+            if (hasSynergy(ctx.player, 'hypnotic_corona') && !e.isBoss && (e.ccImmunityTimer ?? 0) <= 0) {
+              e.charmedTimer = Math.max(e.charmedTimer, 3.6);
+              ctx.particles.spawnText(e.x, e.y - 16, 'HYPNOTIZED!', '#ff94d8', 0.7);
+            }
+          } else if (pr.eyeId === 'echo_orb' && hasSynergy(ctx.player, 'compound_interest')) {
+            const alreadyGilded = (e.gildedTimer ?? 0) > 0;
+            e.gildedTimer = Math.max(e.gildedTimer ?? 0, 4.8);
+            if (alreadyGilded) {
+              ctx.particles.spawnBurst(e.x, e.y, 6, '#ffe066', 24, 78, 0.14, 0.3, 2);
+              if (ctx.rng.chance(0.28)) {
+                ctx.room.pickups.push(
+                  makePickup('tooth', e.x, e.y, ctx.rng.range(-30, 30), ctx.rng.range(-30, 30), undefined, undefined, ctx.rng),
+                );
+              }
+            }
           } else if (pr.eyeId === 'thorn') {
             e.bleedTimer = Math.max(e.bleedTimer, 3.2);
             e.bleedDps = Math.max(e.bleedDps, ((pr.tier ?? 1) >= 2 ? 7.5 : 5.0) * getEffectiveDamageMult(ctx.player));
+            if (hasSynergy(ctx.player, 'bone_bramble')) {
+              applyCalcifyOrPetrify(ctx, e, 1.35, false);
+            }
             if (hasSynergy(ctx.player, 'venom_barbs')) {
               e.armorMeltTimer = Math.max(e.armorMeltTimer, 3.0);
               e.shieldActive = false;
+            }
+          } else if (pr.eyeId === 'blink_iris') {
+            // v6.0 Blinkfold Iris: Teleports foes into walls/wells/mines for Slam Damage!
+            const bTier = pr.tier ?? 1;
+            const synPow = getSynergyPower(ctx.player);
+            const activeWell = hasSynergy(ctx.player, 'event_horizon_fold')
+              ? ctx.projectiles.find((o) => o.fromPlayer && o.gravityWell)
+              : undefined;
+            const activeMine = hasSynergy(ctx.player, 'telefrag_minefield')
+              ? ctx.projectiles.find((o) => o.fromPlayer && o.pyreMine)
+              : undefined;
+            if (!e.isBoss && e.hp > 0) {
+              const oldX = e.x;
+              const oldY = e.y;
+              if (activeWell) {
+                e.x = activeWell.x + ctx.rng.range(-8, 8);
+                e.y = activeWell.y + ctx.rng.range(-8, 8);
+                activeWell.gravityWell!.supercharged = true;
+                ctx.particles.spawnText(e.x, e.y - 16, 'FOLDED!', '#a37eff', 0.72);
+              } else if (activeMine) {
+                e.x = activeMine.x;
+                e.y = activeMine.y;
+                activeMine.damage *= 1.45 * synPow;
+                detonatePyreMine(ctx, activeMine);
+                activeMine.life = 0;
+                ctx.particles.spawnText(e.x, e.y - 18, 'TELEFRAG!', '#ff7b47', 0.85);
+              } else if (hasSynergy(ctx.player, 'portal_slingshot') && e.soulTetherId) {
+                const partner = ctx.room.enemies.find((o) => o.id === e.soulTetherId && o.hp > 0);
+                if (partner && !partner.isBoss) {
+                  e.x = partner.x;
+                  e.y = partner.y;
+                  partner.x = oldX;
+                  partner.y = oldY;
+                  damageEnemy(ctx, partner, 18 * synPow * getEffectiveDamageMult(ctx.player), '#6ef2df', hitAng, 95, 'blink_iris', bTier);
+                  ctx.particles.spawnText(e.x, e.y - 16, 'PORTAL SWAP!', '#6ef2df', 0.75);
+                }
+              } else {
+                // Blink 72px along shot vector toward wall -> wall slam!
+                const destX = clamp(e.x + Math.cos(hitAng) * 76, ROOM_OFFSET_X + 14, ROOM_OFFSET_X + ROOM_INNER_W - 14);
+                const destY = clamp(e.y + Math.sin(hitAng) * 76, ROOM_OFFSET_Y + 14, ROOM_OFFSET_Y + ROOM_INNER_H - 14);
+                const hitBoundary =
+                  destX <= ROOM_OFFSET_X + 18 ||
+                  destX >= ROOM_OFFSET_X + ROOM_INNER_W - 18 ||
+                  destY <= ROOM_OFFSET_Y + 18 ||
+                  destY >= ROOM_OFFSET_Y + ROOM_INNER_H - 18;
+                e.x = destX;
+                e.y = destY;
+                ctx.particles.spawnShockwave(oldX, oldY, 18, '#9e70ff', 0.18);
+                ctx.particles.spawnShockwave(destX, destY, bTier >= 2 ? 32 : 22, '#9cf5ff', 0.22);
+                if (hitBoundary) {
+                  damageEnemy(ctx, e, (bTier >= 2 ? 22 : 16) * getEffectiveDamageMult(ctx.player), '#9cf5ff', hitAng, 60, 'blink_iris', bTier);
+                  ctx.particles.spawnText(destX, destY - 16, 'WALL SLAM!', '#9cf5ff', 0.72);
+                }
+              }
+            } else if (e.isBoss) {
+              ctx.particles.spawnShockwave(e.x, e.y, 26, '#9cf5ff', 0.2);
+            }
+          } else if (pr.eyeId === 'dice_eye' && pr.diceRoll) {
+            const roll = pr.diceRoll;
+            if (roll === 1) {
+              if (ctx.rng.chance(hasSynergy(ctx.player, 'loaded_jackpot') ? 0.75 : 0.45)) {
+                ctx.room.pickups.push(
+                  makePickup('tooth', e.x, e.y, ctx.rng.range(-36, 36), ctx.rng.range(-36, 36), undefined, undefined, ctx.rng),
+                );
+                ctx.particles.spawnText(e.x, e.y - 16, 'DUD +1T!', '#ffe066', 0.72);
+              }
+            } else if (roll === 2) {
+              e.igniteTimer = Math.max(e.igniteTimer, 3.0);
+              e.igniteDps = Math.max(e.igniteDps, 6.5 * getEffectiveDamageMult(ctx.player));
+            } else if (roll === 3) {
+              e.chillTimer = Math.max(e.chillTimer, 2.8);
+            } else if (roll === 4) {
+              for (const other of ctx.room.enemies) {
+                if (other.hp > 0 && other.id !== e.id && dist(e.x, e.y, other.x, other.y) <= 92) {
+                  ctx.beams.push({
+                    x1: e.x,
+                    y1: e.y,
+                    x2: other.x,
+                    y2: other.y,
+                    color: '#78b8ff',
+                    coreColor: '#ffffff',
+                    width: 2.5,
+                    life: 0.14,
+                    maxLife: 0.14,
+                    jagged: true,
+                  });
+                  damageEnemy(ctx, other, pr.damage * 0.7, '#78b8ff', 0, 20, 'tempest', pr.tier ?? 1);
+                  break;
+                }
+              }
+            }
+          } else if (pr.eyeId === 'symbiote_lash') {
+            // v6.0 Tongue of the Deep: Bowling-pin slingshot into nearby enemies!
+            const sTier = pr.tier ?? 1;
+            const synPow = getSynergyPower(ctx.player);
+            const bowling = hasSynergy(ctx.player, 'abyssal_bowling');
+            const yoyo = hasSynergy(ctx.player, 'explosive_yoyo');
+            const undertow = hasSynergy(ctx.player, 'kraken_undertow');
+            if (!e.isBoss) {
+              e.vx += Math.cos(hitAng) * (bowling ? 260 : 195);
+              e.vy += Math.sin(hitAng) * (bowling ? 260 : 195);
+            }
+            if (undertow) {
+              e.blindTimer = Math.max(e.blindTimer, 2.8);
+              ctx.pools.push({
+                x: e.x,
+                y: e.y,
+                radius: 26,
+                kind: 'ink',
+                life: 3.6,
+                maxLife: 3.6,
+                damagePerSec: 6 * getEffectiveDamageMult(ctx.player),
+                fromPlayer: true,
+                tickTimer: 0.1,
+              });
+            }
+            if (yoyo) {
+              e.igniteTimer = Math.max(e.igniteTimer, 3.0);
+              e.igniteDps = Math.max(e.igniteDps, 7 * getEffectiveDamageMult(ctx.player));
+            }
+            // Bowling collision shockwave against other enemies within 58px!
+            const slamMult = (bowling ? 1.55 : 1.0) * (undertow && e.blindTimer > 0 ? 1.4 : 1.0);
+            for (const other of ctx.room.enemies) {
+              if (other.hp > 0 && other.id !== e.id && dist(e.x, e.y, other.x, other.y) <= 58 + other.radius) {
+                damageEnemy(ctx, other, pr.damage * 0.72 * slamMult * synPow, '#3ee0b8', hitAng, 110, 'symbiote_lash', sTier);
+                ctx.particles.spawnShockwave(other.x, other.y, 26, yoyo ? '#ff6e42' : '#3ee0b8', 0.22);
+                ctx.particles.spawnText(other.x, other.y - 16, bowling ? 'STRIKE!' : 'SLAM!', '#3ee0b8', 0.72);
+                if (sTier >= 3) other.blindTimer = Math.max(other.blindTimer, 2.5);
+              }
+            }
+          } else if (pr.eyeId === 'blood_tax') {
+            const bTier = pr.tier ?? 1;
+            if (bTier >= 2) {
+              e.bleedTimer = Math.max(e.bleedTimer, 3.2);
+              e.bleedDps = Math.max(e.bleedDps, 6.5 * getEffectiveDamageMult(ctx.player));
+            }
+            if (hasSynergy(ctx.player, 'hemomancers_curse')) {
+              e.hexTimer = Math.max(e.hexTimer, 4.5);
+              e.hexTier = Math.max(e.hexTier, 1);
+            }
+            if (hasSynergy(ctx.player, 'crimson_feast') && !e.isBoss && e.hp > 0 && e.hp <= e.maxHp * 0.24) {
+              ctx.player.frenzyTimer = Math.max(ctx.player.frenzyTimer ?? 0, 3.0);
+              if (ctx.player.boneArmor < 6) ctx.player.boneArmor += 1;
+              ctx.particles.spawnText(e.x, e.y - 18, 'CRIMSON FEAST!', '#ff4268', 0.85);
+              damageEnemy(ctx, e, e.hp + 15, '#e82e5c', hitAng, 80, 'blood_tax', bTier);
+            }
+          } else if (pr.eyeId === 'psionic_inversion') {
+            const mutinyDur = hasSynergy(ctx.player, 'hive_mutiny') ? 4.8 : 3.2;
+            if (!e.isBoss && (e.ccImmunityTimer ?? 0) <= 0) {
+              e.charmedTimer = Math.max(e.charmedTimer, mutinyDur);
+              ctx.particles.spawnText(e.x, e.y - 16, 'SCRAMBLED!', '#e85ce0', 0.72);
+            }
+            if (hasSynergy(ctx.player, 'mind_black_brine')) {
+              e.blindTimer = Math.max(e.blindTimer, 2.8);
             }
           } else if (pr.eyeId === 'hex') {
             e.hexTimer = Math.max(e.hexTimer, 5.5);
@@ -1141,7 +1739,7 @@ function updateBeamsAndPools(ctx: CombatContext, dt: number): void {
         }
         for (const e of ctx.room.enemies) {
           if (e.hp <= 0) continue;
-          if (pool.kind !== 'stasis' && pool.kind !== 'mycelium_bloom' && (e.flying || e.submergeTimer > 0)) continue;
+          if (pool.kind !== 'stasis' && pool.kind !== 'mycelium_bloom' && pool.kind !== 'ink' && (e.flying || e.submergeTimer > 0)) continue;
           if (e.submergeTimer > 0) continue;
           if (dist(pool.x, pool.y, e.x, e.y) <= pool.radius + e.radius) {
             const key = `${e.id}:${pool.kind}`;
@@ -1542,6 +2140,7 @@ export function updateCombat(ctx: CombatContext, isFiring: boolean, dt: number):
   updateFriendlyMinions(ctx, dt);
   updateCentralEyeActive(ctx, dt);
   updatePlayerWeapons(ctx, isFiring, dt);
+  updateMirrorTurrets(ctx, isFiring, dt);
   updateProjectiles(ctx, dt, chronoActive);
   updateBeamsAndPools(ctx, dt);
   updateBombs(ctx, dt);

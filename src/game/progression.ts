@@ -38,6 +38,12 @@ export interface LifetimeStats {
   maxEyesEquipped: number;
   totalDashes: number;
   minionsSummoned: number;
+  // v6.0 Phase 3 Weird Secret Eye milestone trackers
+  explosionKills?: number;
+  casinoArcadeWins?: number;
+  bestFlawlessStreak?: number;
+  secretFloorRoomsCleared?: number;
+  maxRunPactDeals?: number;
 }
 
 export interface ProgressionProfile {
@@ -63,6 +69,7 @@ export function createEmptyMarks(): CompletionMarks {
     heroParty: false,
     flawlessBoss: false,
     pactMaster: false,
+    blackLoch: false,
   };
 }
 
@@ -93,6 +100,11 @@ function createEmptyStats(): LifetimeStats {
     maxEyesEquipped: 1,
     totalDashes: 0,
     minionsSummoned: 0,
+    explosionKills: 0,
+    casinoArcadeWins: 0,
+    bestFlawlessStreak: 0,
+    secretFloorRoomsCleared: 0,
+    maxRunPactDeals: 0,
   };
 }
 
@@ -130,7 +142,11 @@ export type ProgressEvent =
   | { type: 'teeth_updated'; teeth: number }
   | { type: 'wheel_updated'; equippedCount: number; synergyCount: number; hasTier3: boolean }
   | { type: 'dash_used' }
-  | { type: 'minion_summoned' };
+  | { type: 'minion_summoned' }
+  | { type: 'explosion_kill' }
+  | { type: 'casino_arcade_win' }
+  | { type: 'flawless_room_streak'; streak: number }
+  | { type: 'secret_floor_room_cleared' };
 
 class ProgressionManager {
   private profile: ProgressionProfile = createFreshProfile();
@@ -441,6 +457,28 @@ class ProgressionManager {
     if (this.getMarksForVariant('unblinking').victory || this.getTotalCompletionMarksCount() >= 24) {
       this.grantUnlock('unlock_relic_crown_of_xanathos', newlyGranted);
     }
+
+    // v6.0 Phase 3: 10 Weird Secret Eye unlock thresholds
+    if (s.mimicsSlain >= 3) this.grantUnlock('unlock_eye_mimic_pupil', newlyGranted);
+    if ((s.explosionKills ?? 0) >= 10) this.grantUnlock('unlock_eye_blink_iris', newlyGranted);
+    if ((s.casinoArcadeWins ?? 0) >= 3) this.grantUnlock('unlock_eye_dice_eye', newlyGranted);
+    const secretBossKills =
+      (this.profile.bossKillsByKind?.boss_aldric ?? 0) +
+      (this.profile.bossKillsByKind?.boss_xyrath ?? 0) +
+      (this.profile.bossKillsByKind?.boss_aboleth ?? 0);
+    if ((this.profile.bossKillsByKind?.boss_aboleth ?? 0) >= 1 || secretBossKills >= 2) {
+      this.grantUnlock('unlock_eye_symbiote_lash', newlyGranted);
+    }
+    if ((s.bestFlawlessStreak ?? 0) >= 8) this.grantUnlock('unlock_eye_mirror_twin', newlyGranted);
+    if ((s.maxRunPactDeals ?? 0) >= 3) this.grantUnlock('unlock_eye_blood_tax', newlyGranted);
+    if (s.maxSynergiesAtOnce >= 4) this.grantUnlock('unlock_eye_fractal_prism', newlyGranted);
+    if ((this.profile.bossKillsByKind?.boss_xyrath ?? 0) >= 1) {
+      this.grantUnlock('unlock_eye_psionic_inversion', newlyGranted);
+    }
+    if ((this.profile.bossKillsByKind?.boss_aldric ?? 0) >= 1) {
+      this.grantUnlock('unlock_eye_clockwork_pendulum', newlyGranted);
+    }
+    if ((s.secretFloorRoomsCleared ?? 0) >= 4) this.grantUnlock('unlock_eye_abyssal_ink', newlyGranted);
   }
 
   recordEvent(ev: ProgressEvent): UnlockDefinition[] {
@@ -478,6 +516,7 @@ class ProgressionManager {
         if (ev.floor === 2 || ev.kind === 'boss_matriarch') marks.depth2 = true;
         if (ev.floor === 4 || ev.kind === 'boss_ignis') marks.depth4 = true;
         if (ev.floor === 6 || ev.kind === 'boss_xylos') marks.depth6 = true;
+        if (ev.kind === 'boss_aboleth') marks.blackLoch = true;
         if (ev.flawless) {
           s.flawlessBosses += 1;
           marks.flawlessBoss = true;
@@ -512,10 +551,12 @@ class ProgressionManager {
         break;
       case 'pact_deal_taken': {
         s.pactDealsTaken += 1;
+        s.maxRunPactDeals = Math.max(s.maxRunPactDeals ?? 0, ev.runPactDeals);
         if (ev.runPactDeals >= 3) {
           const marks = this.ensureMarks(ev.variantId);
           marks.pactMaster = true;
           this.grantUnlock('unlock_relic_demon_iris_pact', newlyGranted);
+          this.grantUnlock('unlock_eye_blood_tax', newlyGranted);
         }
         break;
       }
@@ -550,6 +591,18 @@ class ProgressionManager {
         break;
       case 'minion_summoned':
         s.minionsSummoned = (s.minionsSummoned ?? 0) + 1;
+        break;
+      case 'explosion_kill':
+        s.explosionKills = (s.explosionKills ?? 0) + 1;
+        break;
+      case 'casino_arcade_win':
+        s.casinoArcadeWins = (s.casinoArcadeWins ?? 0) + 1;
+        break;
+      case 'flawless_room_streak':
+        s.bestFlawlessStreak = Math.max(s.bestFlawlessStreak ?? 0, ev.streak);
+        break;
+      case 'secret_floor_room_cleared':
+        s.secretFloorRoomsCleared = (s.secretFloorRoomsCleared ?? 0) + 1;
         break;
     }
 

@@ -157,6 +157,18 @@ export function resolvePendingSlotSpin(ctx: CombatContext, machine: AltarMachine
   const dropY = clamp(machine.y + 28, ROOM_OFFSET_Y + 24, ROOM_OFFSET_Y + ROOM_INNER_H - 18);
   let finalHeadline = pending.headline;
 
+  // Track Casino / Arcade win toward Astral Die secret unlock!
+  if (
+    pending.tier === 'jackpot' ||
+    pending.tier === 'feast_win' ||
+    pending.tier === 'eye_win' ||
+    pending.tier === 'teeth_win' ||
+    pending.tier === 'heart_win' ||
+    pending.tier === 'key_win'
+  ) {
+    progression.recordEvent({ type: 'casino_arcade_win' });
+  }
+
   switch (pending.tier) {
     case 'jackpot': {
       const isEye = ctx.rng.chance(0.45);
@@ -373,6 +385,8 @@ export function resolveShellGameResult(
   ctx.particles.spawnShockwave(machine.x, machine.y, 58, '#ffe066', 0.36);
   ctx.particles.spawnBurst(machine.x, machine.y, 20, '#6ef0d4', 28, 105, 0.2, 0.5, 2);
 
+  progression.recordEvent({ type: 'casino_arcade_win' });
+
   // 6-tier varied prize pool weighted higher on Round 2 & Round 3!
   const pool: ('tooth_jackpot' | 'feast_platter' | 'vitality_pack' | 'smuggler_stash' | 'relic_prize' | 'ocular_stalk')[] =
     round === 1
@@ -519,6 +533,10 @@ export function resolveFortuneWheel(
   const p = ctx.player;
   const dropY = clamp(machine.y + 30, ROOM_OFFSET_Y + 24, ROOM_OFFSET_Y + ROOM_INNER_H - 18);
   let resultText = wedge.desc;
+
+  if (wedge.id !== 'sticky_curse') {
+    progression.recordEvent({ type: 'casino_arcade_win' });
+  }
 
   switch (wedge.id) {
     case 'ascend_eye': {
@@ -691,6 +709,10 @@ export function awardArcadeCabinetResult(
   } else if (ticketsAwarded >= 8) {
     rank = 'SILVER';
     rankColor = '#7cd9eb';
+  }
+
+  if (ticketsAwarded >= 8) {
+    progression.recordEvent({ type: 'casino_arcade_win' });
   }
 
   ctx.particles.spawnText(

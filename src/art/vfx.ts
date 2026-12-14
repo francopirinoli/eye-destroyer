@@ -583,6 +583,166 @@ export function drawStylizedProjectile(
     return;
   }
 
+  if (pr.eyeId === 'dice_eye' && pr.diceRoll) {
+    // Crisp 9x9 pixel-art 6-sided Astral Die showing live rolled pip dots (1..5)!
+    ctx.save();
+    ctx.fillStyle = INK;
+    ctx.fillRect(x - 5, y - 5, 11, 11);
+    ctx.fillStyle = pr.color;
+    ctx.fillRect(x - 4, y - 4, 9, 9);
+    ctx.fillStyle = '#fff9e6';
+    ctx.fillRect(x - 3, y - 3, 7, 7);
+    ctx.fillStyle = INK;
+    const r = pr.diceRoll;
+    if (r === 1 || r === 3 || r === 5) ctx.fillRect(x, y, 1, 1);
+    if (r >= 2) {
+      ctx.fillRect(x - 2, y - 2, 1, 1);
+      ctx.fillRect(x + 2, y + 2, 1, 1);
+    }
+    if (r >= 4) {
+      ctx.fillRect(x + 2, y - 2, 1, 1);
+      ctx.fillRect(x - 2, y + 2, 1, 1);
+    }
+    ctx.restore();
+    return;
+  }
+
+  if (pr.eyeId === 'fractal_prism') {
+    // Rotating sacred-geometry Sierpinski crystal triangle!
+    const r = Math.max(4, Math.round(pr.radius));
+    const spin = time * 6 + pr.id;
+    ctx.save();
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    for (let k = 0; k < 3; k++) {
+      const a = spin + (k * Math.PI * 2) / 3;
+      const vx = Math.round(x + Math.cos(a) * r);
+      const vy = Math.round(y + Math.sin(a) * r);
+      if (k === 0) ctx.moveTo(vx, vy);
+      else ctx.lineTo(vx, vy);
+    }
+    ctx.closePath();
+    ctx.stroke();
+    ctx.fillStyle = pr.color;
+    ctx.fill();
+    ctx.strokeStyle = pr.coreColor;
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(x - 1, y - 1, 2, 2);
+    ctx.restore();
+    return;
+  }
+
+  if (pr.eyeId === 'clockwork_pendulum' && pr.pendulum) {
+    // Gleaming swinging brass crescent scythe-pendulum!
+    const r = Math.max(6, Math.round(pr.radius));
+    ctx.save();
+    drawPixelDisc(ctx, x, y, r + 1, INK);
+    drawPixelDisc(ctx, x, y, r, '#c78c28');
+    drawPixelDisc(ctx, x, y, Math.max(3, r - 2), '#f5c75c');
+    ctx.fillStyle = '#fff9d6';
+    ctx.fillRect(x - 2, y - 2, 4, 4);
+    ctx.fillStyle = INK;
+    ctx.fillRect(x - 1, y - 1, 2, 2);
+    ctx.restore();
+    return;
+  }
+
+  if (pr.eyeId === 'blood_tax' || pr.isBloodRing) {
+    // Spinning serrated crimson Sanguine Tithe ring!
+    const r = Math.max(6, Math.round(pr.radius));
+    ctx.save();
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.strokeStyle = '#e82e52';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.stroke();
+    for (let k = 0; k < 4; k++) {
+      const a = time * 14 + (k * Math.PI) / 2;
+      ctx.fillStyle = '#ffd4de';
+      ctx.fillRect(Math.round(x + Math.cos(a) * r) - 1, Math.round(y + Math.sin(a) * r) - 1, 2, 2);
+    }
+    ctx.restore();
+    return;
+  }
+
+  if (pr.eyeId === 'psionic_inversion' || pr.isPsionicBaffle) {
+    // Rippling magenta-cyan psionic bullet-flipper wave!
+    const r = Math.max(8, Math.round(pr.radius));
+    ctx.save();
+    ctx.strokeStyle = '#e85ce0';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(x, y, r, ang - 0.9, ang + 0.9);
+    ctx.stroke();
+    ctx.strokeStyle = '#8cf7ff';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.arc(x, y, Math.max(3, r - 3), ang - 0.8, ang + 0.8);
+    ctx.stroke();
+    ctx.restore();
+    return;
+  }
+
+  if (pr.eyeId === 'blink_iris' || pr.isBlinkTear) {
+    // Crackling violet-cyan spatial diamond rift!
+    ctx.save();
+    ctx.fillStyle = INK;
+    ctx.fillRect(x - 5, y - 2, 11, 5);
+    ctx.fillRect(x - 2, y - 5, 5, 11);
+    ctx.fillStyle = '#9e70ff';
+    ctx.fillRect(x - 4, y - 1, 9, 3);
+    ctx.fillRect(x - 1, y - 4, 3, 9);
+    ctx.fillStyle = '#9cf5ff';
+    ctx.fillRect(x - 2, y - 1, 5, 3);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(x, y, 1, 1);
+    ctx.restore();
+    return;
+  }
+
+  if (pr.eyeId === 'symbiote_lash' || pr.isSymbioteLash) {
+    // Elastic glowing teal abyssal grappling tendril tip!
+    const dx = Math.cos(ang);
+    const dy = Math.sin(ang);
+    const tailX = Math.round(x - dx * 9);
+    const tailY = Math.round(y - dy * 9);
+    ctx.save();
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(tailX, tailY);
+    ctx.lineTo(x, y);
+    ctx.stroke();
+    ctx.strokeStyle = '#3ee0b8';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    drawPixelDisc(ctx, x, y, 4, INK);
+    drawPixelDisc(ctx, x, y, 3, '#3ee0b8');
+    ctx.fillStyle = '#d4fff5';
+    ctx.fillRect(x - 1, y - 1, 2, 2);
+    ctx.restore();
+    return;
+  }
+
+  if (pr.eyeId === 'abyssal_ink' || pr.isInkLob) {
+    // Deep-indigo bubbling Kraken Ink globe with teal bioluminescent sheen!
+    drawPixelDisc(ctx, x, y, 5.5, INK);
+    drawPixelDisc(ctx, x, y, 4.2, '#272c78');
+    ctx.fillStyle = '#6ef2dc';
+    ctx.fillRect(x - 2, y - 2, 3, 2);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(x - 2, y - 2, 1, 1);
+    return;
+  }
+
   if (pr.eyeId === 'cinder_mine' && pr.pyreMine) {
     // Spiked obsidian proximity pyre-mine with glowing magma pupil & armed trigger ring!
     const armed = pr.pyreMine.armed;
@@ -1664,6 +1824,40 @@ export function drawBossTelegraphs(
   }
 
   // 5. Xanathos Mimic Eye Charge or Phase 3 Death Tyrant Awakening Aura!
+  if (bs.action === 'aboleth_gaze_telegraph') {
+    ctx.save();
+    ctx.strokeStyle = blink ? '#ffffff' : '#ff4769';
+    ctx.lineWidth = blink ? 2 : 1.2;
+    ctx.setLineDash([6, 4]);
+    const spread = 0.56;
+    for (const idx of [-1, 0, 1]) {
+      const a = bs.laserAngle + idx * spread;
+      ctx.strokeStyle = idx === 0 ? (blink ? '#ffffff' : '#ff4769') : '#4af5d8';
+      ctx.beginPath();
+      ctx.moveTo(ex, ey - 4 + idx * 5);
+      ctx.lineTo(Math.round(ex + Math.cos(a) * 320), Math.round(ey - 4 + idx * 5 + Math.sin(a) * 320));
+      ctx.stroke();
+    }
+    ctx.restore();
+    return;
+  }
+
+  if (bs.action === 'aboleth_maelstrom') {
+    ctx.save();
+    for (let ring = 0; ring < 2; ring++) {
+      const phase = (time * 1.4 + ring * 0.5) % 1;
+      const rr = Math.round(132 * (1 - phase) + 24);
+      ctx.strokeStyle = ring === 0 ? '#4af5d8' : '#78ffe0';
+      ctx.lineWidth = 1.5;
+      ctx.globalAlpha = 0.62 * Math.sin(phase * Math.PI);
+      ctx.beginPath();
+      ctx.arc(ex, ey, rr, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+    return;
+  }
+
   if (bs.action === 'mimic_cast' || bs.action === 'phase_transform') {
     const col =
       bs.action === 'mimic_cast' && bs.mimicEyeId
@@ -1951,61 +2145,110 @@ export function drawXanathosTentacles(
   scale = 1,
   chargeGlow = 0,
 ): void {
-  const stalkAngles = [-2.4, -1.8, -1.3, -0.7, 0.25, 2.9];
-  const orbColors = ['#ff4f33', '#52dcff', '#a84dff', '#f5b33d', '#4de05e', '#59a6ff'];
+  // v6.0 Phase 9: 10 Full-Scale Imperial Arch-Beholder Eyestalks proportioned to Xanathos's colossal 92x92 hull!
+  // 6 upper-crown & rear stalks frame his 5-spire Imperial Crown cleanly; 4 flanking stalks sweep from his lower temples!
+  const stalkDefs: { ang: number; reach: number; back: boolean; color: string }[] = [
+    { ang: -2.72, reach: 61, back: true, color: '#ff4733' }, // Cinder / Disintegration
+    { ang: -2.32, reach: 64, back: true, color: '#52dcff' }, // Rime / Freezing Ray
+    { ang: -1.94, reach: 58, back: true, color: '#b85cff' }, // Void / Enervation
+    { ang: -1.20, reach: 58, back: true, color: '#ffe066' }, // Sovereign / Telekinesis
+    { ang: -0.82, reach: 64, back: true, color: '#4de05e' }, // Bile / Petrification
+    { ang: -0.42, reach: 61, back: true, color: '#59a6ff' }, // Tempest / Lightning
+    { ang: 3.04, reach: 56, back: false, color: '#ff5ca8' }, // Enthrall / Charm
+    { ang: 2.66, reach: 54, back: false, color: '#ff9c38' }, // Nova / Fear
+    { ang: 0.48, reach: 54, back: false, color: '#6ef5d8' }, // Chronos / Slow
+    { ang: 0.10, reach: 56, back: false, color: '#f576d1' }, // Hex / Death Ray
+  ];
 
-  for (let i = 0; i < stalkAngles.length; i++) {
-    const isBack = i < 4;
-    if ((layer === 'back') !== isBack) continue;
-    const baseA = stalkAngles[i];
-    const sway = Math.sin(time * (3.4 + chargeGlow * 3.0) + i * 1.35) * (0.28 + chargeGlow * 0.14);
+  // Sphere center inside the 92x92 canvas is slightly below sprite center (+5px)
+  const oxCenter = cx;
+  const oyCenter = cy + 5 * scale;
+
+  for (let i = 0; i < stalkDefs.length; i++) {
+    const def = stalkDefs[i];
+    if ((layer === 'back') !== def.back) continue;
+    const baseA = def.ang;
+    const sway = Math.sin(time * (3.0 + chargeGlow * 3.0) + i * 1.15) * (0.22 + chargeGlow * 0.12);
+    const curl = Math.cos(time * (2.6 + chargeGlow * 2.5) + i * 1.45) * 0.18;
     const a = baseA + sway;
 
     if (phase === 3) {
-      // Phase 3 Death Tyrant: Spectral cyan-violet floating eyes orbiting freely!
-      const oa = time * 1.5 + (i / stalkAngles.length) * Math.PI * 2;
-      const ox = Math.round(cx + Math.cos(oa) * 34 * scale);
-      const oy = Math.round(cy + Math.sin(oa) * 24 * scale);
-      drawPixelDisc(ctx, ox, oy, 5 * scale, INK);
-      drawPixelDisc(ctx, ox, oy, 4 * scale, i % 2 === 0 ? '#a84dff' : '#5ce1ff');
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(ox - 1, oy - 1, Math.max(1, Math.round(2 * scale)), Math.max(1, Math.round(2 * scale)));
-    } else {
-      // Phase 1-2 Arch-Beholder: 6 writhing segmented crimson-armored boss tentacles!
-      const r0 = 18 * scale;
-      const r1 = 27 * scale;
-      const r2 = 34 * scale;
-      const x0 = cx + Math.cos(baseA) * r0;
-      const y0 = cy + Math.sin(baseA) * r0;
-      const x1 = cx + Math.cos(a + 0.16) * r1;
-      const y1 = cy + Math.sin(a + 0.16) * r1;
-      const x2 = cx + Math.cos(a - 0.1) * r2;
-      const y2 = cy + Math.sin(a - 0.1) * r2;
+      // Phase 3 Death Tyrant: 10 Haunting Spectral Ghost-Eyes orbiting with trailing cyan-violet wisps!
+      const ring = i % 2;
+      const spd = ring === 0 ? 1.35 : -1.1;
+      const oa = time * spd + (i / stalkDefs.length) * Math.PI * 2;
+      const rx = (ring === 0 ? 56 : 49) * scale;
+      const ry = (ring === 0 ? 39 : 44) * scale;
+      const ex = Math.round(oxCenter + Math.cos(oa) * rx);
+      const ey = Math.round(oyCenter + Math.sin(oa) * ry);
+      const col = i % 2 === 0 ? '#b85cff' : '#5ce1ff';
+      const trailSign = spd > 0 ? -1 : 1;
 
-      // Outline pass
-      for (let s = 0; s <= 6; s++) {
-        const t = s / 6;
+      // Trailing ethereal comet wisp tail behind each floating Death Tyrant eye
+      for (let t = 3; t >= 1; t--) {
+        const ta = oa + trailSign * t * 0.14;
+        const tx = Math.round(oxCenter + Math.cos(ta) * rx);
+        const ty = Math.round(oyCenter + Math.sin(ta) * ry);
+        drawPixelDisc(ctx, tx, ty, (4.2 - t * 0.9) * scale, col);
+      }
+
+      // Spectral flaming ghost-eye orb
+      drawPixelDisc(ctx, ex, ey, 6.8 * scale, INK);
+      drawPixelDisc(ctx, ex, ey, 5.6 * scale, col);
+      drawPixelDisc(ctx, ex, ey, 3.6 * scale, '#e6fcff');
+      ctx.fillStyle = INK;
+      ctx.fillRect(ex - 1, ey - Math.max(1, Math.round(2 * scale)), Math.max(1, Math.round(2 * scale)), Math.max(2, Math.round(4 * scale)));
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(ex - Math.max(1, Math.round(2 * scale)), ey - Math.max(1, Math.round(2 * scale)), Math.max(1, Math.round(2 * scale)), Math.max(1, Math.round(2 * scale)));
+    } else {
+      // Phase 1-2 Arch-Beholder: 10 Towering Segmented Crimson-Armored Boss Eyestalks!
+      const r0 = 26 * scale;
+      const r1 = def.reach * 0.72 * scale;
+      const r2 = def.reach * scale;
+      const x0 = oxCenter + Math.cos(baseA) * r0;
+      const y0 = oyCenter + Math.sin(baseA) * r0;
+      const x1 = oxCenter + Math.cos(a + 0.24 + curl) * r1;
+      const y1 = oyCenter + Math.sin(a + 0.24 + curl) * r1;
+      const x2 = oxCenter + Math.cos(a - 0.14 - curl * 0.6) * r2;
+      const y2 = oyCenter + Math.sin(a - 0.14 - curl * 0.6) * r2;
+
+      const segs = 11;
+      // 1. Crisp dark ink outline pass
+      for (let s = 0; s <= segs; s++) {
+        const t = s / segs;
         const inv = 1 - t;
         const sx = inv * inv * x0 + 2 * inv * t * x1 + t * t * x2;
         const sy = inv * inv * y0 + 2 * inv * t * y1 + t * t * y2;
-        drawPixelDisc(ctx, sx, sy, lerp(4, 2.2, t) * scale + 1, INK);
+        drawPixelDisc(ctx, sx, sy, lerp(6.6, 3.6, t) * scale + 1.2, INK);
       }
-      // Armored crimson-slate flesh pass
-      for (let s = 0; s <= 6; s++) {
-        const t = s / 6;
+      // 2. Muscular armored crimson-obsidian segmented stalk body pass
+      for (let s = 0; s <= segs; s++) {
+        const t = s / segs;
         const inv = 1 - t;
         const sx = inv * inv * x0 + 2 * inv * t * x1 + t * t * x2;
         const sy = inv * inv * y0 + 2 * inv * t * y1 + t * t * y2;
-        drawPixelDisc(ctx, sx, sy, lerp(4, 2.2, t) * scale, s % 2 === 0 ? '#6e2131' : '#9c3448');
+        const r = lerp(6.2, 3.3, t) * scale;
+        drawPixelDisc(ctx, sx, sy, r, s % 2 === 0 ? '#571525' : '#8c283d');
+        // Upper scaled ridge specular highlight
+        if (s % 2 === 1) {
+          drawPixelDisc(ctx, sx - 1 * scale, sy - 1 * scale, Math.max(1, r * 0.45), '#cf5265');
+        }
       }
-      // Blazing elemental boss eye cup at tip (flares white-gold during Tyrant Beam charge!)
+      // 3. Sculpted Hooded Beholder Eye-Cup & Glowing Elemental Eye at Tip!
+      const tipX = Math.round(x2);
+      const tipY = Math.round(y2);
       const tipColor =
-        chargeGlow > 0.35 && Math.floor(time * 22 + i) % 2 === 0 ? '#fff5c4' : orbColors[i];
-      drawPixelDisc(ctx, x2, y2, 4.5 * scale, INK);
-      drawPixelDisc(ctx, x2, y2, 3.5 * scale, tipColor);
+        chargeGlow > 0.35 && Math.floor(time * 22 + i) % 2 === 0 ? '#fff5c4' : def.color;
+      drawPixelDisc(ctx, tipX, tipY, 7.2 * scale, INK);
+      drawPixelDisc(ctx, tipX, tipY, 6.0 * scale, '#7d2236');
+      drawPixelDisc(ctx, tipX, tipY, 4.6 * scale, '#f5eedc');
+      drawPixelDisc(ctx, tipX, tipY, 3.4 * scale, tipColor);
+      // Dark vertical slit pupil + crisp specular glint!
+      ctx.fillStyle = INK;
+      ctx.fillRect(tipX - 1, tipY - Math.max(1, Math.round(2 * scale)), Math.max(1, Math.round(2 * scale)), Math.max(2, Math.round(4 * scale)));
       ctx.fillStyle = '#ffffff';
       const gleam = Math.max(1, Math.round(2 * scale));
-      ctx.fillRect(Math.round(x2) - 1, Math.round(y2) - 1, gleam, gleam);
+      ctx.fillRect(tipX - Math.max(1, Math.round(2 * scale)), tipY - Math.max(1, Math.round(2 * scale)), gleam, gleam);
     }
   }
 }
@@ -2021,11 +2264,11 @@ export function drawBossDynamicExtras(
 
   // v4.0 Phase 2: Front-layer Staggered / Exposed Orbiting Golden Stars (+ Ignis-Kar Vent Steam!)
   if (layer === 'front' && e.bossState && (e.bossState.vulnerableTimer ?? 0) > 0) {
-    const crownY = ey - e.radius - 10;
+    const crownY = ey - e.radius - 16;
     for (let s = 0; s < 3; s++) {
       const a = time * 5.2 + (s * Math.PI * 2) / 3;
-      const sx = Math.round(ex + Math.cos(a) * 14);
-      const sy = Math.round(crownY + Math.sin(a) * 4);
+      const sx = Math.round(ex + Math.cos(a) * 18);
+      const sy = Math.round(crownY + Math.sin(a) * 5);
       ctx.fillStyle = INK;
       ctx.fillRect(sx - 2, sy - 2, 5, 5);
       ctx.fillStyle = s % 2 === 0 ? '#ffe866' : '#ffffff';
@@ -2035,61 +2278,61 @@ export function drawBossDynamicExtras(
     if (e.kind === 'boss_ignis') {
       // Billowing white-gold overheat exhaust steam jets!
       for (const side of [-1, 1]) {
-        const rise = Math.floor((time * 28 + (side > 0 ? 5 : 0)) % 12);
-        const vx = ex + side * 12;
-        const vy = ey - 10 - rise;
+        const rise = Math.floor((time * 28 + (side > 0 ? 5 : 0)) % 14);
+        const vx = ex + side * 20;
+        const vy = ey - 32 - rise;
         ctx.fillStyle = '#fff5cc';
-        ctx.fillRect(vx - 2, vy, 4, 3);
+        ctx.fillRect(vx - 3, vy, 6, 4);
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(vx - 1, vy, 2, 2);
       }
     }
   }
 
-  // BOSS 1: Ossuary Warden — 4 orbiting floating bone-rib shield plates (fast gleaming guard in Phase II!)
+  // BOSS 1: Ossuary Warden (78x78) — 4 orbiting floating bone-rib shield plates!
   if (e.kind === 'boss_ossuary') {
     const guarding = e.shieldActive;
     const speed = guarding ? 5.6 : 1.8;
-    const radX = guarding ? 23 : 26;
-    const radY = guarding ? 15 : 14;
+    const radX = guarding ? 36 : 41;
+    const radY = guarding ? 20 : 21;
     for (let i = 0; i < 4; i++) {
       const a = time * speed + (i * Math.PI) / 2;
       const isFront = Math.sin(a) >= 0;
       if ((layer === 'front') !== isFront) continue;
       const rx = Math.round(ex + Math.cos(a) * radX);
-      const ry = Math.round(ey + Math.sin(a) * radY);
+      const ry = Math.round(ey + 2 + Math.sin(a) * radY);
       ctx.fillStyle = guarding ? '#ffe580' : INK;
-      ctx.fillRect(rx - 4, ry - 5, 8, 10);
+      ctx.fillRect(rx - 5, ry - 6, 10, 12);
       ctx.fillStyle = guarding ? '#fff4d4' : '#dbd0ba';
-      ctx.fillRect(rx - 3, ry - 4, 6, 8);
+      ctx.fillRect(rx - 4, ry - 5, 8, 10);
       ctx.fillStyle = '#ffffff';
-      ctx.fillRect(rx - 3, ry - 4, 2, 7);
+      ctx.fillRect(rx - 4, ry - 5, 2, 8);
       ctx.fillStyle = guarding ? '#e0a84a' : '#8c7e6a';
-      ctx.fillRect(rx + 1, ry - 2, 2, 5);
+      ctx.fillRect(rx + 1, ry - 3, 3, 7);
     }
     return;
   }
 
-  // BOSS 4: Ignis-Kar, The Iron Censer — Twin Swinging Flaming Iron Censers on Chains!
+  // BOSS 4: Ignis-Kar, The Iron Censer (82x82) — Twin Swinging Flaming Iron Censers on Chains!
   if (e.kind === 'boss_ignis') {
     const bs = e.bossState;
     const orbiting = bs?.action === 'censer_orbit';
     const jumpY = bs ? Math.round(bs.jumpHeight) : 0;
     const prog = orbiting && bs ? 1 - clamp(bs.actionTimer / Math.max(0.01, bs.maxActionTimer), 0, 1) : 0;
-    const orbitR = orbiting ? 32 + Math.sin(prog * Math.PI) * 66 : 26;
+    const orbitR = orbiting ? 46 + Math.sin(prog * Math.PI) * 66 : 42;
     const baseAng = orbiting && bs ? bs.laserAngle : time * 1.9;
 
     for (let i = 0; i < 2; i++) {
       const a = baseAng + i * Math.PI;
       const isFront = Math.sin(a) >= 0;
       if ((layer === 'front') !== isFront) continue;
-      const anchorX = ex + (i === 0 ? -16 : 16);
+      const anchorX = ex + (i === 0 ? -27 : 27);
       const anchorY = ey - 2 - jumpY;
       const cx = Math.round(ex + Math.cos(a) * orbitR);
-      const cy = Math.round(ey - jumpY + Math.sin(a) * (orbiting ? orbitR * 0.82 : 13));
+      const cy = Math.round(ey - jumpY + Math.sin(a) * (orbiting ? orbitR * 0.82 : 20));
 
       // Forged iron chain links connecting pauldron to blazing censer ball
-      const steps = orbiting ? 7 : 4;
+      const steps = orbiting ? 8 : 5;
       for (let s = 1; s < steps; s++) {
         const t = s / steps;
         const lx = Math.round(lerp(anchorX, cx, t));
@@ -2101,84 +2344,83 @@ export function drawBossDynamicExtras(
       }
 
       // Blazing spiked iron censer orb!
-      drawPixelDisc(ctx, cx, cy, 8, INK);
-      drawPixelDisc(ctx, cx, cy, 7, '#592018');
-      drawPixelDisc(ctx, cx, cy, 5, '#ff5a1f');
-      drawPixelDisc(ctx, cx, cy, 3, '#ffe066');
+      drawPixelDisc(ctx, cx, cy, 10, INK);
+      drawPixelDisc(ctx, cx, cy, 8.5, '#592018');
+      drawPixelDisc(ctx, cx, cy, 6, '#ff5a1f');
+      drawPixelDisc(ctx, cx, cy, 3.5, '#ffe066');
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(cx - 1, cy - 1, 2, 2);
     }
     return;
   }
 
-  // BOSS 5: Velora, The Frosted Mirror — 6 Orbiting Faceted Crystal Ice Shards!
+  // BOSS 5: Velora, The Frosted Mirror (80x82) — 6 Orbiting Faceted Crystal Ice Shards!
   if (e.kind === 'boss_velora') {
     const floatBob = Math.round(Math.sin(time * 5 + e.id) * 2.5) - 4;
     for (let i = 0; i < 6; i++) {
       const a = time * (e.phase === 2 ? 2.6 : 1.7) + (i / 6) * Math.PI * 2;
       const isFront = Math.sin(a) >= 0;
       if ((layer === 'front') !== isFront) continue;
-      const sx = Math.round(ex + Math.cos(a) * 28);
-      const sy = Math.round(ey + floatBob + Math.sin(a) * 16);
+      const sx = Math.round(ex + Math.cos(a) * 44);
+      const sy = Math.round(ey + floatBob + Math.sin(a) * 24);
       ctx.fillStyle = INK;
-      ctx.fillRect(sx - 3, sy - 4, 6, 8);
+      ctx.fillRect(sx - 3, sy - 5, 6, 10);
       ctx.fillStyle = i % 2 === 0 ? '#7ae8ff' : '#b8f7ff';
-      ctx.fillRect(sx - 2, sy - 3, 4, 6);
+      ctx.fillRect(sx - 2, sy - 4, 4, 8);
       ctx.fillStyle = '#ffffff';
-      ctx.fillRect(sx - 1, sy - 2, 2, 3);
+      ctx.fillRect(sx - 1, sy - 3, 2, 4);
     }
     return;
   }
 
-  // BOSS 6: Xylos, The Mycelial Overmind — 6 Orbiting Bioluminescent Spore Globes!
+  // BOSS 6: Xylos, The Mycelial Overmind (86x84) — 6 Orbiting Bioluminescent Spore Globes!
   if (e.kind === 'boss_xylos') {
     for (let i = 0; i < 6; i++) {
       const a = time * (e.phase === 2 ? 2.4 : 1.5) + (i / 6) * Math.PI * 2;
       const isFront = Math.sin(a) >= 0;
       if ((layer === 'front') !== isFront) continue;
-      const sx = Math.round(ex + Math.cos(a) * 30);
-      const sy = Math.round(ey - 4 + Math.sin(a) * 18);
-      drawPixelDisc(ctx, sx, sy, 4, INK);
-      drawPixelDisc(ctx, sx, sy, 3, i % 2 === 0 ? '#a3ff57' : '#f576d1');
+      const sx = Math.round(ex + Math.cos(a) * 46);
+      const sy = Math.round(ey - 4 + Math.sin(a) * 26);
+      drawPixelDisc(ctx, sx, sy, 5, INK);
+      drawPixelDisc(ctx, sx, sy, 3.8, i % 2 === 0 ? '#a3ff57' : '#f576d1');
       ctx.fillStyle = '#ffffff';
-      ctx.fillRect(sx - 1, sy - 1, 1, 1);
+      ctx.fillRect(sx - 1, sy - 1, 2, 1);
     }
     return;
   }
 
-  // SECRET BOSS B: Xyrath, Elder Brain — 6 Orbiting Bioluminescent Turquoise-Magenta Psi-Sparks!
+  // SECRET BOSS B: Xyrath, Elder Brain (90x90) — 6 Orbiting Bioluminescent Turquoise-Magenta Psi-Sparks!
   if (e.kind === 'boss_xyrath') {
     for (let i = 0; i < 6; i++) {
       const a = -time * (e.phase === 2 ? 2.5 : 1.6) + (i / 6) * Math.PI * 2;
       const isFront = Math.sin(a) >= 0;
       if ((layer === 'front') !== isFront) continue;
-      const sx = Math.round(ex + Math.cos(a) * 34);
-      const sy = Math.round(ey - 2 + Math.sin(a) * 20);
-      drawPixelDisc(ctx, sx, sy, 4, INK);
-      drawPixelDisc(ctx, sx, sy, 3, i % 2 === 0 ? '#5cf2de' : '#e85ce0');
+      const sx = Math.round(ex + Math.cos(a) * 48);
+      const sy = Math.round(ey - 2 + Math.sin(a) * 28);
+      drawPixelDisc(ctx, sx, sy, 5, INK);
+      drawPixelDisc(ctx, sx, sy, 3.8, i % 2 === 0 ? '#5cf2de' : '#e85ce0');
       ctx.fillStyle = '#ffffff';
-      ctx.fillRect(sx - 1, sy - 1, 1, 1);
+      ctx.fillRect(sx - 1, sy - 1, 2, 1);
     }
     return;
   }
 
-  // BOSS 7: Astraeos, The Grand Astrolabe — 3 Interlocking Counter-Rotating Golden Astrolabe Rings!
+  // BOSS 7: Astraeos, The Grand Astrolabe (86x86) — 3 Interlocking Counter-Rotating Golden Astrolabe Rings!
   if (e.kind === 'boss_astraeos') {
     const floatBob = Math.round(Math.sin(time * 5 + e.id) * 2.5) - 4;
     const cy = ey + floatBob - 2;
     const spdMult = e.phase === 2 ? 1.65 : 1.0;
     const rings: { rx: number; ry: number; tilt: number; speed: number; col: string }[] = [
-      { rx: 32, ry: 13, tilt: time * 0.7 * spdMult, speed: 2.1 * spdMult, col: '#f0c451' },
-      { rx: 28, ry: 12, tilt: -time * 0.9 * spdMult + 1.05, speed: -2.5 * spdMult, col: '#9ce8ff' },
-      { rx: 35, ry: 15, tilt: time * 0.45 * spdMult + 2.1, speed: 1.5 * spdMult, col: '#ffe382' },
+      { rx: 48, ry: 20, tilt: time * 0.7 * spdMult, speed: 2.1 * spdMult, col: '#f0c451' },
+      { rx: 43, ry: 18, tilt: -time * 0.9 * spdMult + 1.05, speed: -2.5 * spdMult, col: '#9ce8ff' },
+      { rx: 52, ry: 22, tilt: time * 0.45 * spdMult + 2.1, speed: 1.5 * spdMult, col: '#ffe382' },
     ];
     ctx.save();
     for (let rIdx = 0; rIdx < rings.length; rIdx++) {
       const rg = rings[rIdx];
       const cosT = Math.cos(rg.tilt);
       const sinT = Math.sin(rg.tilt);
-      // Draw back half or front half of each tilted celestial ellipse!
-      const segs = 24;
+      const segs = 32;
       for (let s = 0; s < segs; s++) {
         const a = (s / segs) * Math.PI * 2;
         const isFront = Math.sin(a) >= 0;
@@ -2190,7 +2432,6 @@ export function drawBossDynamicExtras(
         ctx.fillStyle = s % 6 === 0 ? '#ffffff' : rg.col;
         ctx.fillRect(px, py, s % 6 === 0 ? 2 : 1, s % 6 === 0 ? 2 : 1);
       }
-      // Orbiting celestial jewel bead gliding along each astrolabe ring
       const ba = time * rg.speed + rIdx * 2.1;
       const beadFront = Math.sin(ba) >= 0;
       if ((layer === 'front') === beadFront) {
@@ -2198,8 +2439,8 @@ export function drawBossDynamicExtras(
         const by0 = Math.sin(ba) * rg.ry;
         const bx = Math.round(ex + bx0 * cosT - by0 * sinT);
         const by = Math.round(cy + bx0 * sinT + by0 * cosT);
-        drawPixelDisc(ctx, bx, by, 3, INK);
-        drawPixelDisc(ctx, bx, by, 2, rg.col);
+        drawPixelDisc(ctx, bx, by, 3.5, INK);
+        drawPixelDisc(ctx, bx, by, 2.5, rg.col);
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(bx, by, 1, 1);
       }
@@ -2208,9 +2449,11 @@ export function drawBossDynamicExtras(
     return;
   }
 
-  // FINALE BOSS: Xanathos — 6 Procedural Boss Tentacles (Phase 1-2) OR 6 Spectral Ghost Eyes (Phase 3)!
+  // FINALE BOSS: Xanathos (92x92) — 10 Full-Scale Procedural Eyestalks (Phase 1-2) OR 10 Spectral Ghost Eyes (Phase 3)!
   if (e.kind === 'boss_xanathos') {
     const floatBob = Math.round(Math.sin(time * 6 + e.id) * 2.5) - 4;
-    drawXanathosTentacles(ctx, ex, ey + floatBob - 2, time, e.phase, layer, 1, 0);
+    const chargeGlow =
+      e.bossState?.action === 'laser_telegraph' || e.bossState?.action === 'laser_sweep' ? 0.85 : 0;
+    drawXanathosTentacles(ctx, ex, ey + floatBob - 2, time, e.phase, layer, 1, chargeGlow);
   }
 }

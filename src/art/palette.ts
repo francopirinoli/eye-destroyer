@@ -14,7 +14,8 @@ export type BiomeId =
   | 'observatory'
   | 'throne'
   | 'guildhall'
-  | 'mindflayer_deep';
+  | 'mindflayer_deep'
+  | 'black_loch';
 
 export interface BiomePalette {
   id: BiomeId;
@@ -599,7 +600,7 @@ export const SECRET_BIOMES: Record<SecretFloorId, BiomePalette> = {
     level: 6,
     name: 'THE MIND-FLAYER DEEP',
     subtitle: 'SECRET BRANCH · ELDER BRAIN SANCTUM',
-    musicTrack: 'floor7',
+    musicTrack: 'mindflayer_deep',
     ink: '#070614',
     shadow: '#110f29',
     wallDark: '#1e1b45',
@@ -626,6 +627,40 @@ export const SECRET_BIOMES: Record<SecretFloorId, BiomePalette> = {
     clothDark: '#4d145c',
     clothMid: '#a82eb8',
     eyeGlow: '#5cf2de',
+  },
+  // SECRET FLOOR C: THE BLACK LOCH — Deep subterranean abyssal lake, bioluminescent kelp-teal & sunken coral-gold
+  black_loch: {
+    id: 'black_loch',
+    level: 4,
+    name: 'THE BLACK LOCH',
+    subtitle: 'SECRET BRANCH · ABYSSAL LAKE OF THE ABOLETH',
+    musicTrack: 'black_loch',
+    ink: '#040a12',
+    shadow: '#081824',
+    wallDark: '#0f2a3b',
+    wallMid: '#184254',
+    wallLight: '#286678',
+    wallTrim: '#4da8b3',
+    floorDark: '#0b202e',
+    floorA: '#123142',
+    floorB: '#0f2a3a',
+    floorCrack: '#061521',
+    floorHighlight: '#1e4e63',
+    pitBg: '#03131f',
+    pitWallDark: '#092436',
+    pitLip: '#34ccb8',
+    accentDark: '#125c52',
+    accentMid: '#2dc9a6',
+    accentBright: '#78ffe0',
+    torchCore: '#e8fffb',
+    torchMid: '#4af5d8',
+    torchOuter: '#14878f',
+    torchDither: '#4af5d8',
+    ambientTint: '#040d17',
+    moteColor: '#78ffe0',
+    clothDark: '#0c404a',
+    clothMid: '#1d828c',
+    eyeGlow: '#ff4769',
   },
 };
 

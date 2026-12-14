@@ -276,6 +276,61 @@ export function updateRoomHazardsAndArena(ctx: CombatContext, dt: number): void 
     room.lavaVentTimer = 2.4;
   }
 
+  // v6.0 Black Loch Thermal Bubble Vents (`bubble_vent`): periodically erupt buoyant upwelling geysers!
+  if (!room.cleared && hasActiveEnemy) {
+    const bVents: [number, number][] = [];
+    for (let r = 0; r < ROOM_ROWS; r++) {
+      for (let c = 0; c < ROOM_COLS; c++) {
+        if (room.tiles[r][c] === 'bubble_vent') bVents.push([c, r]);
+      }
+    }
+    if (bVents.length > 0) {
+      room.bubbleVentTimer = (room.bubbleVentTimer ?? 2.6) - dt;
+      if (room.bubbleVentTimer <= 0) {
+        room.bubbleVentTimer = 3.4;
+        ctx.sound.playPickup(false);
+        for (const [vc, vr] of bVents) {
+          const vx = ROOM_OFFSET_X + vc * TILE_SIZE + TILE_SIZE / 2;
+          const vy = ROOM_OFFSET_Y + vr * TILE_SIZE + TILE_SIZE / 2;
+          ctx.particles.spawnShockwave(vx, vy, 38, '#4af5d8', 0.34);
+          ctx.particles.spawnBurst(vx, vy, 12, '#9cfaff', 22, 92, 0.22, 0.55, 2);
+          // Buoyant shock pushes nearby enemies & deflects bullets outward!
+          for (const e of room.enemies) {
+            if (e.hp <= 0 || e.spawnTimer > 0 || e.submergeTimer > 0) continue;
+            const d = dist(vx, vy, e.x, e.y);
+            if (d <= 44 + e.radius) {
+              const pushA = angleBetween(vx, vy, e.x, e.y);
+              if (!e.isBoss && e.kind !== 'loch_sluice_pylon') {
+                e.vx += Math.cos(pushA) * 145;
+                e.vy += Math.sin(pushA) * 145;
+              }
+              if (e.kind !== 'boss_aboleth') {
+                damageEnemy(ctx, e, 14, '#78ffe0', pushA, 45, 'abyssal_ink');
+              }
+            }
+          }
+          // Gentle buoyant boost for the Beholder if hovering right over a thermal vent!
+          const pd = dist(vx, vy, ctx.player.x, ctx.player.y);
+          if (pd <= 36) {
+            const pAng = pd > 2 ? angleBetween(vx, vy, ctx.player.x, ctx.player.y) : ctx.player.aimAngle;
+            ctx.player.vx += Math.cos(pAng) * 105;
+            ctx.player.vy += Math.sin(pAng) * 105;
+          }
+          for (const pr of ctx.projectiles) {
+            if (!pr.fromPlayer && !pr.lobArc && dist(vx, vy, pr.x, pr.y) <= 40) {
+              const defA = angleBetween(vx, vy, pr.x, pr.y);
+              const spd = Math.hypot(pr.vx, pr.vy);
+              pr.vx = Math.cos(defA) * spd;
+              pr.vy = Math.sin(defA) * spd;
+            }
+          }
+        }
+      }
+    }
+  } else {
+    room.bubbleVentTimer = 2.4;
+  }
+
   // Depth VII Paired Warp Sigils (`warp_sigil`): stepping onto Sigil A blinks the Beholder cleanly to Sigil B!
   if ((ctx.player.warpCooldown ?? 0) <= 0) {
     const warpPairs = getWarpSigilPairs(room);
@@ -527,6 +582,13 @@ export function checkRoomClear(ctx: CombatContext): void {
       showBanner(ctx, 'CURSED RELIQUARY CLEARED!', 'FREE OCULAR STALK UNSEALED', '#d699ff', 3.2);
     }
   } else if (ctx.room.type === 'combat') {
+    if (!ctx.player.tookDamageInRoom) {
+      ctx.player.flawlessRoomStreak = (ctx.player.flawlessRoomStreak ?? 0) + 1;
+      progression.recordEvent({ type: 'flawless_room_streak', streak: ctx.player.flawlessRoomStreak });
+    }
+    if (ctx.floor.secretFloorId) {
+      progression.recordEvent({ type: 'secret_floor_room_cleared' });
+    }
     const dropChance = Math.min(0.46, 0.3 + ctx.player.stats.luck * 0.014);
     if (ctx.rng.chance(dropChance)) {
       const cx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
@@ -1027,9 +1089,43 @@ export function interactRoomFeature(ctx: CombatContext): boolean {
       showBanner(
         ctx,
         'MIND-FLAYER DEEP RIFT OPENED!',
-        'STEP INTO THE PSIONIC BRINE RIFT TO FACE XYRATH',
+        'PRESS INTERACT AT THE PSIONIC BRINE RIFT TO FACE XYRATH',
         '#5cf2de',
         3.2,
+      );
+      return true;
+    }
+
+    if (m.kind === 'tidal_sluice') {
+      const toothCost = m.costTeeth ?? 20;
+      if (p.keys >= 1 && p.bombs >= 1) {
+        p.keys -= 1;
+        p.bombs -= 1;
+        ctx.particles.spawnText(m.x, m.y - 24, 'OFFERED 1 KEY + 1 BOMB!', '#4af5d8', 1.0);
+      } else if (p.teeth >= toothCost) {
+        p.teeth -= toothCost;
+        ctx.particles.spawnText(m.x, m.y - 24, `OFFERED ${toothCost} GOLD TEETH!`, '#ffd54f', 1.0);
+      } else {
+        ctx.sound.playHit(false);
+        ctx.particles.spawnText(m.x, m.y - 20, `NEED 1 KEY+1 BOMB OR ${toothCost}T`, '#ff7878', 1.0);
+        return true;
+      }
+      m.usesLeft = 0;
+      m.cooldown = 1.0;
+      ctx.room.secretPortal = 'black_loch';
+      const rp = getSecretPortalPos(ctx.room);
+      ctx.sound.playAltarUse('fusion');
+      ctx.sound.playSynergyProc();
+      ctx.shake = Math.max(ctx.shake, 7.0);
+      ctx.particles.spawnShockwave(m.x, m.y, 74, '#4af5d8', 0.44);
+      ctx.particles.spawnShockwave(rp.x, rp.y, 68, '#78ffe0', 0.48);
+      ctx.particles.spawnBurst(rp.x, rp.y, 26, '#4af5d8', 30, 125, 0.25, 0.65, 2);
+      showBanner(
+        ctx,
+        'BLACK LOCH WHIRLPOOL OPENED!',
+        "PRESS INTERACT AT THE ABYSSAL WHIRLPOOL TO PLUNGE INTO S'GOTHRA'S LAKE",
+        '#4af5d8',
+        3.4,
       );
       return true;
     }
@@ -1143,6 +1239,46 @@ export function interactRoomFeature(ctx: CombatContext): boolean {
     }
     if (foundNpc) {
       ctx.onTalkNpc(closestNpc);
+      return true;
+    }
+  }
+
+  // 4. Floor Ascension Rift, Eldritch Pact Portal & Secret Floor Portals ([E] / Interact — prevents accidental floor jumps!)
+  if (ctx.room.trapdoorOpen) {
+    const tx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
+    const ty = ROOM_OFFSET_Y + 46;
+    if (dist(p.x, p.y, tx, ty) <= 38) {
+      ctx.onDescendFloor();
+      return true;
+    }
+  }
+
+  if (ctx.room.pactPortalOpen) {
+    const px = ROOM_OFFSET_X + ROOM_INNER_W / 2 + 78;
+    const py = ROOM_OFFSET_Y + 46;
+    if (dist(p.x, p.y, px, py) <= 38) {
+      ctx.onEnterPactRoom();
+      return true;
+    }
+  }
+
+  if (ctx.room.secretPortal && ctx.onEnterSecretFloor) {
+    const sp = getSecretPortalPos(ctx.room);
+    if (dist(p.x, p.y, sp.x, sp.y) <= 38) {
+      const targetSecret = ctx.room.secretPortal;
+      if (targetSecret === 'guildhall') {
+        if ((p.guildSeals ?? 0) >= 2) {
+          p.guildSeals -= 2;
+          ctx.room.secretPortal = null;
+          ctx.onEnterSecretFloor('guildhall');
+        } else {
+          ctx.sound.playHit(false);
+          ctx.particles.spawnText(sp.x, sp.y - 20, `NEED 2 GUILD SEALS (${p.guildSeals ?? 0}/2)`, '#ff7878', 0.95);
+        }
+        return true;
+      }
+      ctx.room.secretPortal = null;
+      ctx.onEnterSecretFloor(targetSecret);
       return true;
     }
   }
@@ -1833,41 +1969,8 @@ export function updatePickupsAndPedestals(ctx: CombatContext, dt: number): void 
     }
   }
 
-  // Trapdoor descent (Boss room)
-  if (ctx.room.trapdoorOpen) {
-    const tx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
-    const ty = ROOM_OFFSET_Y + 46;
-    if (dist(p.x, p.y, tx, ty) < 16) {
-      ctx.onDescendFloor();
-    }
-  }
-
-  // Pact Portal (Boss room)
-  if (ctx.room.pactPortalOpen) {
-    const px = ROOM_OFFSET_X + ROOM_INNER_W / 2 + 78;
-    const py = ROOM_OFFSET_Y + 46;
-    if (dist(p.x, p.y, px, py) < 16) {
-      ctx.onEnterPactRoom();
-    }
-  }
-
-  // v4.0 Phase 6 Secret Branch Floor Portal (Guildhall 2-Seal Gate OR Mind-Flayer Deep Psionic Rift!)
-  if (ctx.room.secretPortal && ctx.onEnterSecretFloor) {
-    const sp = getSecretPortalPos(ctx.room);
-    if (dist(p.x, p.y, sp.x, sp.y) < 18) {
-      const targetSecret = ctx.room.secretPortal;
-      if (targetSecret === 'guildhall') {
-        if ((p.guildSeals ?? 0) >= 2) {
-          p.guildSeals -= 2;
-          ctx.room.secretPortal = null;
-          ctx.onEnterSecretFloor('guildhall');
-        }
-      } else {
-        ctx.room.secretPortal = null;
-        ctx.onEnterSecretFloor('mindflayer_deep');
-      }
-    }
-  }
+  // Note (v6.0): Floor Ascension Rifts, Pact Portals, and Secret Branch Portals now require explicit
+  // Interact ([E] / Gamepad A / Touch INTERACT) in `interactRoomFeature()` to prevent accidental exits.
 }
 
 /**

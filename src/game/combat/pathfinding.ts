@@ -71,7 +71,8 @@ export function isNonBlockingFloorTile(tile: TileKind): boolean {
     tile === 'lava_vent' ||
     tile === 'ice_floor' ||
     tile === 'mycelium' ||
-    tile === 'warp_sigil'
+    tile === 'warp_sigil' ||
+    tile === 'bubble_vent'
   );
 }
 

@@ -1,6 +1,6 @@
 /**
- * Builds the Eye Destroyer v5.0 Android APK via Gradle and copies it to:
- *   release/eye-destroyer-v5.0-android.apk
+ * Builds the Eye Destroyer v6.0 Android APK via Gradle and copies it to:
+ *   release/eye-destroyer-v6.0-android.apk
  *
  * Automatically detects:
  * - JDK 17+ (including Android Studio's bundled `jbr` / `jre`, Eclipse Adoptium, Microsoft, Oracle JDKs)
@@ -149,7 +149,7 @@ if (!fs.existsSync(sourceApk)) {
 }
 
 fs.mkdirSync(RELEASE_DIR, { recursive: true });
-const outApk = path.join(RELEASE_DIR, 'eye-destroyer-v5.0-android.apk');
+const outApk = path.join(RELEASE_DIR, 'eye-destroyer-v6.0-android.apk');
 fs.copyFileSync(sourceApk, outApk);
 const mb = (fs.statSync(outApk).size / (1024 * 1024)).toFixed(2);
 console.log(`\n[SUCCESS] Built ${path.relative(ROOT, outApk)} (${mb} MB)!`);

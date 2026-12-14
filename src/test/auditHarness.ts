@@ -1,5 +1,8 @@
+import { getSecretPortalPos } from '../art/doors';
 import { getEnemyAtlas } from '../art/enemiesArt';
+import { getHeroSpriteBank } from '../art/heroesArt';
 import { getItemAtlas } from '../art/items';
+import { getMinionSpriteBank } from '../art/minionsArt';
 import { getNpcAtlas } from '../art/npcsArt';
 import { getBiome, SECRET_BIOMES } from '../art/palette';
 import { getBiomeTileset } from '../art/tileset';
@@ -22,6 +25,7 @@ import { ALL_ARCADE_GAMES, ARCADE_EXCLUSIVE_RELIC_IDS, TREASURY_MILESTONES } fro
 import { COMPLETION_MARK_DEFS, getUnlockForReward, UNLOCK_DEFINITIONS } from '../content/unlocks';
 import { BEHOLDER_VARIANTS } from '../content/variants';
 import { SoundEngine } from '../engine/audio';
+import { COMPOSED_TRACKS } from '../engine/music';
 import { applyRadialDeadzone, InputManager, InputState, pickBestConnectedGamepad } from '../engine/input';
 import {
   clearArcadeTouchBridge,
@@ -149,6 +153,7 @@ import {
   EnemyKind,
   EyeId,
   FloorData,
+  HeroEnemyKind,
   ROOM_COLS,
   ROOM_ENTRY_SPAWN_DELAY,
   ROOM_INNER_H,
@@ -660,7 +665,7 @@ function benchmarkAllEyes(): EyeAuditMetric[] {
       const testRange =
         eyeId === 'halo'
           ? 34
-          : eyeId === 'thorn' || eyeId === 'quasar' || eyeId === 'cinder_mine'
+          : eyeId === 'thorn' || eyeId === 'quasar' || eyeId === 'cinder_mine' || eyeId === 'clockwork_pendulum'
             ? 96
             : eyeId === 'cinder' || eyeId === 'spore' || eyeId === 'abyss_maw'
               ? 110
@@ -1503,14 +1508,14 @@ function auditProgressionAndUnlocks(): AuditAssertionResult[] {
     const idSet = new Set(UNLOCK_DEFINITIONS.map((u) => u.id));
     const rewardKeySet = new Set(UNLOCK_DEFINITIONS.map((u) => `${u.rewardType}:${u.rewardId}`));
     const catalogOk =
-      UNLOCK_DEFINITIONS.length === 60 &&
+      UNLOCK_DEFINITIONS.length === 70 &&
       idSet.size === UNLOCK_DEFINITIONS.length &&
       rewardKeySet.size === UNLOCK_DEFINITIONS.length &&
-      COMPLETION_MARK_DEFS.length === 8;
+      COMPLETION_MARK_DEFS.length === 9;
     out.push({
       id: 'prog_catalog_integrity',
       category: 'progression',
-      label: 'Unlock catalog defines 60 unique secrets (49 v2.0 + 9 v3.0 + 2 v4.0 Secret Boss Relics) and 8 Completion Marks',
+      label: 'Unlock catalog defines 70 unique secrets (incl. 10 v6.0 Weird Secret Eyes) and 9 Completion Marks (incl. Black Loch)',
       passed: catalogOk,
       detail: `unlocks=${UNLOCK_DEFINITIONS.length}, uniqueIds=${idSet.size}, uniqueRewards=${rewardKeySet.size}, marks=${COMPLETION_MARK_DEFS.length}`,
     });
@@ -3346,7 +3351,7 @@ function auditV4Phase3BlackLochAndNpcs(): AuditAssertionResult[] {
     for (const id of ALL_NPC_IDS) {
       const def = UNDERDARK_NPCS[id];
       const art = npcAtlas[id];
-      if (!art || art.frames.length !== 2 || art.frames[0].width !== 20 || art.frames[0].height !== 24 || art.portrait.width !== 32) {
+      if (!art || art.frames.length < 4 || art.frames[0].width < 24 || art.frames[0].height < 28 || art.portrait.width < 40) {
         failures.push(`art(${id})`);
       }
       for (const v of BEHOLDER_VARIANTS) {
@@ -4402,7 +4407,7 @@ function simulateEightTierEconomyAndDpsTelemetry(): {
   for (const r of RELICS) {
     if (!itemAtlas.relics[r.id]) matrixFailures.push(`relicArt(${r.id})`);
   }
-  if (UNLOCK_DEFINITIONS.length !== 60) matrixFailures.push(`unlocks=${UNLOCK_DEFINITIONS.length}`);
+  if (UNLOCK_DEFINITIONS.length !== 70) matrixFailures.push(`unlocks=${UNLOCK_DEFINITIONS.length}`);
   if (ALL_NPC_IDS.length !== 5) matrixFailures.push(`npcs=${ALL_NPC_IDS.length}`);
   if (ALL_ARCADE_GAMES.length !== 6) matrixFailures.push(`arcadeGames=${ALL_ARCADE_GAMES.length}`);
   if (TREASURY_MILESTONES.length !== 6) matrixFailures.push(`treasuryMilestones=${TREASURY_MILESTONES.length}`);
@@ -5984,6 +5989,720 @@ function auditV50Phase5PackagingAndStorage(): AuditAssertionResult[] {
   return out;
 }
 
+/** v6.0 Phase 1 Audit: Interact-Only Portals (Zero Walk-Over Auto-Exit) + Explicit [E] Portal Triggers! */
+function auditV60Phase1PortalsAndTransitions(): AuditAssertionResult[] {
+  const out: AuditAssertionResult[] = [];
+  try {
+    const { ctx } = createTestContext('oculus', 3, 'V60-PORTALS');
+    const cx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
+    let descended = 0;
+    let enteredPact = 0;
+    const enteredSecrets: string[] = [];
+
+    ctx.onDescendFloor = () => {
+      descended++;
+    };
+    ctx.onEnterPactRoom = () => {
+      enteredPact++;
+    };
+    ctx.onEnterSecretFloor = (id) => {
+      enteredSecrets.push(id);
+    };
+
+    ctx.room.trapdoorOpen = true;
+    ctx.room.pactPortalOpen = true;
+    ctx.room.secretPortal = 'guildhall';
+    ctx.player.guildSeals = 2;
+
+    // 1. Standing directly ON TOP of each portal during updatePickupsAndPedestals MUST NOT auto-trigger!
+    ctx.player.x = cx;
+    ctx.player.y = ROOM_OFFSET_Y + 46;
+    updatePickupsAndPedestals(ctx, 1 / 60);
+
+    ctx.player.x = cx + 78;
+    ctx.player.y = ROOM_OFFSET_Y + 46;
+    updatePickupsAndPedestals(ctx, 1 / 60);
+
+    const sp = getSecretPortalPos(ctx.room);
+    ctx.player.x = sp.x;
+    ctx.player.y = sp.y;
+    updatePickupsAndPedestals(ctx, 1 / 60);
+
+    const noAutoTrigger = descended === 0 && enteredPact === 0 && enteredSecrets.length === 0;
+
+    // 2. Pressing [E] / Interact at each portal MUST trigger cleanly!
+    ctx.player.x = cx;
+    ctx.player.y = ROOM_OFFSET_Y + 46;
+    const okDescend = interactRoomFeature(ctx) && descended === 1;
+
+    ctx.player.x = cx + 78;
+    ctx.player.y = ROOM_OFFSET_Y + 46;
+    const okPact = interactRoomFeature(ctx) && enteredPact === 1;
+
+    ctx.player.x = sp.x;
+    ctx.player.y = sp.y;
+    const okSecret =
+      interactRoomFeature(ctx) &&
+      enteredSecrets.length === 1 &&
+      enteredSecrets[0] === 'guildhall' &&
+      ctx.player.guildSeals === 0 &&
+      ctx.room.secretPortal === null;
+
+    out.push({
+      id: 'v60_phase1_portals_interact_only',
+      category: 'core',
+      label: 'v6.0 Phase 1: Floor, Pact & Secret Portals require explicit [E] Interact (no accidental walk-over)',
+      passed: noAutoTrigger && okDescend && okPact && okSecret,
+      detail: `noAutoTrigger=${noAutoTrigger}, okDescend=${okDescend}, okPact=${okPact}, okSecret=${okSecret}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v60_phase1_portals_interact_only',
+      category: 'core',
+      label: 'v6.0 Phase 1: Interact-Only Portals',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+  return out;
+}
+
+/** v6.0 Phase 3 Audit: 40 Total Eye Powers (10 Weird Secret Unlockables), Universal >=3 Synergies & Live Weird Mechanics! */
+function auditV60Phase3FortyEyesAndSynergies(): AuditAssertionResult[] {
+  const out: AuditAssertionResult[] = [];
+
+  // 1. Exact count = 40 eyes, all 40 have bespoke pixel orb sprites, and EVERY SINGLE ONE has >= 3 unique synergies!
+  try {
+    const atlas = getItemAtlas();
+    const allSpritesOk = ALL_EYE_IDS.every((id) => Boolean(EYE_DEFINITIONS[id]) && Boolean(atlas.eyeOrbs[id]));
+    const degrees = new Map<string, number>();
+    for (const id of ALL_EYE_IDS) degrees.set(id, 0);
+    const pairKeys = new Set<string>();
+    let duplicatePairs = 0;
+    for (const rule of SYNERGY_RULES) {
+      const pk = [rule.eyeA, rule.eyeB].sort().join('+');
+      if (pairKeys.has(pk)) duplicatePairs++;
+      pairKeys.add(pk);
+      degrees.set(rule.eyeA, (degrees.get(rule.eyeA) ?? 0) + 1);
+      degrees.set(rule.eyeB, (degrees.get(rule.eyeB) ?? 0) + 1);
+    }
+    const underThree = ALL_EYE_IDS.filter((id) => (degrees.get(id) ?? 0) < 3);
+    const minDeg = Math.min(...ALL_EYE_IDS.map((id) => degrees.get(id) ?? 0));
+    const maxDeg = Math.max(...ALL_EYE_IDS.map((id) => degrees.get(id) ?? 0));
+
+    out.push({
+      id: 'v60_phase3_40_eyes_and_min3_synergies',
+      category: 'synergy',
+      label: 'v6.0 Phase 3: 40 Eye Powers with sprites & Universal >= 3 Synergies per Eye (zero duplicate pairs)',
+      passed: ALL_EYE_IDS.length === 40 && allSpritesOk && duplicatePairs === 0 && underThree.length === 0,
+      detail: `eyes=${ALL_EYE_IDS.length}, synergies=${SYNERGY_RULES.length}, minDeg=${minDeg}, maxDeg=${maxDeg}, dupPairs=${duplicatePairs}, under3=[${underThree.join(',')}]`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v60_phase3_40_eyes_and_min3_synergies',
+      category: 'synergy',
+      label: 'v6.0 Phase 3: 40 Eye Powers & >= 3 Synergies',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  // 2. All 10 new Weird Eyes start hidden/locked on a fresh profile and unlock via Progression events!
+  try {
+    const weirdIds = [
+      'mimic_pupil',
+      'blink_iris',
+      'dice_eye',
+      'symbiote_lash',
+      'mirror_twin',
+      'blood_tax',
+      'fractal_prism',
+      'psionic_inversion',
+      'clockwork_pendulum',
+      'abyssal_ink',
+    ] as const;
+    const saved = progression.snapshotState();
+    let allLockedFresh = false;
+    let allUnlockable = false;
+    try {
+      progression.resetAll();
+      progression.setTrackingEnabled(true);
+      allLockedFresh = weirdIds.every((id) => !progression.isEyeUnlocked(id) && Boolean(getUnlockForReward('eye', id)));
+      for (let i = 0; i < 3; i++) progression.recordEvent({ type: 'enemy_kill', kind: 'chest_mimic', floor: 2 });
+      for (let i = 0; i < 10; i++) progression.recordEvent({ type: 'explosion_kill' });
+      for (let i = 0; i < 3; i++) progression.recordEvent({ type: 'casino_arcade_win' });
+      progression.recordEvent({ type: 'boss_slain', kind: 'boss_xyrath', floor: 5, variantId: 'oculus', flawless: false });
+      progression.recordEvent({ type: 'boss_slain', kind: 'boss_aldric', floor: 4, variantId: 'oculus', flawless: false });
+      progression.recordEvent({ type: 'flawless_room_streak', streak: 8 });
+      progression.recordEvent({ type: 'pact_deal_taken', runPactDeals: 3, variantId: 'oculus' });
+      progression.recordEvent({ type: 'wheel_updated', equippedCount: 8, synergyCount: 4, hasTier3: false });
+      for (let i = 0; i < 4; i++) progression.recordEvent({ type: 'secret_floor_room_cleared' });
+      allUnlockable = weirdIds.every((id) => progression.isEyeUnlocked(id));
+    } finally {
+      progression.restoreState(saved);
+      progression.setTrackingEnabled(false);
+    }
+
+    out.push({
+      id: 'v60_phase3_10_weird_eyes_secret_unlocks',
+      category: 'progression',
+      label: 'v6.0 Phase 3: All 10 Weird Eyes start secret/locked and unlock cleanly via progression feats',
+      passed: allLockedFresh && allUnlockable,
+      detail: `allLockedFresh=${allLockedFresh}, allUnlockable=${allUnlockable}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v60_phase3_10_weird_eyes_secret_unlocks',
+      category: 'progression',
+      label: 'v6.0 Phase 3: 10 Weird Eyes Secret Unlocks',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  // 3. Live Mechanics Verification: Mimic Pupil opposite copy, Inverted Cortex bullet-flip, Fractal split, Mirror Turret on Dash, Pendulum & Abyssal Ink!
+  try {
+    const { ctx } = createTestContext('oculus', 2, 'V60-WEIRD-MECH');
+    const cx = ctx.player.x;
+    const cy = ctx.player.y;
+    ctx.player.slots = [
+      createEquippedEye('mimic_pupil', 1),
+      createEquippedEye('psionic_inversion', 2),
+      createEquippedEye('fractal_prism', 2),
+      createEquippedEye('mirror_twin', 2),
+      createEquippedEye('rime', 1), // Opposite of slot 0 (mimic_pupil)!
+      createEquippedEye('clockwork_pendulum', 2),
+      createEquippedEye('abyssal_ink', 2),
+      createEquippedEye('dice_eye', 2),
+    ];
+
+    // Mimic Pupil at slot 0 copies Rime at slot 4!
+    const beforeMimic = ctx.projectiles.length;
+    fireEyeFromSlot(ctx, 0, 'mimic_pupil', 1, cx + 12, cy, 0);
+    const mimicCopiedRime = ctx.projectiles.slice(beforeMimic).some((pr) => pr.eyeId === 'rime');
+
+    // Inverted Cortex flips an incoming hostile bullet into a player missile!
+    fireEnemyBolt(ctx, cx + 22, cy, Math.PI, 120);
+    fireEyeFromSlot(ctx, 1, 'psionic_inversion', 2, cx + 10, cy, 0);
+    stepSimulation(ctx, 0.08, false);
+    const flippedBullet = ctx.projectiles.some((pr) => pr.fromPlayer && pr.eyeId === 'psionic_inversion');
+
+    // Fractal Prism splits into 3 shards on expiry!
+    ctx.projectiles = [];
+    fireEyeFromSlot(ctx, 2, 'fractal_prism', 2, cx + 10, cy, 0);
+    stepSimulation(ctx, 0.8, false);
+    const fractalSplitOk = ctx.projectiles.filter((pr) => pr.eyeId === 'fractal_prism').length >= 2;
+
+    // Mirror Twin spawns Phantom Turret on Dash!
+    triggerPlayerDash(ctx, 1, 0);
+    const mirrorTurretOk = (ctx.player.mirrorTurrets?.length ?? 0) >= 1;
+
+    // Pendulum Reticle spawns active sweeping blade!
+    fireEyeFromSlot(ctx, 5, 'clockwork_pendulum', 2, cx + 10, cy, 0);
+    const pendulumOk = ctx.projectiles.some((pr) => Boolean(pr.pendulum));
+
+    // Abyssal Ink lob splashes conductive ink pool!
+    ctx.pools = [];
+    fireEyeFromSlot(ctx, 6, 'abyssal_ink', 2, cx + 10, cy, 0);
+    stepSimulation(ctx, 0.7, false);
+    const inkPoolOk = ctx.pools.some((pl) => pl.kind === 'ink' && pl.fromPlayer);
+
+    out.push({
+      id: 'v60_phase3_weird_eye_mechanics_live',
+      category: 'core',
+      label: 'v6.0 Phase 3: Live Weird Eye Mechanics (Mimic Copy, Bullet Flip, Fractal Split, Dash Turret, Pendulum, Ink Pool)',
+      passed: mimicCopiedRime && flippedBullet && fractalSplitOk && mirrorTurretOk && pendulumOk && inkPoolOk,
+      detail: `mimic=${mimicCopiedRime}, flip=${flippedBullet}, fractal=${fractalSplitOk}, turret=${mirrorTurretOk}, pendulum=${pendulumOk}, ink=${inkPoolOk}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v60_phase3_weird_eye_mechanics_live',
+      category: 'core',
+      label: 'v6.0 Phase 3: Live Weird Eye Mechanics',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  return out;
+}
+
+function auditV60Phase4BlackLochAndMusic(): AuditAssertionResult[] {
+  const out: AuditAssertionResult[] = [];
+
+  // 1. Tier II-V Secret Treasure Vaults spawn Tidal Sluice Shrine (1K+1B or 20T -> black_loch portal); Tier I & VI do NOT
+  try {
+    const rng = new SeededRNG('V60-P4-SLUICE');
+    const lootPool: LootPoolState = { seenEyes: new Set(), seenRelics: new Set(), seenLenses: new Set() };
+    const { ctx: ctxT1 } = createTestContext('oculus', 1, 'V60-P4-T1');
+    populateSecretVault(ctxT1.room, rng, 1, lootPool, 'gilded_cache');
+    const noT1 = !ctxT1.room.machines.some((m) => m.kind === 'tidal_sluice');
+
+    const { ctx: ctxT6 } = createTestContext('oculus', 6, 'V60-P4-T6');
+    populateSecretVault(ctxT6.room, rng, 6, lootPool, 'gilded_cache');
+    const noT6 = !ctxT6.room.machines.some((m) => m.kind === 'tidal_sluice');
+
+    const { ctx: ctxT3 } = createTestContext('oculus', 3, 'V60-P4-T3');
+    populateSecretVault(ctxT3.room, rng, 3, lootPool, 'gilded_cache');
+    const sluice = ctxT3.room.machines.find((m) => m.kind === 'tidal_sluice');
+    let openedPortal = false;
+    if (sluice) {
+      ctxT3.player.x = sluice.x;
+      ctxT3.player.y = sluice.y;
+      ctxT3.player.keys = 1;
+      ctxT3.player.bombs = 1;
+      interactRoomFeature(ctxT3);
+      openedPortal = ctxT3.room.secretPortal === 'black_loch' && ctxT3.player.keys === 0 && ctxT3.player.bombs === 0;
+    }
+
+    out.push({
+      id: 'v60_phase4_tidal_sluice_shrine',
+      category: 'progression',
+      label: 'v6.0 Phase 4: Tidal Sluice Shrine spawns in Tier II–V Secret Vaults & opens Black Loch Whirlpool',
+      passed: noT1 && noT6 && Boolean(sluice) && openedPortal,
+      detail: `noT1=${noT1}, noT6=${noT6}, spawnedT3=${Boolean(sluice)}, openedPortal=${openedPortal}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v60_phase4_tidal_sluice_shrine',
+      category: 'progression',
+      label: 'v6.0 Phase 4: Tidal Sluice Shrine',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  // 2. Circular 17-Room Lake Map centered on Central Spire Island (5,5) + 2-of-3 Sunken Rune Sluice Unseal
+  try {
+    const rng = new SeededRNG('V60-P4-LAKE');
+    const lootPool: LootPoolState = { seenEyes: new Set(), seenRelics: new Set(), seenLenses: new Set() };
+    const fl = generateSecretFloor('black_loch', 4, rng, lootPool, false);
+    const roomCountOk = fl.rooms.size === 17;
+    const startOk = fl.currentGx === 5 && fl.currentGy === 7 && fl.rooms.get(roomKey(5, 7))?.type === 'start';
+    const bossRoom = fl.rooms.get(roomKey(5, 5));
+    const bossCenterOk =
+      fl.bossGx === 5 &&
+      fl.bossGy === 5 &&
+      bossRoom?.type === 'boss' &&
+      Boolean(bossRoom.enemies.some((e) => e.kind === 'boss_aboleth'));
+    const sluiceRooms = Array.from(fl.rooms.values()).filter((r) => r.isSluiceRoom);
+    const sluiceCountOk = sluiceRooms.length === 3 && fl.lochSluicesRemaining === 2;
+    const bossDoorsLockedInit = Object.values(bossRoom?.doors ?? {}).every((d) => Boolean(d?.locked));
+
+    // Shattering 2 Sunken Rune Sluices unseals all 4 cardinal Central Spire Island doors!
+    const { ctx } = createTestContext('oculus', 4, 'V60-P4-UNSEAL');
+    ctx.floor = fl;
+    for (let i = 0; i < 2; i++) {
+      ctx.room = sluiceRooms[i];
+      const pylon = ctx.room.enemies.find((e) => e.kind === 'loch_sluice_pylon')!;
+      pylon.spawnTimer = 0;
+      damageEnemy(ctx, pylon, pylon.maxHp + 50, '#4af5d8', 0, 0);
+    }
+    const bossDoorsUnlockedAfter =
+      fl.lochSluicesRemaining === 0 && Object.values(bossRoom?.doors ?? {}).every((d) => d && !d.locked);
+
+    out.push({
+      id: 'v60_phase4_black_loch_lake_topology',
+      category: 'core',
+      label: 'v6.0 Phase 4: 17-Room Circular Lake Map centered on (5,5) Aboleth Island & 2-Sluice Unseal',
+      passed: roomCountOk && startOk && bossCenterOk && sluiceCountOk && bossDoorsLockedInit && bossDoorsUnlockedAfter,
+      detail: `rooms=${fl.rooms.size}, centerBoss=${bossCenterOk}, sluices=${sluiceRooms.length}, lockedInit=${bossDoorsLockedInit}, unlocked=${bossDoorsUnlockedAfter}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v60_phase4_black_loch_lake_topology',
+      category: 'core',
+      label: 'v6.0 Phase 4: Circular Lake Map',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  // 3. 5 Aquatic Enemies + S'gothra the Aboleth 2 Phase-Gates (Mirages & Spires) + 9th Completion Mark
+  try {
+    const atlas = getEnemyAtlas();
+    const aquaticKinds: EnemyKind[] = [
+      'kuo_toa_whip',
+      'chuul_stalker',
+      'skum_servitor',
+      'abyssal_jelly',
+      'sunken_angler',
+      'loch_sluice_pylon',
+      'aboleth_spire',
+      'aboleth_mirage',
+    ];
+    const spritesOk =
+      aquaticKinds.every((k) => Boolean(atlas.regular[k]?.length)) &&
+      (atlas.bosses.boss_aboleth?.length ?? 0) >= 3 &&
+      atlas.bosses.boss_aboleth[0].width === 88;
+
+    const { ctx } = createTestContext('oculus', 4, 'V60-P4-ABOLETH');
+    ctx.floor.secretFloorId = 'black_loch';
+    ctx.floor.returnToTier = 5;
+    const aboleth = spawnEnemy('boss_aboleth', ROOM_OFFSET_X + 208, ROOM_OFFSET_Y + 112, 4, 'none', ctx.rng);
+    aboleth.spawnTimer = 0;
+    ctx.room.enemies = [aboleth];
+
+    // Drop to 60% HP -> Phase-Gate I (Abyssal Submersion + 3 Phantasmal Mirages)
+    aboleth.hp = Math.round(aboleth.maxHp * 0.6);
+    stepSimulation(ctx, 0.15, false);
+    const gate1Ok =
+      aboleth.bossState?.phaseGatesTriggered === 1 &&
+      ctx.room.enemies.filter((e) => e.kind === 'aboleth_mirage' && e.hp > 0).length === 3;
+
+    // Shatter mirages, then drop to 25% HP -> Phase-Gate II (Maelstrom + 3 Abyssal Tentacle Spires)
+    for (const m of ctx.room.enemies.filter((e) => e.kind === 'aboleth_mirage')) {
+      m.spawnTimer = 0;
+      damageEnemy(ctx, m, m.maxHp + 50, '#4af5d8', 0, 0);
+    }
+    aboleth.hp = Math.round(aboleth.maxHp * 0.25);
+    stepSimulation(ctx, 0.15, false);
+    const gate2Ok =
+      aboleth.bossState?.phaseGatesTriggered === 2 &&
+      ctx.room.enemies.filter((e) => e.kind === 'aboleth_spire' && e.hp > 0).length === 3;
+
+    // Slay S'gothra -> opens Submerged Spire Rift & awards 9th Completion Mark (blackLoch)!
+    progression.setTrackingEnabled(true);
+    progression.resetAll();
+    if (aboleth.bossState) {
+      aboleth.bossState.guardKind = 'none';
+      aboleth.bossState.invulnTimer = 0;
+    }
+    aboleth.hp = 10;
+    damageEnemy(ctx, aboleth, 500, '#ffe066', 0, 0);
+    const markOk =
+      COMPLETION_MARK_DEFS.length === 9 &&
+      progression.getMarksForVariant('oculus').blackLoch === true &&
+      ctx.room.trapdoorOpen === true;
+    progression.setTrackingEnabled(false);
+
+    out.push({
+      id: 'v60_phase4_aboleth_and_aquatic_bestiary',
+      category: 'boss',
+      label: "v6.0 Phase 4: 5 Aquatic Enemies, 88px S'gothra Aboleth 2 Phase-Gates & 9th Completion Mark",
+      passed: spritesOk && gate1Ok && gate2Ok && markOk,
+      detail: `sprites=${spritesOk}, gate1Mirages=${gate1Ok}, gate2Spires=${gate2Ok}, mark9AndRift=${markOk}`,
+    });
+  } catch (err) {
+    progression.setTrackingEnabled(false);
+    out.push({
+      id: 'v60_phase4_aboleth_and_aquatic_bestiary',
+      category: 'boss',
+      label: "v6.0 Phase 4: S'gothra Aboleth & Bestiary",
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  // 4. Two Brand-New Studio Procedural Songs (`black_loch` & `mindflayer_deep`) wired to Secret Biomes
+  try {
+    const lochTrack = COMPOSED_TRACKS.black_loch;
+    const mfTrack = COMPOSED_TRACKS.mindflayer_deep;
+    const lochBiome = getBiome(4, undefined, 'black_loch');
+    const mfBiome = getBiome(6, undefined, 'mindflayer_deep');
+    const tracksOk =
+      Boolean(lochTrack && Object.keys(lochTrack.sections).length >= 4 && lochTrack.stepsPerBar === 12) &&
+      Boolean(mfTrack && Object.keys(mfTrack.sections).length >= 4 && mfTrack.stepsPerBar === 12) &&
+      lochBiome.musicTrack === 'black_loch' &&
+      mfBiome.musicTrack === 'mindflayer_deep' &&
+      Boolean(SECRET_BIOMES.black_loch);
+
+    out.push({
+      id: 'v60_phase4_secret_floor_soundtracks',
+      category: 'core',
+      label: 'v6.0 Phase 4: Dedicated Black Loch & Mind-Flayer Deep Procedural Studio Soundtracks',
+      passed: tracksOk,
+      detail: `black_loch=${lochTrack?.title ?? 'MISSING'} (${Object.keys(lochTrack?.sections ?? {}).length} sec), mindflayer_deep=${mfTrack?.title ?? 'MISSING'} (${Object.keys(mfTrack?.sections ?? {}).length} sec)`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v60_phase4_secret_floor_soundtracks',
+      category: 'core',
+      label: 'v6.0 Phase 4: Secret Floor Soundtracks',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  return out;
+}
+
+function auditV60Phase5ArtBatchA(): AuditAssertionResult[] {
+  const out: AuditAssertionResult[] = [];
+  try {
+    const npcs = getNpcAtlas();
+    const npcsOk = ALL_NPC_IDS.every(
+      (id) =>
+        npcs[id].frames.length === 4 &&
+        npcs[id].frames[0].width === 24 &&
+        npcs[id].frames[0].height === 28 &&
+        npcs[id].portrait.width === 40 &&
+        npcs[id].portrait.height === 40,
+    );
+
+    const heroes = getHeroSpriteBank();
+    const heroKinds: HeroEnemyKind[] = [
+      'hero_fighter',
+      'hero_barbarian',
+      'hero_wizard',
+      'hero_cleric',
+      'hero_rogue',
+      'hero_ranger',
+    ];
+    const heroesOk =
+      heroKinds.every(
+        (k) => heroes.heroes[k].length === 4 && heroes.heroes[k][0].width === 28 && heroes.heroes[k][0].height === 30,
+      ) &&
+      heroes.fighterUnshielded.length === 4 &&
+      heroes.barbarianEnraged.length === 4;
+
+    const minions = getMinionSpriteBank();
+    const minionsOk =
+      minions.skeleton_warrior.length === 4 &&
+      minions.bone_archer.length === 4 &&
+      minions.revenant_knight.length === 4 &&
+      minions.mirage_decoy.length === 4;
+
+    const atlas = getEnemyAtlas();
+    const mimicAndBannerOk =
+      atlas.regular.chest_mimic.length === 4 &&
+      atlas.regular.chest_mimic[0].width === 32 &&
+      atlas.regular.guild_banner.length === 4 &&
+      atlas.regular.guild_banner[0].height === 36;
+
+    out.push({
+      id: 'v60_phase5_art_batch_a',
+      category: 'core',
+      label: 'v6.0 Phase 5 (Art Batch A): 4-Frame 24x28 NPCs + 40x40 Portraits, 28x30 Heroes, 4 Minions, Mimic & Banner',
+      passed: npcsOk && heroesOk && minionsOk && mimicAndBannerOk,
+      detail: `npcs24x28+40p=${npcsOk}, heroes28x30x4=${heroesOk}, minions4f=${minionsOk}, mimicBanner4f=${mimicAndBannerOk}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v60_phase5_art_batch_a',
+      category: 'core',
+      label: 'v6.0 Phase 5 (Art Batch A)',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+  return out;
+}
+
+function auditV60Phase6ArtBatchB(): AuditAssertionResult[] {
+  const out: AuditAssertionResult[] = [];
+  try {
+    const atlas = getEnemyAtlas();
+    const expectedSizes: Record<string, [number, number]> = {
+      crawler: [24, 24],
+      cultist: [24, 28],
+      slime: [24, 22],
+      bat: [26, 20],
+      bone_archer: [24, 28],
+      grave_wisp: [24, 26],
+      crypt_scarab: [24, 22],
+      ossuary_hulk: [34, 34],
+      mire_lurker: [28, 24],
+      shellback: [28, 28],
+      myconid: [26, 28],
+      leech_tadpole: [24, 20],
+      bloated_toad: [34, 32],
+      knight: [28, 28],
+      alchemist: [26, 28],
+      automaton: [28, 30],
+      oculus_drone: [24, 24],
+      gazer: [26, 26],
+      homunculus: [24, 26],
+      tesla_coil_golem: [34, 36],
+      intellect_devourer: [26, 24],
+      mind_thrall: [26, 28],
+      illithid_arcanist: [30, 32],
+      synapse_node: [26, 26],
+    };
+    const failures: string[] = [];
+    for (const [kind, [w, h]] of Object.entries(expectedSizes)) {
+      const frames = atlas.regular[kind];
+      if (!frames || frames.length !== 4 || frames[0].width !== w || frames[0].height !== h) {
+        failures.push(`${kind}(${frames?.length ?? 0}f,${frames?.[0]?.width ?? 0}x${frames?.[0]?.height ?? 0})`);
+      }
+    }
+    if (atlas.knightBroken.length !== 4 || atlas.knightBroken[0].width !== 28 || atlas.knightBroken[0].height !== 28) {
+      failures.push(`knightBroken(${atlas.knightBroken.length}f)`);
+    }
+    out.push({
+      id: 'v60_phase6_art_batch_b',
+      category: 'bestiary',
+      label: 'v6.0 Phase 6 (Art Batch B): All 24 Tiers I–III & Mind-Flayer Deep Enemies Upgraded to 4-Frame Underdark Art',
+      passed: failures.length === 0,
+      detail:
+        failures.length === 0
+          ? `24/24 early-tier & Illithid enemies + knightBroken verified (4 frames, 24x20 to 34x36)`
+          : `FAILED: ${failures.join(', ')}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v60_phase6_art_batch_b',
+      category: 'bestiary',
+      label: 'v6.0 Phase 6 (Art Batch B)',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+  return out;
+}
+
+function auditV60Phase7ArtBatchC(): AuditAssertionResult[] {
+  const out: AuditAssertionResult[] = [];
+  try {
+    const atlas = getEnemyAtlas();
+    const expectedSizes: Record<string, [number, number]> = {
+      cinder_gargoyle: [28, 24],
+      slag_juggernaut: [30, 30],
+      censer_priest: [26, 28],
+      ember_imp: [24, 24],
+      forge_behemoth: [36, 36],
+      rime_specter: [26, 28],
+      glacier_sentinel: [28, 28],
+      frost_weaver: [26, 28],
+      frost_mote: [22, 22],
+      glacier_mammoth: [36, 34],
+      ice_mirror: [26, 30],
+      spore_husk: [26, 26],
+      mind_leech: [28, 28],
+      fungal_shaman: [28, 30],
+      spore_mite: [22, 20],
+      mycelial_behemoth: [36, 36],
+      spore_stalk: [26, 30],
+      warlock: [26, 28],
+      chronomancer: [28, 30],
+      prismatic_phantom: [26, 28],
+      elder_gazer: [30, 30],
+      void_moth: [24, 22],
+      gravity_monolith: [34, 38],
+      star_node: [24, 24],
+      tyrant_knight: [30, 30],
+      death_kiss: [30, 30],
+      void_herald: [28, 30],
+      blood_cherub: [24, 24],
+      abyssal_beholder_hulk: [38, 38],
+      imperial_node: [24, 24],
+    };
+    const failures: string[] = [];
+    for (const [kind, [w, h]] of Object.entries(expectedSizes)) {
+      const frames = atlas.regular[kind];
+      if (!frames || frames.length !== 4 || frames[0].width !== w || frames[0].height !== h) {
+        failures.push(`${kind}(${frames?.length ?? 0}f,${frames?.[0]?.width ?? 0}x${frames?.[0]?.height ?? 0})`);
+      }
+    }
+    if (atlas.glacierBroken.length !== 4 || atlas.glacierBroken[0].width !== 28 || atlas.glacierBroken[0].height !== 28) {
+      failures.push(`glacierBroken(${atlas.glacierBroken.length}f)`);
+    }
+    out.push({
+      id: 'v60_phase7_art_batch_c',
+      category: 'bestiary',
+      label: 'v6.0 Phase 7 (Art Batch C): All 30 Tiers IV–VIII & Construct Enemies Upgraded to 4-Frame Underdark Art',
+      passed: failures.length === 0,
+      detail:
+        failures.length === 0
+          ? `30/30 late-tier & construct enemies + glacierBroken verified (4 frames, 22x20 to 38x38)`
+          : `FAILED: ${failures.join(', ')}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v60_phase7_art_batch_c',
+      category: 'bestiary',
+      label: 'v6.0 Phase 7 (Art Batch C)',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+  return out;
+}
+
+function auditV60Phase8BossesItoV(): AuditAssertionResult[] {
+  const out: AuditAssertionResult[] = [];
+  try {
+    const { bosses } = getEnemyAtlas();
+    const expected: Record<'boss_ossuary' | 'boss_matriarch' | 'boss_malakor' | 'boss_ignis' | 'boss_velora', [number, number]> = {
+      boss_ossuary: [78, 78],
+      boss_matriarch: [82, 72],
+      boss_malakor: [76, 80],
+      boss_ignis: [82, 82],
+      boss_velora: [80, 82],
+    };
+    const failures: string[] = [];
+    for (const [k, [w, h]] of Object.entries(expected) as [keyof typeof expected, [number, number]][]) {
+      const f = bosses[k];
+      if (!f || f.length !== 4 || f[0].width !== w || f[0].height !== h) {
+        failures.push(`${k}(${f?.length ?? 0}f,${f?.[0]?.width ?? 0}x${f?.[0]?.height ?? 0})`);
+      }
+    }
+    out.push({
+      id: 'v60_phase8_bosses_i_to_v',
+      category: 'boss',
+      label: 'v6.0 Phase 8 (Art Batch D): Tiers I–V Floor Bosses Overhauled to 4-Frame 76x80–82x82 Centerpiece Rigs',
+      passed: failures.length === 0,
+      detail:
+        failures.length === 0
+          ? `5/5 Tier I-V bosses verified (Ossuary 78x78, Matriarch 82x72, Malakor 76x80, Ignis 82x82, Velora 80x82 · all 4f)`
+          : `FAILED: ${failures.join(', ')}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v60_phase8_bosses_i_to_v',
+      category: 'boss',
+      label: 'v6.0 Phase 8 (Art Batch D)',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+  return out;
+}
+
+function auditV60Phase9BossesVItoSecret(): AuditAssertionResult[] {
+  const out: AuditAssertionResult[] = [];
+  try {
+    const { bosses } = getEnemyAtlas();
+    const expected: Record<
+      'boss_xylos' | 'boss_astraeos' | 'boss_xanathos_flesh' | 'boss_xanathos_skull' | 'boss_aldric' | 'boss_xyrath',
+      [number, number]
+    > = {
+      boss_xylos: [86, 84],
+      boss_astraeos: [86, 86],
+      boss_xanathos_flesh: [92, 92],
+      boss_xanathos_skull: [92, 92],
+      boss_aldric: [84, 84],
+      boss_xyrath: [90, 90],
+    };
+    const failures: string[] = [];
+    for (const [k, [w, h]] of Object.entries(expected) as [keyof typeof expected, [number, number]][]) {
+      const f = bosses[k];
+      if (!f || f.length !== 4 || f[0].width !== w || f[0].height !== h) {
+        failures.push(`${k}(${f?.length ?? 0}f,${f?.[0]?.width ?? 0}x${f?.[0]?.height ?? 0})`);
+      }
+    }
+    out.push({
+      id: 'v60_phase9_bosses_endgame_secret',
+      category: 'boss',
+      label: 'v6.0 Phase 9 (Art Batch E): Endgame & Secret Bosses Overhauled to 4-Frame 84x84–92x92 Centerpiece Rigs',
+      passed: failures.length === 0,
+      detail:
+        failures.length === 0
+          ? `6/6 Endgame & Secret boss rigs verified (Xylos 86x84, Astraeos 86x86, Xanathos Flesh & Skull 92x92, Aldric 84x84, Xyrath 90x90 · all 4f)`
+          : `FAILED: ${failures.join(', ')}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v60_phase9_bosses_endgame_secret',
+      category: 'boss',
+      label: 'v6.0 Phase 9 (Art Batch E)',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+  return out;
+}
+
 export function runFullGameAudit(): FullAuditReport {
   const t0 = performance.now();
   const savedProfile = progression.snapshotState();
@@ -6014,6 +6733,14 @@ export function runFullGameAudit(): FullAuditReport {
       ...auditV50Phase3TooltipsAndCompactMenus(),
       ...auditV50Phase4MobileTouchAndBridge(),
       ...auditV50Phase5PackagingAndStorage(),
+      ...auditV60Phase1PortalsAndTransitions(),
+      ...auditV60Phase3FortyEyesAndSynergies(),
+      ...auditV60Phase4BlackLochAndMusic(),
+      ...auditV60Phase5ArtBatchA(),
+      ...auditV60Phase6ArtBatchB(),
+      ...auditV60Phase7ArtBatchC(),
+      ...auditV60Phase8BossesItoV(),
+      ...auditV60Phase9BossesVItoSecret(),
       ...telemetry.assertions,
       ...auditProgressionAndUnlocks(),
       ...auditQuirkyBeholders(),

@@ -48,7 +48,18 @@ export type EyeId =
   | 'cinder_mine'
   | 'vortex_chain'
   | 'seraph'
-  | 'abyss_maw';
+  | 'abyss_maw'
+  // v6.0 Phase 3: 10 Weird Secret Unlockable Eye Powers (Total: 40!)
+  | 'mimic_pupil'
+  | 'blink_iris'
+  | 'dice_eye'
+  | 'symbiote_lash'
+  | 'mirror_twin'
+  | 'blood_tax'
+  | 'fractal_prism'
+  | 'psionic_inversion'
+  | 'clockwork_pendulum'
+  | 'abyssal_ink';
 
 export type BeholderVariantId =
   | 'oculus'
@@ -128,7 +139,8 @@ export type TileKind =
   | 'mycelium'
   | 'warp_sigil'
   | 'astral_beacon'
-  | 'vigilance_pillar';
+  | 'vigilance_pillar'
+  | 'bubble_vent';
 
 export type RoomType =
   | 'start'
@@ -182,7 +194,7 @@ export type ScrollId =
 
 export type FloorCurse = 'none' | 'blindfolded' | 'black_tide' | 'powder_kegs';
 
-export type SecretFloorId = 'guildhall' | 'mindflayer_deep';
+export type SecretFloorId = 'guildhall' | 'mindflayer_deep' | 'black_loch';
 
 export type ArcadeGameId =
   | 'beholder_dodge'
@@ -227,7 +239,8 @@ export interface AltarMachine {
     | 'prize_counter'
     | 'donation_coffer'
     | 'restock_lever'
-    | 'psionic_shrine';
+    | 'psionic_shrine'
+    | 'tidal_sluice';
   x: number;
   y: number;
   usesLeft: number;
@@ -435,6 +448,7 @@ export interface PlayerState {
   lastSlainCompanyName?: string;
   visitedGuildhall?: boolean;
   visitedMindflayer?: boolean;
+  visitedBlackLoch?: boolean;
   illithidShotCounter?: number;
   quarterFrenzyTimer?: number;
   highscoreStacks?: number;
@@ -536,6 +550,17 @@ export interface PlayerState {
   dashHasteBuffTimer: number;
   kineticReloadWindow: number;
   quicksilverTimer: number;
+  // v6.0 Phase 3 Weird Eye runtime states
+  mirrorTurrets?: Array<{
+    x: number;
+    y: number;
+    life: number;
+    maxLife: number;
+    fireTimer: number;
+    tier: 1 | 2 | 3;
+    stasisTimer: number;
+  }>;
+  flawlessRoomStreak?: number;
 }
 
 export interface Projectile {
@@ -564,7 +589,7 @@ export interface Projectile {
     elapsed: number;
     duration: number;
     peakHeight: number;
-    poolKind?: 'slime' | 'napalm' | 'spore';
+    poolKind?: 'slime' | 'napalm' | 'spore' | 'ink';
   };
   splinterOnHit?: boolean;
   bounceDmgScale?: number;
@@ -636,6 +661,23 @@ export interface Projectile {
   isQuasarWave?: boolean;
   isTetherHook?: boolean;
   isAbyssFang?: boolean;
+  // v6.0 Phase 3 Weird Eye projectile traits
+  isBlinkTear?: boolean;
+  diceRoll?: 1 | 2 | 3 | 4 | 5 | 6;
+  isSymbioteLash?: boolean;
+  isBloodRing?: boolean;
+  fractalDepth?: number;
+  isPsionicBaffle?: boolean;
+  pendulum?: {
+    originAngle: number;
+    phase: number;
+    swingSpeed: number;
+    radius: number;
+    arcSpan: number;
+    lastSign: number;
+    hitResetTimer: number;
+  };
+  isInkLob?: boolean;
   starMine?: boolean; // Depth VII Starlight Moth delayed 4-way star-dust mine
   chromaticEffect?: 'burn' | 'chill' | 'bleed' | 'hex';
   hitBombIds?: Set<number>; // Prevents a single piercing bolt from nudging the same live bomb every frame
@@ -736,7 +778,12 @@ export type BossActionKind =
   | 'aldric_shield_bash'
   | 'xyrath_spiral'
   | 'xyrath_shockwave'
-  | 'xyrath_psi_sweep';
+  | 'xyrath_psi_sweep'
+  | 'aboleth_gaze_telegraph'
+  | 'aboleth_gaze_fire'
+  | 'aboleth_submerge'
+  | 'aboleth_maelstrom'
+  | 'aboleth_whip_slam';
 
 export interface BossState {
   action: BossActionKind;
@@ -883,6 +930,14 @@ export type EnemyKind =
   | 'mind_thrall'
   | 'illithid_arcanist'
   | 'synapse_node'
+  | 'kuo_toa_whip'
+  | 'chuul_stalker'
+  | 'skum_servitor'
+  | 'abyssal_jelly'
+  | 'sunken_angler'
+  | 'loch_sluice_pylon'
+  | 'aboleth_spire'
+  | 'aboleth_mirage'
   | 'chest_mimic'
   | 'myconid'
   | 'knight'
@@ -898,6 +953,7 @@ export type EnemyKind =
   | 'boss_xanathos'
   | 'boss_aldric'
   | 'boss_xyrath'
+  | 'boss_aboleth'
   | HeroEnemyKind;
 
 export interface Enemy {
@@ -926,6 +982,8 @@ export interface Enemy {
   phase: number;
   animTimer: number;
   hitFlash: number;
+  /** Horizontal sprite facing direction (-1 = facing left, 1 = facing right) */
+  facing?: -1 | 1;
   spawnTimer: number; // Tactical materialization grace on room entry (cannot move/shoot/take damage)
   spawnMaxTimer?: number; // Initial duration of spawnTimer for accurate summoning-circle progress
   // Status effects
@@ -1101,6 +1159,7 @@ export interface RoomData {
   sarcophagusTimer: number;
   slimeVentTimer: number;
   lavaVentTimer: number;
+  bubbleVentTimer?: number;
   vigilanceCooldown?: number;
   decals: FloorDecal[];
   trapdoorOpen: boolean;
@@ -1109,6 +1168,7 @@ export interface RoomData {
   secretVaultVariant?: SecretVaultVariant;
   secretCombatVariant?: SecretCombatVariant;
   isBannerRoom?: boolean;
+  isSluiceRoom?: boolean;
   bossName?: string;
   bossSubtitle?: string;
   bossIntroShown?: boolean;
@@ -1136,6 +1196,7 @@ export interface FloorData {
   secretFloorId?: SecretFloorId;
   returnToTier?: number;
   guildBannersRemaining?: number;
+  lochSluicesRemaining?: number;
 }
 
 export interface Particle {

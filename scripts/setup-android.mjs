@@ -32,6 +32,32 @@ fs.copyFileSync(path.join(TEMPLATE_DIR, 'AndroidManifest.xml'), manifestDst);
 fs.mkdirSync(path.dirname(activityDst), { recursive: true });
 fs.copyFileSync(path.join(TEMPLATE_DIR, 'MainActivity.java'), activityDst);
 
+// Copy custom pixel-art Android launcher & adaptive icons (android-template/res -> android/app/src/main/res)
+function copyDirRecursive(srcDir, dstDir) {
+  if (!fs.existsSync(srcDir)) return 0;
+  let copied = 0;
+  for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+    const srcPath = path.join(srcDir, entry.name);
+    const dstPath = path.join(dstDir, entry.name);
+    if (entry.isDirectory()) {
+      fs.mkdirSync(dstPath, { recursive: true });
+      copied += copyDirRecursive(srcPath, dstPath);
+    } else {
+      fs.mkdirSync(path.dirname(dstPath), { recursive: true });
+      fs.copyFileSync(srcPath, dstPath);
+      copied++;
+    }
+  }
+  return copied;
+}
+const resCopied = copyDirRecursive(
+  path.join(TEMPLATE_DIR, 'res'),
+  path.join(ANDROID_DIR, 'app', 'src', 'main', 'res'),
+);
+if (resCopied > 0) {
+  console.log(`[OK] Applied ${resCopied} custom Eye Destroyer Android launcher/adaptive icon assets.`);
+}
+
 // Ensure dark obsidian window background in styles.xml so there is zero white launch flash
 const stylesPath = path.join(ANDROID_DIR, 'app', 'src', 'main', 'res', 'values', 'styles.xml');
 if (fs.existsSync(stylesPath)) {

@@ -1251,6 +1251,32 @@ function fireEyeFromSlotInner(
       }
     }
 
+    if (hasSynergy(ctx.player, 'cathedral_prism')) {
+      ctx.sound.playSynergyProc();
+      for (let k = 0; k < 4; k++) {
+        const la = (k * Math.PI) / 2;
+        const lEnd = raycastBeam(ctx, tx, ty, la, 175, false, false);
+        ctx.beams.push({
+          x1: tx,
+          y1: ty,
+          x2: lEnd.x,
+          y2: lEnd.y,
+          color: k % 2 === 0 ? '#70f5ff' : '#fff0a8',
+          coreColor: '#ffffff',
+          width: 3.2,
+          life: 0.18,
+          maxLife: 0.18,
+        });
+        for (const foe of ctx.room.enemies) {
+          if (foe.hp <= 0 || foe.submergeTimer > 0) continue;
+          const seg = pointToSegmentDistSq(foe.x, foe.y, tx, ty, lEnd.x, lEnd.y);
+          if (seg.distSq <= (foe.radius + 6) * (foe.radius + 6)) {
+            damageEnemy(ctx, foe, dmg * 0.45 * synPow, '#8cf5ff', la, 25, 'prism_lance', tier);
+          }
+        }
+      }
+    }
+
     if (tier >= 3) {
       for (let k = 0; k < 4; k++) {
         const a = (k / 4) * Math.PI * 2 + 0.4;
@@ -1304,6 +1330,440 @@ function fireEyeFromSlotInner(
       pr.ignoreObstacles = tier >= 3;
       pr.radius = tier >= 2 ? 9.5 : 7.8;
     }
+    return;
+  }
+
+  // =========================================================================
+  // v6.0 PHASE 3: 10 WEIRD SECRET UNLOCKABLE EYE POWERS (#31–#40)
+  // =========================================================================
+
+  // 31. MIMIC PUPIL (mimic_pupil) — Copies the Eye directly OPPOSITE on the 8-Stalk Wheel!
+  if (eyeId === 'mimic_pupil') {
+    const oppIdx = (_slotIndex + 4) % ctx.player.slots.length;
+    const oppSlot = ctx.player.slots[oppIdx];
+    const glitchBounce = hasSynergy(ctx.player, 'glitch_ricochet');
+    const hallMirrors = hasSynergy(ctx.player, 'hall_of_mirrors');
+    const mimicMult = tier >= 2 ? 1.35 : 1.22;
+
+    if (oppSlot && oppSlot.id !== 'mimic_pupil') {
+      const beforeLen = ctx.projectiles.length;
+      fireEyeFromSlotInner(
+        ctx,
+        _slotIndex,
+        oppSlot.id,
+        oppSlot.tier,
+        tipX,
+        tipY,
+        aimAngle,
+        damageScale * mimicMult,
+      );
+      for (let j = beforeLen; j < ctx.projectiles.length; j++) {
+        const spawned = ctx.projectiles[j];
+        if (glitchBounce) {
+          spawned.bouncesLeft += 3;
+          spawned.bounceDmgScale = Math.max(spawned.bounceDmgScale ?? 1.25, 1.25);
+        }
+      }
+      if (hallMirrors) {
+        const spd = 250 * ctx.player.stats.projSpeedMult;
+        const ghost = spawnPlayerProjectile(
+          ctx,
+          tipX,
+          tipY,
+          aimAngle,
+          0,
+          dmg * 0.85 * synPow,
+          '#c46eff',
+          '#ffe89c',
+          1.35,
+          'echo_orb',
+          tier,
+          glitchBounce ? 2 : 0,
+          false,
+          35,
+        );
+        ghost.echoGhost = {
+          waitTimer: 0.42,
+          launchVx: Math.cos(aimAngle) * spd,
+          launchVy: Math.sin(aimAngle) * spd,
+        };
+      }
+      ctx.particles.spawnBurst(tipX, tipY, 5, '#c46eff', 18, 65, 0.1, 0.24, 2);
+      if (tier < 3) return;
+    }
+
+    // Empty opposite socket (or Tier 3 bonus): snapping gilded Mimic Tooth-Bolt!
+    const count = split ? 2 : 1;
+    const spd = def.projSpeed * ctx.player.stats.projSpeedMult;
+    for (let i = 0; i < count; i++) {
+      const off = count === 1 ? 0 : (i - 0.5) * 0.16;
+      const pr = spawnPlayerProjectile(
+        ctx,
+        tipX,
+        tipY,
+        aimAngle + off,
+        spd,
+        dmg,
+        def.color,
+        def.coreColor,
+        range / spd,
+        'mimic_pupil',
+        tier,
+        glitchBounce ? 3 : 1,
+        false,
+        45,
+      );
+      pr.isMidasCoin = true;
+      pr.radius = 5.0;
+      if (glitchBounce) pr.bounceDmgScale = 1.25;
+    }
+    return;
+  }
+
+  // 32. BLINKFOLD IRIS (blink_iris) — Spatial Warp Tear teleporting foes into walls & swapping bombs/barrels!
+  if (eyeId === 'blink_iris') {
+    const count = split ? 2 : 1;
+    const spd = def.projSpeed * ctx.player.stats.projSpeedMult;
+    for (let i = 0; i < count; i++) {
+      const off = count === 1 ? 0 : (i - 0.5) * 0.16;
+      const pr = spawnPlayerProjectile(
+        ctx,
+        tipX,
+        tipY,
+        aimAngle + off,
+        spd,
+        dmg,
+        def.color,
+        def.coreColor,
+        range / spd,
+        'blink_iris',
+        tier,
+        0,
+        tier >= 3,
+        35,
+      );
+      pr.isBlinkTear = true;
+      pr.radius = 5.4;
+    }
+    return;
+  }
+
+  // 33. ASTRAL DIE (dice_eye) — Rolls a visible pixel d6 every shot (1=Tooth Dud .. 6=NAT 20 Execute Beam)!
+  if (eyeId === 'dice_eye') {
+    const weighted = tier >= 3 || hasSynergy(ctx.player, 'loaded_mimicry');
+    let roll = (ctx.rng.int(1, 6)) as 1 | 2 | 3 | 4 | 5 | 6;
+    if (weighted && roll <= 2 && ctx.rng.chance(0.65)) {
+      roll = ctx.rng.int(4, 6) as 4 | 5 | 6;
+    } else if (tier >= 2 && roll === 1 && ctx.rng.chance(0.45)) {
+      roll = ctx.rng.int(3, 6) as 3 | 4 | 5 | 6;
+    }
+
+    const spd = def.projSpeed * ctx.player.stats.projSpeedMult;
+    const jackpot = hasSynergy(ctx.player, 'loaded_jackpot');
+    const craps = hasSynergy(ctx.player, 'explosive_craps');
+
+    if (roll === 6) {
+      // NAT 20!! Piercing Golden Execute Beam!
+      const endPos = raycastBeam(ctx, tipX, tipY, aimAngle, range * 1.35, true, false);
+      const beamW = tier >= 3 ? 11 : 8;
+      ctx.beams.push({
+        x1: tipX,
+        y1: tipY,
+        x2: endPos.x,
+        y2: endPos.y,
+        color: '#ffe066',
+        coreColor: '#ffffff',
+        width: beamW,
+        life: 0.24,
+        maxLife: 0.24,
+      });
+      ctx.particles.spawnShockwave(endPos.x, endPos.y, 32, '#ffe066', 0.25);
+      ctx.particles.spawnText(tipX, tipY - 14, 'NAT 20!', '#ffe880', 0.85);
+      ctx.sound.playSynergyProc();
+      const critDmg = dmg * (tier >= 2 ? 2.1 : 1.85);
+      for (const e of ctx.room.enemies) {
+        if (e.hp <= 0 || e.submergeTimer > 0) continue;
+        const seg = pointToSegmentDistSq(e.x, e.y, tipX, tipY, endPos.x, endPos.y);
+        if (seg.distSq <= (e.radius + beamW + 3) * (e.radius + beamW + 3)) {
+          if (jackpot) {
+            e.gildedTimer = Math.max(e.gildedTimer ?? 0, 5.0);
+            ctx.room.pickups.push(
+              makePickup('tooth', e.x, e.y, ctx.rng.range(-40, 40), ctx.rng.range(-40, 40), undefined, undefined, ctx.rng),
+            );
+          }
+          const finalDmg = !e.isBoss && e.hp <= e.maxHp * 0.24 ? e.hp + 20 : critDmg;
+          damageEnemy(ctx, e, finalDmg, '#ffe066', aimAngle, 85, 'dice_eye', tier);
+        }
+      }
+      if (craps) {
+        ctx.particles.spawnShockwave(endPos.x, endPos.y, 46, '#ff8c42', 0.26);
+        for (const foe of ctx.room.enemies) {
+          if (foe.hp > 0 && dist(endPos.x, endPos.y, foe.x, foe.y) <= 48 + foe.radius) {
+            damageEnemy(ctx, foe, dmg * 0.9 * synPow, '#ff8c42', angleBetween(endPos.x, endPos.y, foe.x, foe.y), 75, 'mortar', tier);
+          }
+        }
+      }
+      return;
+    }
+
+    const rollCols: Record<number, [string, string]> = {
+      1: ['#d4c7a8', '#fff8e0'],
+      2: ['#ff5c2e', '#ffe073'],
+      3: ['#5ce1ff', '#ffffff'],
+      4: ['#78b8ff', '#ffffff'],
+      5: ['#ff70e0', '#fff099'],
+    };
+    const [col, core] = rollCols[roll] ?? [def.color, def.coreColor];
+    const fanCount = roll === 5 ? 3 + (split ? 1 : 0) : split ? 2 : 1;
+    for (let i = 0; i < fanCount; i++) {
+      const off = fanCount === 1 ? 0 : (i - (fanCount - 1) / 2) * 0.2;
+      const pr = spawnPlayerProjectile(
+        ctx,
+        tipX,
+        tipY,
+        aimAngle + off,
+        roll === 1 ? spd * 0.85 : spd,
+        roll === 1 ? dmg * 0.55 : roll === 5 ? dmg * 0.72 : dmg * 1.15,
+        col,
+        core,
+        (range * (roll === 1 ? 1.55 : 1.05)) / spd,
+        'dice_eye',
+        tier,
+        roll === 1 ? 5 : 1,
+        false,
+        roll === 1 ? 30 : 55,
+      );
+      pr.diceRoll = roll;
+      pr.radius = 5.4;
+      if (craps && roll >= 4) {
+        pr.explosive = { blastRadius: 42, breaksRocks: true };
+      }
+    }
+    return;
+  }
+
+  // 34. TONGUE OF THE DEEP (symbiote_lash) — Elastic Grapple Yanking Pickups & Bowling Enemies!
+  if (eyeId === 'symbiote_lash') {
+    const count = split ? 2 : 1;
+    const spd = def.projSpeed * ctx.player.stats.projSpeedMult;
+    for (let i = 0; i < count; i++) {
+      const off = count === 1 ? 0 : (i - 0.5) * 0.14;
+      const pr = spawnPlayerProjectile(
+        ctx,
+        tipX,
+        tipY,
+        aimAngle + off,
+        spd,
+        dmg,
+        def.color,
+        def.coreColor,
+        range / spd,
+        'symbiote_lash',
+        tier,
+        0,
+        tier >= 2,
+        140,
+      );
+      pr.isSymbioteLash = true;
+      pr.radius = 5.5;
+    }
+    return;
+  }
+
+  // 35. DOPPELGÄNGER GAZE (mirror_twin) — Twin Prism Needles + Dash-Spawned Phantom Eye-Stalk Turrets!
+  if (eyeId === 'mirror_twin') {
+    const ambush = hasSynergy(ctx.player, 'spectral_ambush');
+    const count = 2 + (split ? 1 : 0);
+    const spd = def.projSpeed * ctx.player.stats.projSpeedMult;
+    const needleDmg = dmg * (ambush ? 0.72 * 1.35 * synPow : 0.72);
+    for (let i = 0; i < count; i++) {
+      const off = (i - (count - 1) / 2) * 0.11;
+      const pr = spawnPlayerProjectile(
+        ctx,
+        tipX,
+        tipY,
+        aimAngle + off,
+        spd,
+        needleDmg,
+        ambush ? '#85ffe6' : def.color,
+        def.coreColor,
+        range / spd,
+        'mirror_twin',
+        tier,
+        0,
+        tier >= 2,
+        28,
+      );
+      pr.radius = 3.5;
+      pr.ignoreObstacles = ambush;
+      pr.ignoreShield = ambush;
+      if (tier >= 3) pr.homing = true;
+    }
+    return;
+  }
+
+  // 36. SANGUINE TITHE (blood_tax) — Spinning Blood Rings Scaling with Missing Red Hearts & Pacts!
+  if (eyeId === 'blood_tax') {
+    const p = ctx.player;
+    const missingHearts = Math.max(0, Math.floor((p.maxRedHp - p.redHp) / 2));
+    const pactScale = 1 + missingHearts * 0.18 + (p.runPactDeals ?? 0) * 0.16;
+    const count = split ? 2 : 1;
+    const spd = def.projSpeed * p.stats.projSpeedMult;
+    for (let i = 0; i < count; i++) {
+      const off = count === 1 ? 0 : (i - 0.5) * 0.18;
+      const pr = spawnPlayerProjectile(
+        ctx,
+        tipX,
+        tipY,
+        aimAngle + off,
+        spd,
+        dmg * pactScale,
+        def.color,
+        def.coreColor,
+        range / spd,
+        'blood_tax',
+        tier,
+        0,
+        true,
+        50,
+      );
+      pr.isBloodRing = true;
+      pr.ignoreObstacles = tier >= 3;
+      pr.radius = tier >= 2 ? 10 : 8;
+    }
+    return;
+  }
+
+  // 37. SIERPINSKI LENS (fractal_prism) — Slow Geometric Triangle Recursively Splitting 1 -> 3 -> 9!
+  if (eyeId === 'fractal_prism') {
+    const ric = hasSynergy(ctx.player, 'sacred_ricochet');
+    const count = split ? 2 : 1;
+    const spd = def.projSpeed * ctx.player.stats.projSpeedMult;
+    for (let i = 0; i < count; i++) {
+      const off = count === 1 ? 0 : (i - 0.5) * 0.24;
+      const pr = spawnPlayerProjectile(
+        ctx,
+        tipX,
+        tipY,
+        aimAngle + off,
+        spd,
+        dmg,
+        def.color,
+        def.coreColor,
+        0.72,
+        'fractal_prism',
+        tier,
+        ric ? 3 : 1,
+        false,
+        35,
+      );
+      pr.fractalDepth = tier >= 2 ? 2 : 1;
+      pr.radius = 6.5;
+    }
+    return;
+  }
+
+  // 38. INVERTED CORTEX (psionic_inversion) — Flips Hostile Bullets Back at Foes + Mind Mutiny!
+  if (eyeId === 'psionic_inversion') {
+    const count = split ? 2 : 1;
+    const spd = def.projSpeed * ctx.player.stats.projSpeedMult;
+    for (let i = 0; i < count; i++) {
+      const off = count === 1 ? 0 : (i - 0.5) * 0.2;
+      const pr = spawnPlayerProjectile(
+        ctx,
+        tipX,
+        tipY,
+        aimAngle + off,
+        spd,
+        dmg,
+        def.color,
+        def.coreColor,
+        range / spd,
+        'psionic_inversion',
+        tier,
+        0,
+        true,
+        40,
+      );
+      pr.isPsionicBaffle = true;
+      pr.ignoreObstacles = tier >= 3;
+      pr.radius = tier >= 2 ? 14 : 11;
+    }
+    return;
+  }
+
+  // 39. PENDULUM RETICLE (clockwork_pendulum) — Persistent Sweeping Brass Arc Blade + Apex Chime!
+  if (eyeId === 'clockwork_pendulum') {
+    const activePendulums = ctx.projectiles.filter((pr) => pr.fromPlayer && pr.pendulum);
+    const maxPendulums = split ? 2 : 1;
+    const maxArm = (tier >= 2 ? 128 : 114) * Math.min(1.25, ctx.player.stats.rangeMult);
+    const aimDist = dist(ctx.player.x, ctx.player.y, ctx.player.aimX, ctx.player.aimY);
+    const targetRadius = aimDist > 12 ? clamp(aimDist, 66, maxArm) : Math.min(96, maxArm);
+    if (activePendulums.length >= maxPendulums) {
+      // Refresh existing pendulum's lifetime & re-center its sweep arc onto current aim!
+      const existing = activePendulums[0];
+      existing.life = 4.2;
+      existing.maxLife = 4.2;
+      if (existing.pendulum) {
+        existing.pendulum.originAngle = aimAngle;
+        existing.pendulum.radius = targetRadius;
+      }
+      return;
+    }
+    const radius = targetRadius;
+    const swingSpeed = tier >= 3 ? 5.4 : 4.5;
+    const pr = spawnPlayerProjectile(
+      ctx,
+      ctx.player.x + Math.cos(aimAngle) * radius,
+      ctx.player.y - 4 + Math.sin(aimAngle) * radius,
+      aimAngle,
+      0,
+      dmg,
+      def.color,
+      def.coreColor,
+      4.2,
+      'clockwork_pendulum',
+      tier,
+      0,
+      true,
+      65,
+    );
+    pr.ignoreObstacles = true;
+    pr.radius = tier >= 2 ? 13 : 11;
+    pr.pendulum = {
+      originAngle: aimAngle,
+      phase: -0.35,
+      swingSpeed,
+      radius,
+      arcSpan: tier >= 2 ? 0.92 : 0.78,
+      lastSign: 1,
+      hitResetTimer: 0.28,
+    };
+    return;
+  }
+
+  // 40. KRAKEN INKWELL (abyssal_ink) — Lobs Conductive Blinding Abyssal Ink Globes!
+  if (eyeId === 'abyssal_ink') {
+    const count = (tier >= 3 ? 2 : 1) + (split ? 1 : 0);
+    const distToAim = clamp(dist(tipX, tipY, ctx.player.aimX, ctx.player.aimY), 55, range);
+    for (let i = 0; i < count; i++) {
+      const spreadA = count === 1 ? 0 : (i - (count - 1) / 2) * 0.28;
+      const tx = clamp(
+        tipX + Math.cos(aimAngle + spreadA) * distToAim,
+        ROOM_OFFSET_X + 20,
+        ROOM_OFFSET_X + ROOM_INNER_W - 20,
+      );
+      const ty = clamp(
+        tipY + Math.sin(aimAngle + spreadA) * distToAim,
+        ROOM_OFFSET_Y + 20,
+        ROOM_OFFSET_Y + ROOM_INNER_H - 20,
+      );
+      const lob = spawnPlayerLobProjectile(ctx, tipX, tipY, tx, ty, dmg, def.color, def.coreColor, tier);
+      lob.eyeId = 'abyssal_ink';
+      lob.isInkLob = true;
+      if (lob.lobArc) lob.lobArc.poolKind = 'ink';
+    }
+    return;
   }
 }
 

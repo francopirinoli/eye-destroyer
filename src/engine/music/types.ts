@@ -10,7 +10,9 @@ export type MusicTrackId =
   | 'throne'
   | 'boss'
   | 'final_boss'
-  | 'hero_party';
+  | 'hero_party'
+  | 'black_loch'
+  | 'mindflayer_deep';
 
 export type RoomAudioMood = 'normal' | 'sanctum' | 'pact';
 
@@ -27,6 +29,8 @@ export const TRACK_TITLES: Record<MusicTrackId, string> = {
   boss: 'WRATH OF THE SOVEREIGN',
   final_boss: 'APOTHEOSIS OF THE FIRST EYE',
   hero_party: 'BLADES OF THE GUILD',
+  black_loch: 'DEPTHS OF THE BLACK LOCH',
+  mindflayer_deep: 'CHOIR OF THE ELDER BRAIN',
 };
 
 export type SynthVoiceId =
@@ -194,6 +198,8 @@ export const ALL_MUSIC_TRACK_IDS: MusicTrackId[] = [
   'boss',
   'final_boss',
   'hero_party',
+  'black_loch',
+  'mindflayer_deep',
 ];
 
 export const TRACK_ROLES: Record<MusicTrackId, string> = {
@@ -209,6 +215,8 @@ export const TRACK_ROLES: Record<MusicTrackId, string> = {
   boss: 'Floor Boss Encounter',
   final_boss: 'Final Boss — Xanathos',
   hero_party: '4-Hero Adventuring Party',
+  black_loch: 'Secret — The Black Loch',
+  mindflayer_deep: 'Secret — Mind-Flayer Deep',
 };
 
 export interface MusicPlaybackInfo {

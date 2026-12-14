@@ -1423,6 +1423,19 @@ export function populateSecretVault(
     });
   }
 
+  // v6.0 Phase 4: On Tiers II–V, Secret Treasure Vaults house a sunken Tidal Sluice Shrine opening The Black Loch!
+  if (floorLevel >= 2 && floorLevel <= 5) {
+    room.machines.push({
+      id: nextMachineId++,
+      kind: 'tidal_sluice',
+      x: cx + 104,
+      y: cy + 52,
+      usesLeft: 1,
+      cooldown: 0,
+      costTeeth: 20,
+    });
+  }
+
   switch (variant) {
     case 'gilded_cache': {
       tiles[2][3] = 'cracked_rock';
@@ -2409,10 +2422,39 @@ export function unlockGuildhallBossDoor(floor: FloorData): void {
   }
 }
 
+export function unlockLochBossIsland(floor: FloorData): void {
+  const causeways: [number, number][] = [
+    [5, 4],
+    [5, 6],
+    [4, 5],
+    [6, 5],
+  ];
+  for (const [gx, gy] of causeways) {
+    const r = floor.rooms.get(roomKey(gx, gy));
+    if (!r) continue;
+    for (const d of Object.values(r.doors)) {
+      if (d && d.targetType === 'boss') {
+        d.locked = false;
+        d.open = r.cleared && !d.secretHidden;
+      }
+    }
+  }
+  const bossRoom = floor.rooms.get(roomKey(floor.bossGx, floor.bossGy));
+  if (bossRoom) {
+    for (const d of Object.values(bossRoom.doors)) {
+      if (d) {
+        d.locked = false;
+        d.open = bossRoom.cleared && !d.secretHidden;
+      }
+    }
+  }
+}
+
 /**
- * Generates either of v4.0 Phase 6's 2 curated Secret Branch Floors:
+ * Generates any of the 3 curated Secret Branch Floors:
  *  - 'guildhall': The Adventurers' Guildhall (7 rooms, 2 War-Banner halls gating Grand Hall Boss High Commander Aldric)
  *  - 'mindflayer_deep': The Mind-Flayer Deep (7 rooms, 3 Illithid archetypes + Elder Brain Xyrath & 3 Orbiting Synapse Nodes)
+ *  - 'black_loch': The Black Loch (17-room circular subterranean lake! 3 Sunken Rune Sluices (shatter 2 to unseal Central Spire Island) + S'gothra the Aboleth!)
  */
 export function generateSecretFloor(
   secretId: SecretFloorId,
@@ -2422,7 +2464,12 @@ export function generateSecretFloor(
   hardMode = false,
 ): FloorData {
   const rng = baseRng.fork(SeededRNG.hashString(`secret_${secretId}_t${returnToTier}`));
-  const effectiveLevel = secretId === 'guildhall' ? Math.max(4, Math.min(7, returnToTier)) : Math.max(5, Math.min(7, returnToTier));
+  const effectiveLevel =
+    secretId === 'black_loch'
+      ? Math.max(3, Math.min(6, returnToTier))
+      : secretId === 'guildhall'
+        ? Math.max(4, Math.min(7, returnToTier))
+        : Math.max(5, Math.min(7, returnToTier));
   const cx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
   const cy = ROOM_OFFSET_Y + ROOM_INNER_H / 2;
 
@@ -2602,6 +2649,243 @@ export function generateSecretFloor(
       secretFloorId: 'guildhall',
       returnToTier,
       guildBannersRemaining: 2,
+    };
+  }
+
+  // SECRET FLOOR C: THE BLACK LOCH (17-Room Circular Lake Map centered on the Submerged Spire Island!)
+  //                 [4,3]Reliq - [5,3]SluiceN - [6,3]Reef
+  //                     |             |             |
+  //                 [4,4]Kelp  - [5,4]CauseN  - [6,4]Shoals
+  //                     |             |             |
+  //    [3,5]SluiceW-[4,5]CauseW-[5,5]ABOLETH  -[6,5]CauseE-[7,5]SluiceE
+  //                     |             |             |
+  //                 [4,6]Trench- [5,6]CauseS  - [6,6]Basin
+  //                     |             |             |
+  //                 [4,7]Shop  - [5,7]JettyS  - [6,7]Grotto
+  if (secretId === 'black_loch') {
+    bossGx = 5;
+    bossGy = 5;
+
+    // 1. Southern Arrival Jetty (Start)
+    const jetty = makeBlankRoom(5, 7, 'start');
+    jetty.tiles[0][0] = 'pit';
+    jetty.tiles[0][1] = 'pit';
+    jetty.tiles[0][11] = 'pit';
+    jetty.tiles[0][12] = 'pit';
+    jetty.tiles[6][0] = 'pit';
+    jetty.tiles[6][12] = 'pit';
+    jetty.tiles[2][3] = 'water_n';
+    jetty.tiles[2][9] = 'water_n';
+    jetty.tiles[4][2] = 'bubble_vent';
+    jetty.tiles[4][10] = 'bubble_vent';
+    jetty.npc = { id: 'barnaby', x: cx - 96, y: cy - 34, spokeCount: 0 };
+    clearDoorClearances(jetty.tiles);
+    rooms.set(roomKey(5, 7), jetty);
+
+    // 2. Bone-Raft Black Market Shop (South-West Cove)
+    const shop = makeBlankRoom(4, 7, 'shop');
+    populateSpecialRoom(shop, rng, effectiveLevel, lootPool, hardMode, 'none');
+    shop.tiles[0][0] = 'pit';
+    shop.tiles[0][12] = 'pit';
+    shop.tiles[6][0] = 'pit';
+    shop.tiles[6][12] = 'pit';
+    rooms.set(roomKey(4, 7), shop);
+
+    // 3. Drowned Reliquary Cove (North-West Cove — free Eye/Relic + Astral Heart!)
+    const reliq = makeBlankRoom(4, 3, 'reliquary');
+    populateSpecialRoom(reliq, rng, effectiveLevel, lootPool, hardMode, 'none');
+    reliq.tiles[0][0] = 'pit';
+    reliq.tiles[0][12] = 'pit';
+    reliq.tiles[6][0] = 'pit';
+    reliq.tiles[6][12] = 'pit';
+    reliq.tiles[2][2] = 'bubble_vent';
+    reliq.tiles[4][10] = 'bubble_vent';
+    reliq.pickups.push(makePickup('astral_heart', cx, cy + 44, 0, 0, undefined, undefined, rng));
+    rooms.set(roomKey(4, 3), reliq);
+
+    // Helper for aquatic Black Loch combat & causeway rooms
+    const makeLochCombat = (
+      gx: number,
+      gy: number,
+      template: 'currents_h' | 'currents_v' | 'whirlpool' | 'kelp_reef' | 'abyss_pits',
+      kinds: EnemyKind[],
+      currentDir: 'water_n' | 'water_s' | 'water_e' | 'water_w' = 'water_n',
+    ): RoomData => {
+      const r = makeBlankRoom(gx, gy, 'combat');
+      r.bubbleVentTimer = 2.6;
+      if (template === 'currents_h') {
+        for (let c = 3; c <= 9; c++) {
+          r.tiles[2][c] = currentDir;
+          r.tiles[4][c] = currentDir;
+        }
+        r.tiles[1][2] = 'pit';
+        r.tiles[5][2] = 'pit';
+        r.tiles[1][10] = 'pit';
+        r.tiles[5][10] = 'pit';
+        r.tiles[3][4] = 'bubble_vent';
+        r.tiles[3][8] = 'bubble_vent';
+      } else if (template === 'currents_v') {
+        for (let row = 1; row <= 5; row++) {
+          r.tiles[row][4] = currentDir;
+          r.tiles[row][8] = currentDir;
+        }
+        r.tiles[0][0] = 'pit';
+        r.tiles[0][12] = 'pit';
+        r.tiles[6][0] = 'pit';
+        r.tiles[6][12] = 'pit';
+        r.tiles[2][6] = 'bubble_vent';
+        r.tiles[4][6] = 'bubble_vent';
+      } else if (template === 'whirlpool') {
+        r.tiles[1][3] = 'water_e';
+        r.tiles[1][4] = 'water_e';
+        r.tiles[1][8] = 'water_e';
+        r.tiles[1][9] = 'water_e';
+        r.tiles[5][3] = 'water_w';
+        r.tiles[5][4] = 'water_w';
+        r.tiles[5][8] = 'water_w';
+        r.tiles[5][9] = 'water_w';
+        r.tiles[2][2] = 'water_n';
+        r.tiles[4][2] = 'water_n';
+        r.tiles[2][10] = 'water_s';
+        r.tiles[4][10] = 'water_s';
+        r.tiles[3][6] = 'bubble_vent';
+        r.tiles[2][5] = 'pillar';
+        r.tiles[4][7] = 'pillar';
+      } else if (template === 'kelp_reef') {
+        r.tiles[1][2] = 'pillar';
+        r.tiles[5][2] = 'pillar';
+        r.tiles[1][10] = 'pillar';
+        r.tiles[5][10] = 'pillar';
+        r.tiles[2][4] = 'bubble_vent';
+        r.tiles[4][8] = 'bubble_vent';
+        r.tiles[3][3] = 'water_s';
+        r.tiles[3][9] = 'water_n';
+        r.tiles[2][1] = 'urn';
+        r.tiles[4][11] = 'urn';
+      } else {
+        r.tiles[1][2] = 'pit';
+        r.tiles[1][3] = 'pit';
+        r.tiles[5][2] = 'pit';
+        r.tiles[5][3] = 'pit';
+        r.tiles[1][9] = 'pit';
+        r.tiles[1][10] = 'pit';
+        r.tiles[5][9] = 'pit';
+        r.tiles[5][10] = 'pit';
+        r.tiles[3][5] = 'bubble_vent';
+        r.tiles[3][7] = 'bubble_vent';
+      }
+      clearDoorClearances(r.tiles);
+      const spots: [number, number][] = [
+        [cx - 88, cy - 42],
+        [cx + 88, cy - 42],
+        [cx - 76, cy + 44],
+        [cx + 76, cy + 44],
+        [cx, cy - 22],
+      ];
+      kinds.forEach((k, idx) => {
+        const [sx, sy] = spots[idx % spots.length];
+        r.enemies.push(spawnEnemy(k, sx, sy, effectiveLevel, undefined, rng, hardMode));
+      });
+      return r;
+    };
+
+    // 4. Three Sunken Rune Sluice Chambers (West 3,5 | North 5,3 | East 7,5 — shatter any 2 to unseal Central Spire Island!)
+    const makeSluiceChamber = (gx: number, gy: number, title: string, guards: EnemyKind[]): RoomData => {
+      const r = makeBlankRoom(gx, gy, 'combat');
+      r.isSluiceRoom = true;
+      r.bubbleVentTimer = 2.4;
+      r.tiles[0][0] = 'pit';
+      r.tiles[0][12] = 'pit';
+      r.tiles[6][0] = 'pit';
+      r.tiles[6][12] = 'pit';
+      r.tiles[1][3] = 'pillar';
+      r.tiles[5][3] = 'pillar';
+      r.tiles[1][9] = 'pillar';
+      r.tiles[5][9] = 'pillar';
+      r.tiles[2][4] = 'bubble_vent';
+      r.tiles[4][8] = 'bubble_vent';
+      clearDoorClearances(r.tiles);
+      r.bossName = title;
+      r.bossSubtitle = 'SHATTER THE SUNKEN RUNE SLUICE (2 NEEDED TO UNSEAL SPIRE ISLAND)';
+      r.bossIntroShown = false;
+      r.enemies.push(spawnEnemy('loch_sluice_pylon', cx, cy, effectiveLevel, 'none', rng, hardMode));
+      const gSpots: [number, number][] = [
+        [cx - 82, cy - 36],
+        [cx + 82, cy - 36],
+        [cx - 68, cy + 42],
+        [cx + 68, cy + 42],
+      ];
+      guards.forEach((k, idx) => {
+        const [sx, sy] = gSpots[idx % gSpots.length];
+        r.enemies.push(spawnEnemy(k, sx, sy, effectiveLevel, 'none', rng, hardMode));
+      });
+      return r;
+    };
+
+    rooms.set(roomKey(3, 5), makeSluiceChamber(3, 5, 'WEST RUNE SLUICE', ['kuo_toa_whip', 'chuul_stalker', 'skum_servitor']));
+    rooms.set(roomKey(5, 3), makeSluiceChamber(5, 3, 'NORTH RUNE SLUICE', ['sunken_angler', 'abyssal_jelly', 'kuo_toa_whip']));
+    rooms.set(roomKey(7, 5), makeSluiceChamber(7, 5, 'EAST RUNE SLUICE', ['chuul_stalker', 'abyssal_jelly', 'skum_servitor']));
+
+    // 5. Outer Cove Combat Rooms (East-South & North-East)
+    rooms.set(roomKey(6, 7), makeLochCombat(6, 7, 'kelp_reef', ['skum_servitor', 'skum_servitor', 'kuo_toa_whip', 'abyssal_jelly']));
+    rooms.set(roomKey(6, 3), makeLochCombat(6, 3, 'abyss_pits', ['sunken_angler', 'abyssal_jelly', 'abyssal_jelly', 'kuo_toa_whip']));
+
+    // 6. Four Inner Lagoon Corners (forming the circular lake basin)
+    rooms.set(roomKey(4, 6), makeLochCombat(4, 6, 'whirlpool', ['skum_servitor', 'skum_servitor', 'chuul_stalker', 'kuo_toa_whip']));
+    rooms.set(roomKey(6, 6), makeLochCombat(6, 6, 'abyss_pits', ['kuo_toa_whip', 'abyssal_jelly', 'skum_servitor', 'sunken_angler']));
+    rooms.set(roomKey(4, 4), makeLochCombat(4, 4, 'kelp_reef', ['chuul_stalker', 'sunken_angler', 'skum_servitor', 'abyssal_jelly']));
+    rooms.set(roomKey(6, 4), makeLochCombat(6, 4, 'whirlpool', ['kuo_toa_whip', 'kuo_toa_whip', 'chuul_stalker', 'abyssal_jelly']));
+
+    // 7. Four Cardinal Submerged Causeways leading inward to the Central Spire Island (5,5)!
+    rooms.set(roomKey(5, 6), makeLochCombat(5, 6, 'currents_v', ['skum_servitor', 'skum_servitor', 'kuo_toa_whip', 'abyssal_jelly'], 'water_n'));
+    rooms.set(roomKey(5, 4), makeLochCombat(5, 4, 'currents_v', ['sunken_angler', 'chuul_stalker', 'abyssal_jelly', 'kuo_toa_whip'], 'water_s'));
+    rooms.set(roomKey(4, 5), makeLochCombat(4, 5, 'currents_h', ['kuo_toa_whip', 'chuul_stalker', 'skum_servitor', 'skum_servitor'], 'water_e'));
+    rooms.set(roomKey(6, 5), makeLochCombat(6, 5, 'currents_h', ['sunken_angler', 'abyssal_jelly', 'kuo_toa_whip', 'chuul_stalker'], 'water_w'));
+
+    // 8. Central Spire Island (5,5) — BOSS: S'gothra, Sovereign of the Black Loch!
+    const island = makeBlankRoom(5, 5, 'boss');
+    island.bubbleVentTimer = 3.0;
+    island.tiles[0][0] = 'pit';
+    island.tiles[0][1] = 'pit';
+    island.tiles[0][11] = 'pit';
+    island.tiles[0][12] = 'pit';
+    island.tiles[6][0] = 'pit';
+    island.tiles[6][1] = 'pit';
+    island.tiles[6][11] = 'pit';
+    island.tiles[6][12] = 'pit';
+    island.tiles[1][2] = 'bubble_vent';
+    island.tiles[1][10] = 'bubble_vent';
+    island.tiles[5][2] = 'bubble_vent';
+    island.tiles[5][10] = 'bubble_vent';
+    island.tiles[2][3] = 'water_s';
+    island.tiles[2][9] = 'water_s';
+    island.tiles[4][3] = 'water_n';
+    island.tiles[4][9] = 'water_n';
+    clearDoorClearances(island.tiles);
+    const aboleth = spawnEnemy('boss_aboleth', cx, cy - 10, effectiveLevel, 'none', rng, hardMode);
+    island.enemies.push(aboleth);
+    island.bossName = aboleth.name;
+    island.bossSubtitle = 'SOVEREIGN OF THE BLACK LOCH · GUARDIAN OF THE SUBMERGED SPIRE';
+    island.bossIntroShown = false;
+    rooms.set(roomKey(5, 5), island);
+
+    // Link all orthogonal neighbors & lock the 4 Central Spire Island doors until 2 Rune Sluices shatter!
+    linkAllAdjacent(true);
+
+    return {
+      level: effectiveLevel,
+      biomeName: getBiome(effectiveLevel, undefined, 'black_loch').name,
+      curse: 'none',
+      hardMode,
+      mapRevealed: true,
+      rooms,
+      currentGx: 5,
+      currentGy: 7,
+      bossGx,
+      bossGy,
+      secretFloorId: 'black_loch',
+      returnToTier,
+      lochSluicesRemaining: 2,
     };
   }
 

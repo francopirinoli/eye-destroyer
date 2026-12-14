@@ -4,6 +4,7 @@
 
 import { ResolvedAudioQuality } from '../game/settings';
 import { createTapeWarmthCurve, DarkFantasySynth } from './music/synth';
+import { BLACK_LOCH_TRACK } from './music/tracks/blackLochTrack';
 import { BOSS_TRACK } from './music/tracks/bossTrack';
 import { FINAL_BOSS_TRACK } from './music/tracks/finalBossTrack';
 import { FLOOR1_TRACK } from './music/tracks/floor1Track';
@@ -14,6 +15,7 @@ import { FLOOR5_TRACK } from './music/tracks/floor5Track';
 import { FLOOR6_TRACK } from './music/tracks/floor6Track';
 import { FLOOR7_TRACK } from './music/tracks/floor7Track';
 import { HERO_PARTY_TRACK } from './music/tracks/heroPartyTrack';
+import { MINDFLAYER_DEEP_TRACK } from './music/tracks/mindflayerDeepTrack';
 import { THRONE_TRACK } from './music/tracks/throneTrack';
 import { TITLE_TRACK } from './music/tracks/titleTrack';
 import {
@@ -47,6 +49,8 @@ export const COMPOSED_TRACKS: Partial<Record<MusicTrackId, ComposedTrack>> = {
   boss: BOSS_TRACK,
   final_boss: FINAL_BOSS_TRACK,
   hero_party: HERO_PARTY_TRACK,
+  black_loch: BLACK_LOCH_TRACK,
+  mindflayer_deep: MINDFLAYER_DEEP_TRACK,
 };
 
 interface IndexedLayerNote {
@@ -585,6 +589,46 @@ const TRACKS: Record<MusicTrackId, TrackDefinition> = {
       74, null, 78, null, 81, null, 78, null,
     ],
     drums: 'T..HS.T.T.H.S.H.T..HS.T.TT.HS.S.' + 'T..HS.T.T.H.S.H.T.H.S.T.T.S.S.SS',
+  },
+
+  // SECRET FLOOR C: THE BLACK LOCH (legacy fallback; composed track BLACK_LOCH_TRACK plays by default)
+  black_loch: {
+    bpm: 84,
+    steps: 32,
+    padVoice: 'choir',
+    chords: [
+      [50, 57, 62, 65],
+      [46, 53, 57, 62],
+    ],
+    bass: [38, null, 45, null, 38, null, 41, null, 34, null, 41, null, 39, null, 38, null],
+    arpVoice: 'bell',
+    arp: [
+      62, null, 65, null, 69, null, 65, null, 62, null, 64, null, 69, null, 64, null,
+      58, null, 62, null, 65, null, 62, null, 63, null, 67, null, 70, null, 67, null,
+    ],
+    leadVoice: 'bell',
+    lead: [69, null, 77, 76, 74, null, 69, null, 75, null, 74, null, 70, null, 69, null],
+    drums: 'T.....H.T...S...T.....H.T...S...',
+  },
+
+  // SECRET FLOOR B: THE MIND-FLAYER DEEP (legacy fallback; composed track MINDFLAYER_DEEP_TRACK plays by default)
+  mindflayer_deep: {
+    bpm: 92,
+    steps: 32,
+    padVoice: 'choir',
+    chords: [
+      [54, 60, 66, 69],
+      [55, 62, 66, 71],
+    ],
+    bass: [42, null, 48, null, 42, null, 45, null, 43, null, 42, null, 40, null, 37, null],
+    arpVoice: 'bell',
+    arp: [
+      66, null, 72, null, 69, null, 66, null, 67, null, 71, null, 74, null, 71, null,
+      64, null, 71, null, 67, null, 64, null, 66, null, 70, null, 73, null, 70, null,
+    ],
+    leadVoice: 'horn',
+    lead: [78, null, 79, 84, 83, null, 79, null, 82, null, 79, null, 78, null, 76, null],
+    drums: 'T..H..T.S...H...T..H..T.S...H...',
   },
 };
 

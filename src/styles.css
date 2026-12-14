@@ -335,27 +335,49 @@ body {
 
 /* =========================================================================
    FULLSCREEN CHARACTER SELECT STAGE (STEP 2 OF MAIN MENU FLOW)
+   Viewport-locked zero-layout-shift grid across PC, Handheld & Android!
    ========================================================================= */
+#title-view-host {
+  width: 100%;
+  min-height: 100dvh;
+}
+
 .char-select-stage {
   position: relative;
   z-index: 2;
   width: 100%;
-  min-height: 100dvh;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: clamp(14px, 2vh, 24px);
-  padding: clamp(18px, 2.8vh, 34px) clamp(20px, 4vw, 56px);
+  height: 100dvh;
+  max-height: 100dvh;
+  overflow: hidden;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  gap: clamp(8px, 1.5vh, 16px);
+  padding: clamp(10px, 1.8vh, 22px) clamp(14px, 3vw, 44px);
 }
 
 .cs-topbar {
-  display: flex;
-  justify-content: space-between;
+  width: 100%;
+  max-width: 1280px;
+  margin: 0 auto;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
-  gap: 14px;
-  flex-wrap: wrap;
+  gap: 12px;
   border-bottom: 2px solid #4a3d66;
-  padding-bottom: clamp(10px, 1.5vh, 16px);
+  padding-bottom: clamp(6px, 1vh, 12px);
+}
+
+.cs-topbar .header-btn-group {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-wrap: nowrap;
+}
+
+.rpg-btn.is-hidden-slot {
+  visibility: hidden;
+  pointer-events: none;
 }
 
 .cs-title-group {
@@ -363,43 +385,67 @@ body {
   flex-direction: column;
   align-items: center;
   text-align: center;
-  gap: 4px;
+  gap: 3px;
+  min-width: 0;
 }
 
 .cs-heading {
   margin: 0;
   font-family: var(--font-display);
-  font-size: clamp(0.96rem, 1.8vw, 1.48rem);
+  font-size: clamp(0.86rem, 1.55vw, 1.32rem);
   font-weight: 400;
   letter-spacing: 0.08em;
   color: #fff1c2;
   text-shadow: 0 3px 0 #4d1924, 0 5px 0 #08050e;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
 }
 
 .cs-sub {
   font-family: var(--font-ui);
-  font-size: 0.74rem;
+  font-size: 0.72rem;
   letter-spacing: 0.14em;
   color: var(--brass);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
 }
 
 .cs-body {
   width: 100%;
   max-width: 1280px;
-  margin: auto;
+  margin: 0 auto;
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  align-items: stretch;
 }
 
 .cs-footer {
   width: 100%;
   max-width: 1280px;
   margin: 0 auto;
-  display: flex;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
-  gap: 16px;
-  flex-wrap: wrap;
+  gap: 14px;
   border-top: 2px solid #4a3d66;
-  padding-top: clamp(12px, 1.8vh, 18px);
+  padding-top: clamp(8px, 1.2vh, 14px);
+}
+
+.cs-footer .difficulty-toggle-wrap {
+  min-width: 0;
+  align-items: center;
+}
+
+.cs-footer .diff-hint {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
 }
 
 .tome-frame {
@@ -456,29 +502,28 @@ body {
 }
 
 .title-stage-grid {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
   display: grid;
-  grid-template-columns: minmax(300px, 410px) minmax(0, 1fr);
-  gap: clamp(18px, 2.8vw, 34px);
-  align-items: start;
-}
-
-@media (max-width: 900px) {
-  .title-stage-grid {
-    grid-template-columns: 1fr;
-  }
+  grid-template-columns: minmax(290px, 390px) minmax(0, 1fr);
+  gap: clamp(14px, 2.2vw, 28px);
+  align-items: stretch;
 }
 
 .title-portrait-col {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto auto;
+  gap: 10px;
+  min-height: 0;
+  height: 100%;
 }
 
 .beholder-medallion {
   position: relative;
   width: 100%;
-  aspect-ratio: 128 / 78;
-  max-height: 30dvh;
+  height: 100%;
+  min-height: 112px;
   background: #0b0812;
   border: 2px solid var(--crest-col, var(--brass));
   box-shadow:
@@ -492,6 +537,7 @@ body {
 #title-beholder-canvas {
   width: 100%;
   height: 100%;
+  object-fit: contain;
   display: block;
   image-rendering: pixelated;
   image-rendering: crisp-edges;
@@ -500,33 +546,40 @@ body {
 .variant-stats-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
+  gap: 6px;
 }
 
 .vstat-card {
   background: rgba(9, 7, 15, 0.82);
   border: 1px solid #39304d;
-  padding: 9px 12px;
+  padding: 6px 10px;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
+  min-width: 0;
 }
 
 .vstat-card span {
-  font-size: 0.72rem;
+  font-size: 0.66rem;
   letter-spacing: 0.14em;
   color: var(--muted);
+  white-space: nowrap;
 }
 
 .vstat-card strong {
-  font-size: 0.94rem;
+  font-size: 0.86rem;
   color: #f6ebd5;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .title-lineage-col {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
   gap: 8px;
+  min-height: 0;
+  height: 100%;
 }
 
 .section-kicker {
@@ -555,7 +608,7 @@ body {
   background: linear-gradient(180deg, #181326 0%, #100c1a 100%);
   border: 2px solid #413857;
   color: var(--parchment);
-  padding: 6px 34px 6px 7px;
+  padding: 5px 32px 5px 7px;
   font: inherit;
   cursor: pointer;
   display: flex;
@@ -564,7 +617,9 @@ body {
   justify-content: flex-start;
   text-align: left;
   gap: 8px;
+  height: 48px;
   min-height: 48px;
+  overflow: hidden;
   transition: transform 0.08s ease, background 0.12s ease, border-color 0.12s ease;
 }
 
@@ -617,50 +672,112 @@ body {
   background: rgba(9, 7, 15, 0.82);
   border: 1px solid #3a3150;
   border-left: 4px solid var(--amber);
-  padding: 9px 14px;
+  padding: 9px 13px;
   text-align: left;
+  height: 100%;
+  min-height: 0;
+  display: grid;
+  grid-template-rows: auto auto auto minmax(0, 1fr) auto;
+  gap: 6px;
+  overflow: hidden;
 }
 
 .dossier-top {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 8px;
-  font-size: 1rem;
-  margin-bottom: 5px;
+  font-size: 0.96rem;
+  min-width: 0;
+}
+
+.dossier-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
 }
 
 .dossier-vit {
-  font-size: 0.8rem;
+  font-size: 0.76rem;
   color: #f4d082;
   background: #1d172c;
   border: 1px solid #52456e;
-  padding: 2px 9px;
+  padding: 2px 8px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.dossier-status-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.74rem;
+  padding: 4px 9px;
+  height: 26px;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  border: 1px solid #3d3354;
+  background: rgba(20, 16, 33, 0.86);
+  color: #c8bdd9;
+}
+
+.dossier-status-strip strong {
+  flex-shrink: 0;
+  letter-spacing: 0.06em;
+  color: var(--brass);
+}
+
+.dossier-status-strip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.dossier-status-strip.is-locked {
+  background: rgba(54, 18, 30, 0.88);
+  border-color: #c9445a;
+  color: #ffd6dc;
+}
+
+.dossier-status-strip.is-locked strong {
+  color: #ffe066;
 }
 
 .dossier-desc {
-  margin: 0 0 7px;
-  font-size: 0.86rem;
+  margin: 0;
+  font-size: 0.82rem;
   color: #e0d5c0;
-  line-height: 1.38;
+  line-height: 1.34;
+  height: 2.68em;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
 .dossier-traits-row {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 8px;
-  margin-bottom: 8px;
+  min-height: 0;
+  height: 100%;
 }
 
 .dossier-passive {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
   background: rgba(18, 13, 30, 0.88);
   border: 1px solid #3f3459;
   border-left: 3px solid var(--brass);
   padding: 6px 10px;
+  height: 100%;
+  min-height: 0;
+  overflow-y: auto;
 }
 
 .dossier-dash {
@@ -669,34 +786,50 @@ body {
 
 .passive-badge {
   font-family: var(--font-ui);
-  font-size: 0.66rem;
-  letter-spacing: 0.14em;
+  font-size: 0.64rem;
+  letter-spacing: 0.12em;
   font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 0;
 }
 
 .passive-text {
-  font-size: 0.8rem;
+  font-size: 0.78rem;
   color: #f0e4cc;
-  line-height: 1.32;
+  line-height: 1.3;
 }
 
 .dossier-loadout {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
+  min-width: 0;
 }
 
 .loadout-label {
-  font-size: 0.7rem;
-  letter-spacing: 0.14em;
+  font-size: 0.66rem;
+  letter-spacing: 0.12em;
   color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .loadout-chip-row {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  overflow-y: hidden;
+  height: 32px;
   gap: 6px;
+  scrollbar-width: none;
+}
+
+.loadout-chip-row::-webkit-scrollbar {
+  display: none;
 }
 
 .mini-power-chip {
@@ -704,14 +837,17 @@ body {
   background: #171226;
   border: 1px solid #594f6e;
   color: var(--parchment);
-  padding: 4px 10px 4px 6px;
+  padding: 3px 9px 3px 5px;
   font: inherit;
-  font-size: 0.82rem;
+  font-size: 0.78rem;
   font-weight: 600;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  height: 30px;
 }
 
 .mini-power-chip:hover,
@@ -3587,8 +3723,8 @@ input[type="range"]:focus-visible {
 
 .comp-marks-row {
   display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
-  gap: 4px;
+  grid-template-columns: repeat(var(--mark-count, 8), minmax(0, 1fr));
+  gap: 3px;
 }
 
 .comp-mark-stamp {
@@ -7704,94 +7840,159 @@ button.pause-scroll-row {
     display: none;
   }
 
-  /* Compact Character Select for Small Landscape Screens */
+  /* Viewport-Locked Compact Character Select for Android / Small Landscape Screens */
   .char-select-stage {
-    padding: 8px 12px;
-    gap: 6px;
+    height: 100dvh;
+    max-height: 100dvh;
+    overflow: hidden;
+    padding: 6px max(10px, env(safe-area-inset-right)) max(6px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
+    gap: 5px;
   }
   .cs-topbar {
-    padding-bottom: 6px;
-    gap: 8px;
+    padding-bottom: 4px;
+    gap: 6px;
   }
   .cs-heading {
-    font-size: 0.92rem;
+    font-size: 0.82rem;
   }
   .cs-sub {
-    font-size: 0.72rem;
+    font-size: 0.64rem;
   }
   .title-stage-grid {
     grid-template-columns: minmax(210px, 260px) minmax(0, 1fr);
-    gap: 10px;
+    gap: 8px;
   }
   .title-portrait-col {
-    gap: 6px;
+    gap: 5px;
   }
   .beholder-medallion {
-    max-height: 24dvh;
+    min-height: 64px;
+  }
+  .completion-marks-box {
+    padding: 4px 6px;
+    gap: 3px;
+  }
+  .comp-mark-stamp {
+    padding: 2px 1px;
+  }
+  .stamp-glyph {
+    font-size: 0.66rem;
+  }
+  .stamp-tag {
+    font-size: 0.44rem;
   }
   .variant-stats-grid {
-    gap: 4px;
+    gap: 3px;
   }
   .vstat-card {
-    padding: 4px 7px;
+    padding: 3px 6px;
   }
   .vstat-card span {
-    font-size: 0.62rem;
+    font-size: 0.56rem;
   }
   .vstat-card strong {
-    font-size: 0.82rem;
+    font-size: 0.72rem;
+  }
+  .title-lineage-col {
+    gap: 5px;
+  }
+  .section-kicker {
+    font-size: 0.64rem;
   }
   .variant-picker {
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 4px;
   }
   .variant-crest {
-    min-height: 40px;
-    padding: 4px 28px 4px 5px;
+    height: 32px;
+    min-height: 32px;
+    padding: 3px 22px 3px 5px;
     gap: 5px;
   }
   .crest-portrait {
-    width: 26px;
-    height: 26px;
+    width: 24px;
+    height: 24px;
   }
   .crest-name {
-    font-size: 0.68rem;
+    font-size: 0.64rem;
   }
   .crest-title {
     display: none;
   }
   .variant-dossier {
-    padding: 6px 9px;
+    padding: 5px 8px;
+    gap: 4px;
   }
   .dossier-top {
-    font-size: 0.88rem;
-    margin-bottom: 3px;
+    font-size: 0.78rem;
+  }
+  .dossier-vit {
+    font-size: 0.64rem;
+    padding: 1px 6px;
+  }
+  .dossier-status-strip {
+    height: 20px;
+    font-size: 0.62rem;
+    padding: 2px 6px;
   }
   .dossier-desc {
-    font-size: 0.8rem;
-    margin-bottom: 5px;
+    font-size: 0.7rem;
+    line-height: 1.24;
+    height: 2.48em;
+  }
+  .dossier-passive {
+    padding: 4px 7px;
   }
   .passive-badge {
-    font-size: 0.66rem;
+    font-size: 0.58rem;
   }
   .passive-text {
-    font-size: 0.76rem;
+    font-size: 0.68rem;
+    line-height: 1.24;
+  }
+  .loadout-label {
+    display: none;
+  }
+  .loadout-chip-row {
+    height: 26px;
+    gap: 4px;
+  }
+  .mini-power-chip {
+    height: 24px;
+    font-size: 0.68rem;
+    padding: 2px 6px 2px 4px;
+  }
+  .mini-power-chip .pixel-icon-img {
+    width: 16px;
+    height: 16px;
   }
   .title-controls-strip {
     display: none;
   }
   .cs-footer {
-    padding-top: 6px;
+    padding-top: 5px;
     gap: 8px;
   }
+  .cs-footer .diff-hint {
+    display: none;
+  }
+  .seed-field {
+    gap: 6px;
+    font-size: 0.72rem;
+  }
+  .seed-field input {
+    width: 108px;
+    padding: 5px 7px;
+    font-size: 0.78rem;
+  }
   .rpg-btn {
-    font-size: 0.74rem;
-    padding: 7px 11px;
+    font-size: 0.68rem;
+    padding: 5px 9px;
   }
   .rpg-btn.lg,
   .rpg-btn.primary.lg {
-    font-size: 0.84rem;
-    padding: 8px 14px;
+    font-size: 0.78rem;
+    padding: 6px 12px;
   }
 }
 
@@ -7823,12 +8024,19 @@ button.pause-scroll-row {
   .options-grid.three-col {
     grid-template-columns: 1fr;
   }
+  .char-select-stage,
   .wheel-fullscreen-wrap,
   .wheel-fullscreen-frame,
   dialog.rpg-dialog.ocular-dialog {
     overflow-y: auto;
     height: auto;
+    max-height: none;
     min-height: 100dvh;
+  }
+  .title-portrait-col,
+  .title-lineage-col,
+  .variant-dossier {
+    height: auto;
   }
   .gp-mode-group.four-inline {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -7844,12 +8052,25 @@ button.pause-scroll-row {
 
 /* Respect iOS/Android notches & gesture bars on fullscreen menus */
 .main-menu-stage,
-.char-select-stage,
 .pause-fullscreen-wrap,
 .wheel-fullscreen-wrap {
   padding-left: max(12px, env(safe-area-inset-left));
   padding-right: max(12px, env(safe-area-inset-right));
   padding-bottom: max(10px, env(safe-area-inset-bottom));
+}
+
+.char-select-stage {
+  padding-left: max(clamp(14px, 3vw, 44px), env(safe-area-inset-left));
+  padding-right: max(clamp(14px, 3vw, 44px), env(safe-area-inset-right));
+  padding-bottom: max(clamp(10px, 1.8vh, 22px), env(safe-area-inset-bottom));
+}
+
+@media (max-height: 540px), (max-width: 900px) {
+  .char-select-stage {
+    padding-left: max(10px, env(safe-area-inset-left));
+    padding-right: max(10px, env(safe-area-inset-right));
+    padding-bottom: max(6px, env(safe-area-inset-bottom));
+  }
 }
 
 /* Non-blocking Portrait Orientation Helper Banner (shown ONLY on narrow touchscreens in portrait) */
@@ -8491,4 +8712,443 @@ button.pause-scroll-row {
   height: 88px;
   width: auto;
   opacity: 0.92;
+}
+
+/* ========================================================================= */
+/* v6.0 PHASE 1: AUTHORITATIVE VIEWPORT-LOCKED CHARACTER SELECT (PC+ANDROID) */
+/* Placed at end of stylesheet so earlier v4.1 scale overrides cannot break  */
+/* the 0px-layout-shift grid across 1280x720, 1024x600 & 844x390 screens!    */
+/* ========================================================================= */
+.char-select-stage {
+  height: 100dvh;
+  max-height: 100dvh;
+  overflow: hidden;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  gap: clamp(8px, 1.3vh, 14px);
+  padding: clamp(10px, 1.6vh, 18px) max(clamp(16px, 2.4vw, 36px), env(safe-area-inset-right))
+    max(clamp(10px, 1.4vh, 16px), env(safe-area-inset-bottom))
+    max(clamp(16px, 2.4vw, 36px), env(safe-area-inset-left));
+}
+
+.cs-topbar {
+  max-width: min(96vw, 1480px);
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding-bottom: clamp(6px, 1vh, 10px);
+}
+
+.cs-heading {
+  font-size: clamp(0.92rem, 1.45vw, 1.34rem);
+  line-height: 1.2;
+}
+
+.cs-sub {
+  font-size: clamp(0.68rem, 0.95vw, 0.84rem);
+}
+
+.cs-body,
+.cs-footer {
+  max-width: min(96vw, 1480px);
+}
+
+.title-stage-grid {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  grid-template-columns: minmax(300px, 355px) minmax(0, 1fr);
+  gap: clamp(14px, 1.8vw, 24px);
+  align-items: stretch;
+}
+
+.title-portrait-col {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto auto;
+  gap: 8px;
+  height: 100%;
+  min-height: 0;
+}
+
+.beholder-medallion {
+  width: 100%;
+  height: 100%;
+  min-height: 108px;
+  max-height: none;
+  aspect-ratio: auto;
+}
+
+#title-beholder-canvas {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.completion-marks-box {
+  padding: 6px 8px;
+  gap: 4px;
+}
+
+.comp-marks-row {
+  grid-template-columns: repeat(var(--mark-count, 8), minmax(0, 1fr)) !important;
+  gap: 3px;
+}
+
+.comp-mark-stamp {
+  padding: 3px 1px;
+}
+
+.vstat-card {
+  padding: 6px 9px;
+  gap: 2px;
+}
+
+.vstat-card span {
+  font-size: 0.64rem;
+}
+
+.vstat-card strong {
+  font-size: 0.88rem;
+}
+
+.title-lineage-col {
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  gap: 7px;
+  height: 100%;
+  min-height: 0;
+}
+
+.section-kicker {
+  font-size: 0.74rem;
+}
+
+.variant-picker {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.variant-crest {
+  height: 44px;
+  min-height: 44px;
+  padding: 4px 36px 4px 7px;
+  gap: 7px;
+  overflow: hidden;
+}
+
+.crest-portrait {
+  width: 30px;
+  height: 30px;
+}
+
+.crest-name {
+  font-size: 0.78rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.crest-title {
+  font-size: 0.64rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.variant-dossier {
+  height: 100%;
+  min-height: 0;
+  padding: 9px 13px;
+  display: grid;
+  grid-template-rows: auto auto auto minmax(0, 1fr) auto;
+  gap: 6px;
+  overflow: hidden;
+}
+
+.dossier-top {
+  font-size: 0.96rem;
+  flex-wrap: nowrap;
+  margin-bottom: 0;
+}
+
+.dossier-status-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 26px;
+  padding: 3px 9px;
+  font-size: 0.74rem;
+}
+
+.dossier-status-text {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.dossier-status-text span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dossier-ending-pill {
+  appearance: none;
+  background: #1a132c;
+  border: 1px solid var(--brass);
+  font-family: var(--font-ui);
+  font-size: 0.62rem;
+  padding: 2px 7px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.dossier-ending-pill:hover {
+  background: #2b1f47;
+}
+
+.dossier-desc {
+  margin: 0;
+  font-size: 0.86rem;
+  line-height: 1.32;
+  height: 2.64em;
+}
+
+.dossier-traits-row {
+  margin-bottom: 0;
+  gap: 8px;
+  min-height: 0;
+  height: 100%;
+}
+
+.dossier-passive {
+  padding: 7px 10px;
+  gap: 3px;
+  height: 100%;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.passive-badge {
+  font-size: 0.68rem;
+}
+
+.passive-text {
+  font-size: 0.84rem;
+  line-height: 1.32;
+}
+
+.loadout-label {
+  font-size: 0.64rem;
+}
+
+.loadout-chip-row {
+  height: 30px;
+  gap: 5px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.mini-power-chip {
+  height: 28px;
+  font-size: 0.72rem;
+  padding: 2px 7px 2px 4px;
+  gap: 4px;
+}
+
+.mini-power-chip .pixel-icon-img {
+  width: 18px;
+  height: 18px;
+}
+
+.title-controls-strip {
+  padding: 5px 10px;
+  gap: 4px 10px;
+  font-size: 0.7rem;
+  flex-wrap: nowrap;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.cs-footer {
+  padding-top: 8px;
+  gap: 12px;
+}
+
+.cs-footer .rpg-btn.lg {
+  font-size: 0.94rem;
+  padding: 10px 20px;
+}
+
+/* Android Phone & Small Landscape Screens (e.g. 844x390, 800x480, 667x375) */
+@media (max-height: 540px), (max-width: 900px) {
+  .char-select-stage {
+    height: 100dvh;
+    max-height: 100dvh;
+    overflow: hidden;
+    padding: 5px max(10px, env(safe-area-inset-right)) max(5px, env(safe-area-inset-bottom))
+      max(10px, env(safe-area-inset-left));
+    gap: 4px;
+  }
+  .cs-topbar {
+    padding-bottom: 4px;
+    gap: 6px;
+  }
+  .cs-heading {
+    font-size: 0.8rem;
+  }
+  .cs-sub {
+    display: none;
+  }
+  .title-stage-grid {
+    grid-template-columns: minmax(215px, 248px) minmax(0, 1fr);
+    gap: 8px;
+  }
+  .title-portrait-col {
+    gap: 4px;
+  }
+  .beholder-medallion {
+    min-height: 76px;
+  }
+  .completion-marks-box {
+    padding: 4px 5px;
+    gap: 2px;
+  }
+  .comp-marks-head {
+    font-size: 0.56rem;
+  }
+  .comp-mark-stamp {
+    padding: 2px 0;
+  }
+  .stamp-glyph {
+    font-size: 0.62rem;
+  }
+  .stamp-tag {
+    font-size: 0.4rem;
+  }
+  .variant-stats-grid {
+    gap: 3px;
+  }
+  .vstat-card {
+    padding: 3px 6px;
+    gap: 1px;
+  }
+  .vstat-card span {
+    font-size: 0.54rem;
+  }
+  .vstat-card strong {
+    font-size: 0.7rem;
+  }
+  .title-lineage-col {
+    grid-template-rows: auto minmax(0, 1fr);
+    gap: 4px;
+  }
+  .section-kicker,
+  .title-controls-strip {
+    display: none;
+  }
+  .variant-picker {
+    gap: 3px;
+  }
+  .variant-crest {
+    height: 30px;
+    min-height: 30px;
+    padding: 2px 28px 2px 5px;
+    gap: 5px;
+  }
+  .crest-portrait {
+    width: 22px;
+    height: 22px;
+  }
+  .crest-name {
+    font-size: 0.62rem;
+  }
+  .crest-title {
+    display: none;
+  }
+  .variant-dossier {
+    padding: 5px 8px;
+    gap: 4px;
+    grid-template-rows: auto auto minmax(0, 1fr) auto;
+  }
+  .dossier-top {
+    font-size: 0.78rem;
+  }
+  .dossier-vit {
+    font-size: 0.62rem;
+    padding: 1px 6px;
+  }
+  .dossier-status-strip {
+    height: 20px;
+    font-size: 0.62rem;
+    padding: 2px 6px;
+  }
+  .dossier-desc {
+    display: none;
+  }
+  .dossier-traits-row {
+    gap: 5px;
+  }
+  .dossier-passive {
+    padding: 4px 6px;
+    gap: 2px;
+  }
+  .passive-badge {
+    font-size: 0.56rem;
+  }
+  .passive-text {
+    font-size: 0.68rem;
+    line-height: 1.24;
+  }
+  .loadout-label {
+    display: none;
+  }
+  .loadout-chip-row {
+    height: 24px;
+    gap: 4px;
+  }
+  .mini-power-chip {
+    height: 22px;
+    font-size: 0.6rem;
+    padding: 1px 5px 1px 3px;
+    gap: 3px;
+  }
+  .mini-power-chip .pixel-icon-img {
+    width: 14px;
+    height: 14px;
+  }
+  .cs-footer {
+    padding-top: 4px;
+    gap: 8px;
+  }
+  .cs-footer .diff-hint {
+    display: none;
+  }
+  .cs-footer .rpg-btn.lg {
+    font-size: 0.74rem;
+    padding: 6px 12px;
+  }
+  .cs-topbar .rpg-btn {
+    font-size: 0.66rem;
+    padding: 5px 9px;
+  }
+}
+
+@media (max-width: 580px) {
+  .char-select-stage {
+    height: auto;
+    max-height: none;
+    overflow-y: auto;
+  }
+  .title-stage-grid {
+    grid-template-columns: 1fr;
+  }
 }

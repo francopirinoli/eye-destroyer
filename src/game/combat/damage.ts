@@ -15,6 +15,7 @@ import {
   pickRelicFromPool,
   pickScrollFromPool,
   unlockGuildhallBossDoor,
+  unlockLochBossIsland,
 } from '../dungeon';
 import { progression } from '../progression';
 import {
@@ -75,6 +76,9 @@ export function detonateBarrelAt(ctx: CombatContext, bx: number, by: number): vo
     if (e.hp <= 0) continue;
     if (dist(bx, by, e.x, e.y) <= blastR + e.radius) {
       damageEnemy(ctx, e, 54, '#ff8c38', angleBetween(bx, by, e.x, e.y), 165);
+      if (e.hp <= 0) {
+        progression.recordEvent({ type: 'explosion_kill' });
+      }
     }
   }
 
@@ -449,7 +453,10 @@ export function explodeBomb(ctx: CombatContext, bomb: LiveBomb): void {
         triggerBossVulnerability(ctx, e, 4.2, 1.75, 'AEGIS SHATTERED!', true);
       }
       damageEnemy(ctx, e, 58, '#ff9c3b', ang, 160);
-      if (e.hp <= 0) bombKills++;
+      if (e.hp <= 0) {
+        bombKills++;
+        progression.recordEvent({ type: 'explosion_kill' });
+      }
     }
   }
   if (hasSac && bombKills >= 3) {
@@ -550,6 +557,7 @@ export function hitPlayer(ctx: CombatContext, halfHearts = 1): void {
   const res = damagePlayer(ctx.player, halfHearts);
   if (!res.tookDamage) return;
   ctx.player.tookDamageInRoom = true;
+  ctx.player.flawlessRoomStreak = 0;
 
   ctx.sound.playPlayerHurt(res.brokeBone);
   ctx.shake = Math.max(ctx.shake, 6);
@@ -1113,6 +1121,56 @@ export function damageEnemy(
     }
   }
 
+  // v6.0 Kraken Inkwell: Conductive Abyssal Ink Pool amplifies Lightning, Frost & Psionic damage (+35%)
+  // + Synergy: Abyssal Eel Shock (2x lightning chain) & Black Ice Trench (+40% freeze shatter)!
+  if (
+    sourceEye === 'tempest' ||
+    sourceEye === 'rime' ||
+    sourceEye === 'psionic_inversion' ||
+    sourceEye === 'void'
+  ) {
+    const inkPool = ctx.pools.find(
+      (pool) => pool.kind === 'ink' && pool.fromPlayer && dist(pool.x, pool.y, enemy.x, enemy.y) <= pool.radius + enemy.radius,
+    );
+    if (inkPool) {
+      dmg *= 1.35;
+      if (sourceEye === 'tempest' && hasSynergy(ctx.player, 'abyssal_eel_shock') && !fromTether) {
+        dmg *= 1.45;
+        ctx.sound.playSynergyProc();
+        ctx.particles.spawnShockwave(inkPool.x, inkPool.y, inkPool.radius, '#5ce8ff', 0.24);
+        for (const other of ctx.room.enemies) {
+          if (
+            other.hp > 0 &&
+            other.id !== enemy.id &&
+            dist(inkPool.x, inkPool.y, other.x, other.y) <= inkPool.radius + other.radius + 12
+          ) {
+            ctx.beams.push({
+              x1: enemy.x,
+              y1: enemy.y,
+              x2: other.x,
+              y2: other.y,
+              color: '#5ce8ff',
+              coreColor: '#ffffff',
+              width: 3,
+              life: 0.16,
+              maxLife: 0.16,
+              jagged: true,
+            });
+            damageEnemy(ctx, other, rawDamage * 0.9 * getSynergyPower(ctx.player), '#5ce8ff', 0, 15, 'tempest', sourceTier, true);
+          }
+        }
+      } else if (sourceEye === 'rime' && hasSynergy(ctx.player, 'black_ice_trench')) {
+        dmg *= 1.4;
+        enemy.chillTimer = Math.max(enemy.chillTimer, 3.6);
+        enemy.brittleTimer = Math.max(enemy.brittleTimer ?? 0, 2.5);
+        ctx.particles.spawnText(enemy.x, enemy.y - 18, 'BLACK ICE!', '#78f2ff', 0.65);
+      } else if (sourceEye === 'psionic_inversion' && hasSynergy(ctx.player, 'mind_black_brine')) {
+        dmg *= 1.45;
+        ctx.particles.spawnShockwave(enemy.x, enemy.y, 44, '#7ef2e6', 0.24);
+      }
+    }
+  }
+
   // v4.0 Phase 6 Secret Boss Relic: Bounty Hunter's Monocle (+22% Boss/Hero damage & +12% Crit Chance!)
   if (ctx.player.stats.bountyHuntersMonocle && (enemy.isBoss || enemy.isHero)) {
     dmg *= 1.22;
@@ -1416,6 +1474,37 @@ export function onEnemyKilled(ctx: CombatContext, enemy: Enemy, sourceEye?: EyeI
     }
   }
 
+  // v6.0 Phase 4: Black Loch Sunken Rune Sluice shattered -> unseals Central Spire Island after 2 Sluices fall!
+  if (enemy.kind === 'loch_sluice_pylon') {
+    ctx.sound.playShieldBlock(true);
+    ctx.sound.playSynergyProc();
+    ctx.shake = Math.max(ctx.shake, 6.5);
+    ctx.particles.spawnShockwave(enemy.x, enemy.y, 92, '#4af5d8', 0.4);
+    ctx.particles.spawnText(enemy.x, enemy.y - 24, 'RUNE SLUICE SHATTERED!', '#4af5d8', 1.2);
+    if (ctx.floor.secretFloorId === 'black_loch' && ctx.room.isSluiceRoom) {
+      ctx.room.isSluiceRoom = false;
+      ctx.floor.lochSluicesRemaining = Math.max(0, (ctx.floor.lochSluicesRemaining ?? 1) - 1);
+      if (ctx.floor.lochSluicesRemaining === 0) {
+        unlockLochBossIsland(ctx.floor);
+        showBanner(
+          ctx,
+          'SPIRE ISLAND UNSEALED!',
+          "THE BLACK LOCH PARTED · S'GOTHRA THE ABOLETH AWAITS AT THE CENTER!",
+          '#4af5d8',
+          3.8,
+        );
+      } else {
+        showBanner(
+          ctx,
+          'SUNKEN RUNE SLUICE BROKEN!',
+          `${ctx.floor.lochSluicesRemaining} MORE SLUICE NEEDED TO UNSEAL CENTRAL SPIRE ISLAND`,
+          '#78ffe0',
+          2.8,
+        );
+      }
+    }
+  }
+
   // v4.0 Phase 6 Secret Boss Relic: Bounty Hunter's Monocle awards +3 Gold Teeth on every Hero or Boss kill!
   if (ctx.player.stats.bountyHuntersMonocle && (enemy.isHero || enemy.isBoss)) {
     for (let t = 0; t < 3; t++) {
@@ -1488,10 +1577,11 @@ export function onEnemyKilled(ctx: CombatContext, enemy: Enemy, sourceEye?: EyeI
   }
 
   // Leech Cornea sustain progress: every 10 drained kills restores +1/2 Blood Heart (or +1 Astral spark)!
-  // Synergy: Bloodbriar Feast lets Bleeding kills also fuel Soul Drain healing!
+  // Synergy: Bloodbriar Feast & Crimson Covenant let Bleeding / Blood Tax kills also fuel Soul Drain healing!
   const countsForSoulDrain =
     sourceEye === 'leech' ||
-    (enemy.bleedTimer > 0 && hasSynergy(ctx.player, 'sanguine_thorns'));
+    (enemy.bleedTimer > 0 && hasSynergy(ctx.player, 'sanguine_thorns')) ||
+    (sourceEye === 'blood_tax' && hasSynergy(ctx.player, 'crimson_covenant'));
   if (countsForSoulDrain) {
     ctx.player.leechProgress += 1;
     if (ctx.player.leechProgress >= 10) {
@@ -1566,6 +1656,68 @@ export function onEnemyKilled(ctx: CombatContext, enemy: Enemy, sourceEye?: EyeI
         fromPlayer: true,
         tickTimer: 0,
       });
+    }
+    if (hasSynergy(ctx.player, 'bone_bramble')) {
+      for (let k = 0; k < 4; k++) {
+        const a = (k / 4) * Math.PI * 2 + 0.35;
+        const sh = spawnPlayerProjectile(
+          ctx,
+          enemy.x,
+          enemy.y,
+          a,
+          255,
+          12 * getSynergyPower(ctx.player) * getEffectiveDamageMult(ctx.player),
+          '#e6dec3',
+          '#ffffff',
+          0.55,
+          'ossuary',
+          2,
+          0,
+          true,
+          40,
+        );
+        sh.hitEnemyIds.add(enemy.id);
+      }
+    }
+  }
+
+  // v6.0 Synergy: Cordyceps Bloom (spore + parasite) hatches armed Mycelial Spore puffballs on parasite kills!
+  if ((enemy.parasiteTimer ?? 0) > 0 && hasSynergy(ctx.player, 'cordyceps_bloom')) {
+    const puff = spawnPlayerProjectile(
+      ctx,
+      enemy.x,
+      enemy.y,
+      ctx.rng.range(0, Math.PI * 2),
+      45,
+      18 * getSynergyPower(ctx.player) * getEffectiveDamageMult(ctx.player),
+      '#b8ff5c',
+      '#ff8ae0',
+      2.6,
+      'spore',
+      2,
+      1,
+      false,
+      40,
+    );
+    puff.radius = 6;
+    puff.sporeMine = { armed: true, armTimer: 0, blastRadius: 48, tier: 2 };
+  }
+
+  // v6.0 Sanguine Tithe (blood_tax) kill bonus: chance to grant temporary Bone Armor + Hemomancer's Curse burst!
+  if (sourceEye === 'blood_tax') {
+    const bloodTaxTier = ctx.player.slots.find((s) => s?.id === 'blood_tax')?.tier ?? 1;
+    const armorChance = bloodTaxTier >= 3 ? 0.28 : 0.16;
+    if (ctx.player.boneArmor < 6 && ctx.rng.chance(armorChance)) {
+      ctx.player.boneArmor = Math.min(6, ctx.player.boneArmor + 1);
+      ctx.particles.spawnText(ctx.player.x, ctx.player.y - 20, 'CRIMSON CLOT +1 BONE!', '#ff6e8a', 0.85);
+    }
+    if (enemy.hexTimer > 0 && hasSynergy(ctx.player, 'hemomancers_curse')) {
+      ctx.particles.spawnShockwave(enemy.x, enemy.y, 44, '#ff5c93', 0.25);
+      for (const other of ctx.room.enemies) {
+        if (other.hp > 0 && other.id !== enemy.id && dist(enemy.x, enemy.y, other.x, other.y) <= 46) {
+          damageEnemy(ctx, other, 16 * getSynergyPower(ctx.player) * getEffectiveDamageMult(ctx.player), '#ff5c93', angleBetween(enemy.x, enemy.y, other.x, other.y), 45, 'hex');
+        }
+      }
     }
   }
 
@@ -2163,6 +2315,51 @@ export function onEnemyKilled(ctx: CombatContext, enemy: Enemy, sourceEye?: EyeI
     }
   }
 
+  // v6.0 Phase 4: S'gothra the Aboleth Phase-Gate Mirages & Tentacle Spires!
+  if (enemy.kind === 'aboleth_mirage') {
+    ctx.particles.spawnShockwave(enemy.x, enemy.y, 44, '#ff4769', 0.28);
+    ctx.particles.spawnBurst(enemy.x, enemy.y, 14, '#4af5d8', 28, 110, 0.18, 0.42, 2);
+    const aboleth = ctx.room.enemies.find((o) => o.kind === 'boss_aboleth' && o.hp > 0);
+    if (aboleth) {
+      const remMirages = ctx.room.enemies.some((o) => o.id !== enemy.id && o.kind === 'aboleth_mirage' && o.hp > 0);
+      if (!remMirages) {
+        if (aboleth.bossState) aboleth.bossState.action = 'idle';
+        triggerBossVulnerability(ctx, aboleth, 4.0, 1.65, 'MIRAGES SHATTERED!', true);
+      } else {
+        ctx.particles.spawnText(aboleth.x, aboleth.y - 36, 'MIRAGE POPPED!', '#ff4769', 0.9);
+      }
+      damageEnemy(ctx, aboleth, 55, '#4af5d8', angleBetween(enemy.x, enemy.y, aboleth.x, aboleth.y), 15, 'void');
+    }
+  }
+
+  if (enemy.kind === 'aboleth_spire') {
+    ctx.particles.spawnShockwave(enemy.x, enemy.y, 48, '#78ffe0', 0.3);
+    ctx.particles.spawnBurst(enemy.x, enemy.y, 16, '#4af5d8', 30, 115, 0.18, 0.44, 2);
+    const aboleth = ctx.room.enemies.find((o) => o.kind === 'boss_aboleth' && o.hp > 0);
+    if (aboleth) {
+      ctx.beams.push({
+        x1: enemy.x,
+        y1: enemy.y,
+        x2: aboleth.x,
+        y2: aboleth.y,
+        color: '#78ffe0',
+        coreColor: '#ffffff',
+        width: 5,
+        life: 0.24,
+        maxLife: 0.24,
+        jagged: true,
+      });
+      const remSpires = ctx.room.enemies.some((o) => o.id !== enemy.id && o.kind === 'aboleth_spire' && o.hp > 0);
+      if (!remSpires) {
+        if (aboleth.bossState) aboleth.bossState.action = 'idle';
+        triggerBossVulnerability(ctx, aboleth, 4.4, 1.75, 'MAELSTROM BROKEN!', true);
+      } else {
+        ctx.particles.spawnText(aboleth.x, aboleth.y - 36, 'SPIRE SEVERED!', '#78ffe0', 0.9);
+      }
+      damageEnemy(ctx, aboleth, 65, '#78ffe0', angleBetween(enemy.x, enemy.y, aboleth.x, aboleth.y), 15, 'void');
+    }
+  }
+
   // Depth I Bone Reliquary Hulk: shatters on death and spills 2 fragile Skeletal Crawlers!
   if (enemy.kind === 'ossuary_hulk') {
     ctx.particles.spawnShockwave(enemy.x, enemy.y, 44, '#e8dcc4', 0.3);
@@ -2293,6 +2490,9 @@ export function onEnemyKilled(ctx: CombatContext, enemy: Enemy, sourceEye?: EyeI
     enemy.kind !== 'star_node' &&
     enemy.kind !== 'imperial_node' &&
     enemy.kind !== 'synapse_node' &&
+    enemy.kind !== 'loch_sluice_pylon' &&
+    enemy.kind !== 'aboleth_spire' &&
+    enemy.kind !== 'aboleth_mirage' &&
     ctx.rng.chance(0.055 + ctx.player.stats.luck * 0.01)
   ) {
     const r = ctx.rng.next();
@@ -2331,19 +2531,39 @@ export function onEnemyKilled(ctx: CombatContext, enemy: Enemy, sourceEye?: EyeI
         }
       }
       const secretRelicId =
-        ctx.floor.secretFloorId === 'guildhall' ? 'bounty_hunters_monocle' : 'illithid_crown';
+        ctx.floor.secretFloorId === 'guildhall'
+          ? 'bounty_hunters_monocle'
+          : ctx.floor.secretFloorId === 'black_loch'
+            ? pickRelicFromPool(ctx.rng, ctx.lootPool, false)
+            : 'illithid_crown';
       const bonusEyeId = pickEyeFromPool(ctx.rng, ctx.lootPool, true);
       ctx.room.pedestals.push(makePedestal(cx - 50, cy + 16, 'relic', secretRelicId, undefined, undefined, ctx.rng));
       ctx.room.pedestals.push(makePedestal(cx + 50, cy + 16, 'eye', bonusEyeId, undefined, undefined, ctx.rng));
       ctx.room.pickups.push(makePickup('astral_heart', cx, cy + 44, 0, 0, undefined, undefined, ctx.rng));
+      if (ctx.floor.secretFloorId === 'black_loch') {
+        ctx.room.pickups.push(
+          makePickup('tooth_pile', cx - 26, cy + 44, 0, 0, undefined, undefined, ctx.rng),
+          makePickup('tooth_pile', cx + 26, cy + 44, 0, 0, undefined, undefined, ctx.rng),
+        );
+      }
       ctx.room.trapdoorOpen = true;
       const retTier = ctx.floor.returnToTier ?? Math.min(MAX_FLOOR_LEVEL, ctx.floor.level + 1);
       showBanner(
         ctx,
-        ctx.floor.secretFloorId === 'guildhall' ? 'HIGH COMMANDER ALDRIC SLAIN!' : 'ELDER BRAIN XYRATH VANQUISHED!',
-        `SECRET SPOILS CLAIMED · ASCEND RIFT BACK TO TIER ${retTier}`,
-        ctx.floor.secretFloorId === 'guildhall' ? '#ffe066' : '#5cf2de',
-        3.6,
+        ctx.floor.secretFloorId === 'guildhall'
+          ? 'HIGH COMMANDER ALDRIC SLAIN!'
+          : ctx.floor.secretFloorId === 'black_loch'
+            ? "S'GOTHRA THE ABOLETH VANQUISHED!"
+            : 'ELDER BRAIN XYRATH VANQUISHED!',
+        ctx.floor.secretFloorId === 'black_loch'
+          ? `BLACK LOCH CONQUERED · ENTER THE SUBMERGED SPIRE RIFT TO TIER ${retTier}`
+          : `SECRET SPOILS CLAIMED · ASCEND RIFT BACK TO TIER ${retTier}`,
+        ctx.floor.secretFloorId === 'guildhall'
+          ? '#ffe066'
+          : ctx.floor.secretFloorId === 'black_loch'
+            ? '#4af5d8'
+            : '#5cf2de',
+        3.8,
       );
     } else if (ctx.floor.level >= MAX_FLOOR_LEVEL) {
       progression.recordEvent({
@@ -2402,6 +2622,34 @@ export function onEnemyKilled(ctx: CombatContext, enemy: Enemy, sourceEye?: EyeI
 
 export function splashBilePool(ctx: CombatContext, pr: Projectile): void {
   const tier = pr.tier ?? 1;
+  // v6.0 Kraken Inkwell (abyssal_ink) lobs splash conductive Blinding Abyssal Ink Pools!
+  if (pr.isInkLob || pr.eyeId === 'abyssal_ink') {
+    const r = tier >= 2 ? 38 : 30;
+    ctx.particles.spawnShockwave(pr.x, pr.y, r, '#6ef2dc', 0.26);
+    ctx.particles.spawnBurst(pr.x, pr.y, 14, '#4c57c4', 22, 85, 0.18, 0.44, 2.5);
+    ctx.particles.addDecal(ctx.room.decals, pr.x, pr.y, 'ink', '#181430', r * 0.72);
+    ctx.pools.push({
+      x: pr.x,
+      y: pr.y,
+      radius: r,
+      kind: 'ink',
+      life: tier >= 2 ? 6.2 : 5.0,
+      maxLife: tier >= 2 ? 6.2 : 5.0,
+      damagePerSec: (tier >= 3 ? 11 : 6.5) * getEffectiveDamageMult(ctx.player),
+      fromPlayer: true,
+      tickTimer: 0,
+      tier,
+    });
+    for (const e of ctx.room.enemies) {
+      if (e.hp > 0 && dist(pr.x, pr.y, e.x, e.y) <= r + e.radius) {
+        e.blindTimer = Math.max(e.blindTimer, tier >= 2 ? 4.0 : 3.0);
+        e.chillTimer = Math.max(e.chillTimer, tier >= 2 ? 1.8 : 1.0);
+        damageEnemy(ctx, e, pr.damage, '#6ef2dc', angleBetween(pr.x, pr.y, e.x, e.y), 35, 'abyssal_ink', tier);
+      }
+    }
+    return;
+  }
+
   const r = tier >= 2 ? 32 : 24;
   ctx.particles.spawnBurst(pr.x, pr.y, 12, '#62f576', 25, 85, 0.18, 0.42, 2);
   ctx.particles.addDecal(ctx.room.decals, pr.x, pr.y, 'acid_stain', '#1f5e2c', r * 0.6);

@@ -31,6 +31,7 @@ export interface CompletionMarks {
   heroParty: boolean;
   flawlessBoss: boolean;
   pactMaster: boolean;
+  blackLoch: boolean;
 }
 
 export const COMPLETION_MARK_DEFS: CompletionMarkDef[] = [
@@ -97,6 +98,14 @@ export const COMPLETION_MARK_DEFS: CompletionMarkDef[] = [
     glyph: '✦',
     desc: 'Accept 3+ Pact Shrine Deals in a single run',
     color: '#e04ca8',
+  },
+  {
+    key: 'blackLoch',
+    label: 'Loch Conqueror',
+    shortTag: 'LOCH',
+    glyph: '≈',
+    desc: "Vanquish S'gothra in The Black Loch",
+    color: '#4af5d8',
   },
 ];
 
@@ -237,6 +246,110 @@ export const UNLOCK_DEFINITIONS: UnlockDefinition[] = [
     rewardId: 'abyss_maw',
     rewardName: 'Eye: Abyssal Fang',
     color: '#e03a77',
+  },
+
+  // =========================================================================
+  // v6.0 PHASE 3: 10 WEIRD SECRET UNLOCKABLE EYE STALKS (TOTAL: 40!)
+  // =========================================================================
+  {
+    id: 'unlock_eye_mimic_pupil',
+    name: 'JAW OF THE IMPOSTOR',
+    category: 'secrets',
+    conditionText: 'Slay 3 Chest Mimics across runs',
+    rewardType: 'eye',
+    rewardId: 'mimic_pupil',
+    rewardName: 'Eye: Mimic Pupil',
+    color: '#c46eff',
+  },
+  {
+    id: 'unlock_eye_blink_iris',
+    name: 'POWDER TELEFRAGGER',
+    category: 'combat',
+    conditionText: 'Slay 10 enemies with bombs or explosive barrels across runs',
+    rewardType: 'eye',
+    rewardId: 'blink_iris',
+    rewardName: 'Eye: Blinkfold Iris',
+    color: '#9e70ff',
+  },
+  {
+    id: 'unlock_eye_dice_eye',
+    name: 'HIGH ROLLER OF THE LOCH',
+    category: 'secrets',
+    conditionText: 'Win 3 Shadow Casino or Sunken Arcade games across runs',
+    rewardType: 'eye',
+    rewardId: 'dice_eye',
+    rewardName: 'Eye: Astral Die',
+    color: '#ffe066',
+  },
+  {
+    id: 'unlock_eye_symbiote_lash',
+    name: 'DEEP-WATER FISHER',
+    category: 'secrets',
+    conditionText: "Defeat S'gothra in the Black Loch OR slay 2 Secret Floor Bosses",
+    rewardType: 'eye',
+    rewardId: 'symbiote_lash',
+    rewardName: 'Eye: Tongue of the Deep',
+    color: '#3ee0b8',
+  },
+  {
+    id: 'unlock_eye_mirror_twin',
+    name: 'UNTOUCHED PHANTOM',
+    category: 'mastery',
+    conditionText: 'Clear 8 consecutive combat rooms without taking damage',
+    rewardType: 'eye',
+    rewardId: 'mirror_twin',
+    rewardName: 'Eye: Doppelgänger Gaze',
+    color: '#78e6ff',
+  },
+  {
+    id: 'unlock_eye_blood_tax',
+    name: 'BLOOD-SIGNED COVENANT',
+    category: 'secrets',
+    conditionText: 'Accept 3 Eldritch Pacts in a single run',
+    rewardType: 'eye',
+    rewardId: 'blood_tax',
+    rewardName: 'Eye: Sanguine Tithe',
+    color: '#e82e52',
+  },
+  {
+    id: 'unlock_eye_fractal_prism',
+    name: 'SACRED CONVERGENCE',
+    category: 'mastery',
+    conditionText: 'Activate 4+ simultaneous Synaptic Synergies on your Wheel',
+    rewardType: 'eye',
+    rewardId: 'fractal_prism',
+    rewardName: 'Eye: Sierpinski Lens',
+    color: '#6cf2ff',
+  },
+  {
+    id: 'unlock_eye_psionic_inversion',
+    name: 'MIND-BREAKER',
+    category: 'secrets',
+    conditionText: 'Defeat Xyrath, the Elder Brain in the Mind-Flayer Deep',
+    rewardType: 'eye',
+    rewardId: 'psionic_inversion',
+    rewardName: 'Eye: Inverted Cortex',
+    color: '#e85ce0',
+  },
+  {
+    id: 'unlock_eye_clockwork_pendulum',
+    name: 'GUILDHALL EXECUTIONER',
+    category: 'secrets',
+    conditionText: "Defeat High Commander Aldric in the Adventurers' Guildhall",
+    rewardType: 'eye',
+    rewardId: 'clockwork_pendulum',
+    rewardName: 'Eye: Pendulum Reticle',
+    color: '#f5c75c',
+  },
+  {
+    id: 'unlock_eye_abyssal_ink',
+    name: 'SUBMERGED EXPLORER',
+    category: 'depths',
+    conditionText: 'Clear 4 combat chambers inside any Secret Floor',
+    rewardType: 'eye',
+    rewardId: 'abyssal_ink',
+    rewardName: 'Eye: Kraken Inkwell',
+    color: '#4c57c4',
   },
 
   // =========================================================================

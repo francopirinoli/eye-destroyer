@@ -279,6 +279,16 @@ function buildEyeTips(): Record<EyeId, HTMLCanvasElement> {
     vortex_chain: buildOrb('#124a42', '#5ef0c2', '#ffffff', '#06211d', 'spiral'),
     seraph: buildOrb('#876419', '#fff099', '#ffffff', '#402c06', 'spark'),
     abyss_maw: buildOrb('#420c1d', '#d9386b', '#ffccd9', '#1a030a', 'slit'),
+    mimic_pupil: buildOrb('#4c1d6e', '#c46eff', '#ffe89c', '#1a0726', 'slit'),
+    blink_iris: buildOrb('#311c6b', '#9e70ff', '#9cf5ff', '#0e0726', 'diamond'),
+    dice_eye: buildOrb('#755414', '#ffe066', '#ffffff', '#291a04', 'ring'),
+    symbiote_lash: buildOrb('#0f4d42', '#3ee0b8', '#d4fff5', '#05211c', 'bubble'),
+    mirror_twin: buildOrb('#1b4966', '#78e6ff', '#ffffff', '#081e2e', 'diamond'),
+    blood_tax: buildOrb('#4d0a1a', '#e82e52', '#ffd4de', '#1c0208', 'slit'),
+    fractal_prism: buildOrb('#1c4c6e', '#6cf2ff', '#ff9cf5', '#0a1c2e', 'diamond'),
+    psionic_inversion: buildOrb('#5c1466', '#e85ce0', '#8cf7ff', '#1e0426', 'spiral'),
+    clockwork_pendulum: buildOrb('#6e4e18', '#f5c75c', '#fff9d6', '#291c06', 'ring'),
+    abyssal_ink: buildOrb('#161b4d', '#4c57c4', '#6ef2dc', '#07091f', 'bubble'),
   };
 }
 

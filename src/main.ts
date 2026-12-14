@@ -1,3 +1,4 @@
+import { getSecretPortalPos } from './art/doors';
 import { getBiome } from './art/palette';
 import { FLOOR_BOSSES, spawnEnemy } from './content/enemies';
 import { getHeroPartyIntroQuip, HERO_CLASS_META, rollHeroPartyPlan } from './content/heroParties';
@@ -86,11 +87,13 @@ import {
   MAX_FLOOR_LEVEL,
   PlayerState,
   Projectile,
+  ROOM_COLS,
   ROOM_ENTRY_SPAWN_DELAY,
   ROOM_INNER_H,
   ROOM_INNER_W,
   ROOM_OFFSET_X,
   ROOM_OFFSET_Y,
+  ROOM_ROWS,
   RoomData,
   SecretCombatVariant,
   SecretFloorId,
@@ -151,6 +154,19 @@ class EyeDestroyerGame {
   private shake = 0;
   private roomSlideX = 0;
   private roomSlideY = 0;
+  private floorTransition: {
+    phase: 'closing' | 'hold' | 'opening';
+    timer: number;
+    duration: number;
+    focusX: number;
+    focusY: number;
+    tintColor: string;
+    ringColor: string;
+    label: string;
+    kind: 'descend' | 'pact' | 'secret';
+    secretId?: SecretFloorId;
+    executed: boolean;
+  } | null = null;
   private kills = 0;
   private elapsedTime = 0;
   private lastFrameTime = 0;
@@ -551,6 +567,7 @@ class EyeDestroyerGame {
     this.currentRoom = this.floor.rooms.get(roomKey(this.floor.currentGx, this.floor.currentGy))!;
     this.pactRoom = null;
     this.inPactRoom = false;
+    this.floorTransition = null;
 
     // Optional live showcase modes (?showcase=items | enemies | boss1..boss4) for visual QA
     if (showcase === 'items') {
@@ -1591,6 +1608,30 @@ class EyeDestroyerGame {
       }
       snapTentaclesToPlayer(this.tentacles, this.player.x, this.player.y);
       syncRoomDoorStates(this.currentRoom, this.floor.rooms);
+    } else if (showcase === 'black_loch' || showcase === 'aboleth') {
+      // v6.0 Phase 4 QA Gallery: The Black Loch Circular Lake Floor OR S'gothra the Aboleth Boss Island!
+      acquireEye(this.player, 'abyssal_ink');
+      acquireEye(this.player, 'tempest');
+      acquireEye(this.player, 'rime');
+      acquireEye(this.player, 'symbiote_lash');
+      this.player.astralHp = 8;
+      this.player.teeth = 60;
+      this.floor = generateSecretFloor('black_loch', 4, this.rng, this.lootPool, this.hardMode);
+      const targetKey = showcase === 'aboleth' ? roomKey(this.floor.bossGx, this.floor.bossGy) : roomKey(5, 7);
+      this.currentRoom = this.floor.rooms.get(targetKey)!;
+      this.floor.currentGx = this.currentRoom.gx;
+      this.floor.currentGy = this.currentRoom.gy;
+      this.currentRoom.visited = true;
+      const cx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
+      const cy = ROOM_OFFSET_Y + ROOM_INNER_H / 2;
+      this.player.x = cx;
+      this.player.y = showcase === 'aboleth' ? cy + 82 : cy + 36;
+      if (showcase === 'aboleth') {
+        this.currentRoom.bossIntroShown = true;
+        for (const e of this.currentRoom.enemies) e.spawnTimer = 0;
+      }
+      snapTentaclesToPlayer(this.tentacles, this.player.x, this.player.y);
+      syncRoomDoorStates(this.currentRoom, this.floor.rooms);
     } else if (showcase === 'clarity') {
       // Visual Clarity QA Arena: Wall/Door/Pillar Pool Clipping + Player vs. Enemy Bullets, Pools, Beams & Bomb Danger Zone!
       acquireEye(this.player, 'cinder');
@@ -1636,6 +1677,311 @@ class EyeDestroyerGame {
       });
     } else if (showcase === 'pact') {
       this.enterPactRoom();
+    } else if (showcase === 'v6_phase1_portals') {
+      // v6.0 Phase 1 QA Showcase: Boss Room with Ascension Rift + Pact Portal + Guildhall Portal all open!
+      const cx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
+      this.player.guildSeals = 2;
+      this.currentRoom.trapdoorOpen = true;
+      this.currentRoom.pactPortalOpen = true;
+      this.currentRoom.secretPortal = 'guildhall';
+      this.currentRoom.cleared = true;
+      this.player.x = cx;
+      this.player.y = ROOM_OFFSET_Y + 48; // Standing right on the Ascension Rift — must NOT auto-trigger!
+      snapTentaclesToPlayer(this.tentacles, this.player.x, this.player.y);
+      syncRoomDoorStates(this.currentRoom, this.floor.rooms);
+    } else if (showcase === 'v6_phase3_eyes') {
+      // v6.0 Phase 3 QA Showcase: 8 Weird Secret Eyes equipped with live Synergies in combat arena!
+      const weirdLoadout = [
+        'mimic_pupil',
+        'dice_eye',
+        'clockwork_pendulum',
+        'fractal_prism',
+        'psionic_inversion',
+        'abyssal_ink',
+        'symbiote_lash',
+        'mirror_twin',
+      ] as const;
+      this.player.slots = weirdLoadout.map((id) => createEquippedEye(id, 2));
+      this.player.synergies = evaluateSynergies(this.player.slots, this.player.crossWheelSynergies);
+      this.player.astralHp = 8;
+      const cx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
+      const cy = ROOM_OFFSET_Y + ROOM_INNER_H / 2;
+      this.player.x = cx - 90;
+      this.player.y = cy;
+      snapTentaclesToPlayer(this.tentacles, this.player.x, this.player.y);
+      this.currentRoom.cleared = false;
+      this.currentRoom.enemies = [
+        spawnEnemy('crawler', cx + 80, cy - 42, 2, 'none', this.rng),
+        spawnEnemy('cultist', cx + 100, cy + 38, 2, 'none', this.rng),
+        spawnEnemy('ossuary_hulk', cx + 115, cy, 2, 'none', this.rng),
+      ];
+      for (const e of this.currentRoom.enemies) e.spawnTimer = 0;
+      syncRoomDoorStates(this.currentRoom, this.floor.rooms);
+    } else if (showcase === 'v6_phase5_art') {
+      // v6.0 Phase 5 (Art Batch A) Showcase: All 5 NPCs + 40x40 Portrait + 6 Heroes + 4 Minions + Mimic & Guild Banner!
+      const cx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
+      const cy = ROOM_OFFSET_Y + ROOM_INNER_H / 2;
+      this.currentRoom.tiles = Array.from({ length: ROOM_ROWS }, () => Array(ROOM_COLS).fill('floor'));
+      this.currentRoom.npc = { id: 'morgath', x: cx - 140, y: cy - 72, spokeCount: 0 };
+      this.currentRoom.extraNpcs = [
+        { id: 'vaelora', x: cx - 72, y: cy - 72, spokeCount: 0 },
+        { id: 'tink', x: cx, y: cy - 72, spokeCount: 0 },
+        { id: 'grisk', x: cx + 72, y: cy - 72, spokeCount: 0 },
+        { id: 'barnaby', x: cx + 140, y: cy - 72, spokeCount: 0 },
+      ];
+      this.currentRoom.cleared = false;
+      this.currentRoom.enemies = [
+        spawnEnemy('hero_fighter', cx - 155, cy + 42, 3, 'none', this.rng),
+        spawnEnemy('hero_barbarian', cx - 102, cy + 42, 3, 'none', this.rng),
+        spawnEnemy('hero_wizard', cx - 50, cy + 42, 3, 'none', this.rng),
+        spawnEnemy('hero_cleric', cx + 4, cy + 42, 3, 'none', this.rng),
+        spawnEnemy('hero_rogue', cx + 56, cy + 42, 3, 'none', this.rng),
+        spawnEnemy('hero_ranger', cx + 108, cy + 42, 3, 'none', this.rng),
+        spawnEnemy('chest_mimic', cx + 158, cy + 42, 3, 'none', this.rng),
+        spawnEnemy('guild_banner', cx, cy - 12, 3, 'none', this.rng),
+      ];
+      for (const e of this.currentRoom.enemies) {
+        e.spawnTimer = 0;
+        e.attackCooldown = 99;
+      }
+      this.minions = [
+        { id: 901, kind: 'skeleton_warrior', x: cx - 120, y: cy - 12, vx: 0, vy: 0, radius: 7, hp: 50, maxHp: 50, speed: 0, damage: 10, life: 99, maxLife: 99, attackCooldown: 99, contactCooldown: 0, hitFlash: 0, animTimer: 0, facing: 1, swingTimer: 0, swingAngle: 0 },
+        { id: 902, kind: 'bone_archer', x: cx - 76, y: cy - 12, vx: 0, vy: 0, radius: 7, hp: 50, maxHp: 50, speed: 0, damage: 10, life: 99, maxLife: 99, attackCooldown: 99, contactCooldown: 0, hitFlash: 0, animTimer: 0.3, facing: 1, swingTimer: 0, swingAngle: 0 },
+        { id: 903, kind: 'revenant_knight', x: cx + 76, y: cy - 12, vx: 0, vy: 0, radius: 9, hp: 90, maxHp: 90, speed: 0, damage: 18, life: 99, maxLife: 99, attackCooldown: 99, contactCooldown: 0, hitFlash: 0, animTimer: 0.6, facing: -1, swingTimer: 0, swingAngle: 0 },
+        { id: 904, kind: 'mirage_decoy', x: cx + 122, y: cy - 12, vx: 0, vy: 0, radius: 8, hp: 40, maxHp: 40, speed: 0, damage: 0, life: 99, maxLife: 99, attackCooldown: 99, contactCooldown: 0, hitFlash: 0, animTimer: 0.9, facing: -1, swingTimer: 0, swingAngle: 0 },
+      ];
+      this.player.x = cx;
+      this.player.y = cy + 88;
+      snapTentaclesToPlayer(this.tentacles, this.player.x, this.player.y);
+      syncRoomDoorStates(this.currentRoom, this.floor.rooms);
+    } else if (showcase === 'v6_phase6_art') {
+      // v6.0 Phase 6 (Art Batch B) Showcase: All 24 Overhauled Tiers I-III + Mind-Flayer Deep Enemies in Museum Formation!
+      const cx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
+      const cy = ROOM_OFFSET_Y + ROOM_INNER_H / 2;
+      this.currentRoom.tiles = Array.from({ length: ROOM_ROWS }, () => Array(ROOM_COLS).fill('floor'));
+      this.currentRoom.cleared = false;
+      this.player.invulnTimer = 999;
+      const row1Kinds = [
+        'crawler',
+        'cultist',
+        'slime',
+        'bat',
+        'bone_archer',
+        'grave_wisp',
+        'crypt_scarab',
+        'ossuary_hulk',
+      ] as const;
+      const row2Kinds = [
+        'mire_lurker',
+        'shellback',
+        'myconid',
+        'leech_tadpole',
+        'bloated_toad',
+        'knight',
+        'alchemist',
+        'automaton',
+      ] as const;
+      const row3Kinds = [
+        'oculus_drone',
+        'gazer',
+        'homunculus',
+        'tesla_coil_golem',
+        'intellect_devourer',
+        'mind_thrall',
+        'illithid_arcanist',
+        'synapse_node',
+      ] as const;
+      const all: typeof this.currentRoom.enemies = [];
+      const placeRow = (kinds: readonly string[], yOff: number) => {
+        const spacing = 46;
+        const startX = cx - ((kinds.length - 1) * spacing) / 2;
+        kinds.forEach((k, i) => {
+          const e = spawnEnemy(k as Parameters<typeof spawnEnemy>[0], startX + i * spacing, cy + yOff, 3, 'none', this.rng);
+          e.spawnTimer = 0;
+          e.speed = 0;
+          e.attackCooldown = 99;
+          e.facing = i % 2 === 0 ? 1 : -1;
+          all.push(e);
+        });
+      };
+      placeRow(row1Kinds, -66);
+      placeRow(row2Kinds, -6);
+      placeRow(row3Kinds, 52);
+      this.currentRoom.enemies = all;
+      this.player.x = cx;
+      this.player.y = cy + 94;
+      snapTentaclesToPlayer(this.tentacles, this.player.x, this.player.y);
+      syncRoomDoorStates(this.currentRoom, this.floor.rooms);
+    } else if (showcase === 'v6_phase7_art') {
+      // v6.0 Phase 7 (Art Batch C) Showcase: All 30 Overhauled Tiers IV-VIII & Construct Enemies in Clean 3-Row Museum Gallery!
+      const cx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
+      const cy = ROOM_OFFSET_Y + ROOM_INNER_H / 2;
+      this.currentRoom.tiles = Array.from({ length: ROOM_ROWS }, () => Array(ROOM_COLS).fill('floor'));
+      this.currentRoom.npc = undefined;
+      this.currentRoom.cleared = false;
+      this.player.invulnTimer = 999;
+      const row1Kinds = [
+        'cinder_gargoyle',
+        'slag_juggernaut',
+        'censer_priest',
+        'ember_imp',
+        'forge_behemoth',
+        'rime_specter',
+        'glacier_sentinel',
+        'frost_weaver',
+        'frost_mote',
+        'glacier_mammoth',
+      ] as const;
+      const row2Kinds = [
+        'ice_mirror',
+        'spore_husk',
+        'mind_leech',
+        'fungal_shaman',
+        'spore_mite',
+        'mycelial_behemoth',
+        'spore_stalk',
+        'warlock',
+        'chronomancer',
+        'prismatic_phantom',
+      ] as const;
+      const row3Kinds = [
+        'elder_gazer',
+        'void_moth',
+        'gravity_monolith',
+        'star_node',
+        'tyrant_knight',
+        'death_kiss',
+        'void_herald',
+        'blood_cherub',
+        'abyssal_beholder_hulk',
+        'imperial_node',
+      ] as const;
+      const all: typeof this.currentRoom.enemies = [];
+      const placeRow = (kinds: readonly string[], yOff: number) => {
+        const spacing = 38;
+        const startX = cx - ((kinds.length - 1) * spacing) / 2;
+        kinds.forEach((k, i) => {
+          const e = spawnEnemy(k as Parameters<typeof spawnEnemy>[0], startX + i * spacing, cy + yOff, 6, 'none', this.rng);
+          e.spawnTimer = 0;
+          e.speed = 0;
+          e.attackCooldown = 99;
+          e.facing = i % 2 === 0 ? 1 : -1;
+          all.push(e);
+        });
+      };
+      placeRow(row1Kinds, -68);
+      placeRow(row2Kinds, -8);
+      placeRow(row3Kinds, 50);
+      this.currentRoom.enemies = all;
+      this.player.x = cx;
+      this.player.y = cy + 94;
+      snapTentaclesToPlayer(this.tentacles, this.player.x, this.player.y);
+      syncRoomDoorStates(this.currentRoom, this.floor.rooms);
+    } else if (showcase === 'v6_phase8_bosses') {
+      // v6.0 Phase 8 (Art Batch D) Showcase: All 5 Overhauled Tiers I-V Centerpiece Floor Bosses (76x80 - 82x82)!
+      const cx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
+      const cy = ROOM_OFFSET_Y + ROOM_INNER_H / 2;
+      this.currentRoom.tiles = Array.from({ length: ROOM_ROWS }, () => Array(ROOM_COLS).fill('floor'));
+      this.currentRoom.npc = undefined;
+      this.currentRoom.cleared = false;
+      this.player.invulnTimer = 999;
+      const specs: [Parameters<typeof spawnEnemy>[0], number, number, number][] = [
+        ['boss_ossuary', cx - 135, cy - 52, 1],
+        ['boss_matriarch', cx, cy - 52, 2],
+        ['boss_malakor', cx + 135, cy - 52, 3],
+        ['boss_ignis', cx - 92, cy + 44, 4],
+        ['boss_velora', cx + 92, cy + 44, 5],
+      ];
+      this.currentRoom.enemies = specs.map(([k, bx, by, lv]) => {
+        const b = spawnEnemy(k, bx, by, lv, 'none', this.rng);
+        b.spawnTimer = 0;
+        b.speed = 0;
+        b.attackCooldown = 99;
+        if (b.bossState) {
+          b.bossState.guardKind = 'none';
+        }
+        return b;
+      });
+      this.player.x = cx;
+      this.player.y = cy + 94;
+      snapTentaclesToPlayer(this.tentacles, this.player.x, this.player.y);
+      syncRoomDoorStates(this.currentRoom, this.floor.rooms);
+    } else if (showcase === 'v6_phase9_bosses') {
+      // v6.0 Phase 9 (Art Batch E) Showcase: All 6 Overhauled Endgame & Secret Boss Centerpiece Rigs (84x84 - 92x92)!
+      const cx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
+      const cy = ROOM_OFFSET_Y + ROOM_INNER_H / 2;
+      this.currentRoom.tiles = Array.from({ length: ROOM_ROWS }, () => Array(ROOM_COLS).fill('floor'));
+      this.currentRoom.npc = undefined;
+      this.currentRoom.cleared = false;
+      this.player.invulnTimer = 999;
+      const specs: [Parameters<typeof spawnEnemy>[0], number, number, number, number?][] = [
+        ['boss_xylos', cx - 138, cy - 52, 6],
+        ['boss_astraeos', cx, cy - 52, 7],
+        ['boss_xanathos', cx + 138, cy - 52, 8, 1],
+        ['boss_xanathos', cx - 138, cy + 44, 8, 3],
+        ['boss_aldric', cx, cy + 44, 7],
+        ['boss_xyrath', cx + 138, cy + 44, 8],
+      ];
+      this.currentRoom.enemies = specs.map(([k, bx, by, lv, phaseOverride]) => {
+        const b = spawnEnemy(k, bx, by, lv, 'none', this.rng);
+        b.spawnTimer = 0;
+        b.speed = 0;
+        b.attackCooldown = 99;
+        if (phaseOverride !== undefined) {
+          b.phase = phaseOverride;
+          if (phaseOverride === 3) {
+            b.hp = Math.round(b.maxHp * 0.2);
+          }
+        }
+        if (b.bossState) {
+          b.bossState.guardKind = 'none';
+          b.bossState.prevPhase = b.phase;
+          b.bossState.phaseGatesTriggered = phaseOverride === 3 ? 2 : 0;
+        }
+        return b;
+      });
+      this.player.x = cx;
+      this.player.y = cy + 96;
+      snapTentaclesToPlayer(this.tentacles, this.player.x, this.player.y);
+      syncRoomDoorStates(this.currentRoom, this.floor.rooms);
+    } else if (showcase === 'v6_xanathos') {
+      // Dedicated Xanathos Proportions Showcase: Flesh Sovereign (10 Full-Scale Tentacles) & Death Tyrant Skull (10 Spectral Eyes)!
+      this.floor = generateFloor(8, this.rng, this.lootPool, this.hardMode);
+      const bossRoom = Array.from(this.floor.rooms.values()).find((r) => r.type === 'boss') ?? this.currentRoom;
+      this.currentRoom = bossRoom;
+      this.floor.currentGx = bossRoom.gx;
+      this.floor.currentGy = bossRoom.gy;
+      const cx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
+      const cy = ROOM_OFFSET_Y + ROOM_INNER_H / 2;
+      this.currentRoom.tiles = Array.from({ length: ROOM_ROWS }, () => Array(ROOM_COLS).fill('floor'));
+      this.currentRoom.npc = undefined;
+      this.currentRoom.cleared = false;
+      this.player.invulnTimer = 999;
+      const flesh = spawnEnemy('boss_xanathos', cx - 104, cy - 8, 8, 'none', this.rng);
+      flesh.spawnTimer = 0;
+      flesh.speed = 0;
+      flesh.attackCooldown = 99;
+      flesh.phase = 1;
+      if (flesh.bossState) {
+        flesh.bossState.guardKind = 'none';
+        flesh.bossState.prevPhase = 1;
+      }
+      const skull = spawnEnemy('boss_xanathos', cx + 104, cy - 8, 8, 'none', this.rng);
+      skull.spawnTimer = 0;
+      skull.speed = 0;
+      skull.attackCooldown = 99;
+      skull.phase = 3;
+      skull.hp = Math.round(skull.maxHp * 0.2);
+      if (skull.bossState) {
+        skull.bossState.guardKind = 'none';
+        skull.bossState.prevPhase = 3;
+        skull.bossState.phaseGatesTriggered = 2;
+      }
+      this.currentRoom.enemies = [flesh, skull];
+      this.player.x = cx;
+      this.player.y = cy + 88;
+      snapTentaclesToPlayer(this.tentacles, this.player.x, this.player.y);
+      syncRoomDoorStates(this.currentRoom, this.floor.rooms);
     } else if (showcase === 'v41_phase2') {
       // Phase 2 QA Arena: Pushable Live Bombs, Heavy Dynamic Powder Barrels & Selectable Reroll Crucible Altar!
       acquireEye(this.player, 'cinder');
@@ -1822,12 +2168,16 @@ class EyeDestroyerGame {
         subtitle: isSecret
           ? this.floor.secretFloorId === 'guildhall'
             ? 'SMASH BOTH WAR-BANNERS TO UNSEAL HIGH COMMANDER ALDRIC'
-            : 'SHATTER THE 3 ORBITING SYNAPSE NODES TO RUPTURE XYRATH'
+            : this.floor.secretFloorId === 'black_loch'
+              ? "SHATTER 2 SUNKEN RUNE SLUICES TO UNSEAL S'GOTHRA'S CENTRAL SPIRE ISLAND"
+              : 'SHATTER THE 3 ORBITING SYNAPSE NODES TO RUPTURE XYRATH'
           : `${this.hardMode ? 'HARD MODE (NG+) · ' : ''}SEED ${this.rng.seedString} — ASCEND THE HANGING SPIRE`,
         color: isSecret
           ? this.floor.secretFloorId === 'guildhall'
             ? '#ffe066'
-            : '#5cf2de'
+            : this.floor.secretFloorId === 'black_loch'
+              ? '#4af5d8'
+              : '#5cf2de'
           : this.hardMode
             ? '#ff6b78'
             : '#ffe599',
@@ -1888,6 +2238,7 @@ class EyeDestroyerGame {
     this.bossIntroTimer = 0;
     this.hitStop = 0;
     this.shake = 0;
+    this.floorTransition = null;
     this.screen = 'playing';
     this.overlay.clearScreenOverlay();
     this.sound.playPickup(true);
@@ -1912,6 +2263,7 @@ class EyeDestroyerGame {
     if (this.player) {
       this.player.mirrorClone = null;
       this.player.ophanimTurrets = [];
+      this.player.mirrorTurrets = [];
       this.player.tectonicFissure = null;
       this.player.bloodEclipseWavesLeft = 0;
       this.player.dashTimer = 0;
@@ -1921,9 +2273,130 @@ class EyeDestroyerGame {
     }
   }
 
+  private beginFloorTransition(kind: 'descend' | 'pact' | 'secret', secretId?: SecretFloorId): void {
+    if (this.floorTransition) return;
+    const cx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
+    let focusX = cx;
+    let focusY = ROOM_OFFSET_Y + 46;
+    let tintColor = '#070b17';
+    let ringColor = '#6ef0ff';
+    let label = 'ASCENDING THE SPIRE...';
+
+    if (kind === 'descend') {
+      const nextTier = this.floor.secretFloorId
+        ? Math.min(MAX_FLOOR_LEVEL, this.floor.returnToTier ?? this.floor.level + 1)
+        : Math.min(MAX_FLOOR_LEVEL, this.floor.level + 1);
+      label = this.floor.secretFloorId
+        ? `RETURNING TO TIER ${nextTier}...`
+        : `ASCENDING TO TIER ${nextTier}...`;
+      tintColor = '#070b17';
+      ringColor = '#6ef0ff';
+    } else if (kind === 'pact') {
+      focusX = cx + 78;
+      focusY = ROOM_OFFSET_Y + 46;
+      tintColor = '#12041c';
+      ringColor = '#d87dff';
+      label = 'ENTERING ELDRITCH PACT...';
+    } else if (kind === 'secret' && secretId) {
+      const sp = getSecretPortalPos(this.currentRoom);
+      focusX = sp.x;
+      focusY = sp.y;
+      if (secretId === 'guildhall') {
+        tintColor = '#0b1429';
+        ringColor = '#ffe066';
+        label = 'ENTERING THE GUILDHALL...';
+      } else if (secretId === 'black_loch') {
+        tintColor = '#03121c';
+        ringColor = '#4af5d8';
+        label = 'PLUNGING INTO THE BLACK LOCH...';
+      } else {
+        tintColor = '#07091a';
+        ringColor = '#5cf2de';
+        label = 'DESCENDING INTO THE DEEP...';
+      }
+    }
+
+    this.input.clearTransient();
+    this.sound.playDoorOpen();
+    this.shake = Math.max(this.shake, 3.5);
+    this.particles.spawnShockwave(focusX, focusY, 54, ringColor, 0.36);
+    this.particles.spawnBurst(focusX, focusY, 22, ringColor, 26, 115, 0.22, 0.48, 2);
+
+    this.floorTransition = {
+      phase: 'closing',
+      timer: 0,
+      duration: 0.36,
+      focusX,
+      focusY,
+      tintColor,
+      ringColor,
+      label,
+      kind,
+      secretId,
+      executed: false,
+    };
+  }
+
+  private updateFloorTransition(dt: number): boolean {
+    const tr = this.floorTransition;
+    if (!tr) return false;
+
+    tr.timer += dt;
+    this.particles.update(dt);
+
+    if (tr.phase === 'closing') {
+      // Gently pull Beholder into the portal vortex as the ocular iris closes
+      const pull = Math.min(1, dt * 8.5);
+      this.player.x += (tr.focusX - this.player.x) * pull;
+      this.player.y += (tr.focusY - this.player.y) * pull;
+      updateTentacles(this.tentacles, this.player, [], this.elapsedTime, dt, false);
+
+      if (tr.timer >= tr.duration) {
+        tr.phase = 'hold';
+        tr.timer = 0;
+        tr.duration = 0.12;
+        if (!tr.executed) {
+          tr.executed = true;
+          if (tr.kind === 'descend') {
+            this.descendNextFloor();
+          } else if (tr.kind === 'pact') {
+            this.enterPactRoom();
+          } else if (tr.kind === 'secret' && tr.secretId) {
+            this.enterSecretFloor(tr.secretId);
+          }
+          // Re-center the opening iris right on the Beholder in the new floor!
+          tr.focusX = this.player.x;
+          tr.focusY = this.player.y;
+          this.syncDynamicMusic(true);
+        }
+      }
+      return true;
+    }
+
+    if (tr.phase === 'hold') {
+      if (tr.timer >= tr.duration) {
+        tr.phase = 'opening';
+        tr.timer = 0;
+        tr.duration = 0.36;
+        this.particles.spawnShockwave(this.player.x, this.player.y, 48, tr.ringColor, 0.34);
+      }
+      return true;
+    }
+
+    // Opening phase
+    updateTentacles(this.tentacles, this.player, [], this.elapsedTime, dt, false);
+    if (tr.timer >= tr.duration) {
+      this.player.invulnTimer = Math.max(this.player.invulnTimer, 0.45);
+      this.floorTransition = null;
+      return false;
+    }
+    return true;
+  }
+
   private enterSecretFloor(secretId: SecretFloorId): void {
     const returnToTier = Math.min(MAX_FLOOR_LEVEL, this.floor.level + 1);
     if (secretId === 'guildhall') this.player.visitedGuildhall = true;
+    else if (secretId === 'black_loch') this.player.visitedBlackLoch = true;
     else this.player.visitedMindflayer = true;
 
     this.player.tookRedDamageOnFloor = false;
@@ -1934,6 +2407,7 @@ class EyeDestroyerGame {
     this.currentRoom = this.floor.rooms.get(roomKey(this.floor.currentGx, this.floor.currentGy))!;
     this.pactRoom = null;
     this.inPactRoom = false;
+    this.floorTransition = null;
 
     this.player.x = ROOM_OFFSET_X + ROOM_INNER_W / 2;
     this.player.y = ROOM_OFFSET_Y + ROOM_INNER_H / 2 + 24;
@@ -1946,12 +2420,19 @@ class EyeDestroyerGame {
     this.autosaveRun();
 
     this.banner = {
-      title: secretId === 'guildhall' ? "THE ADVENTURERS' GUILDHALL" : 'THE MIND-FLAYER DEEP',
+      title:
+        secretId === 'guildhall'
+          ? "THE ADVENTURERS' GUILDHALL"
+          : secretId === 'black_loch'
+            ? 'THE BLACK LOCH'
+            : 'THE MIND-FLAYER DEEP',
       subtitle:
         secretId === 'guildhall'
           ? 'SMASH BOTH WING WAR-BANNERS TO UNSEAL HIGH COMMANDER ALDRIC!'
-          : 'DESCEND THE SUBMERGED ILLITHID GROTTO TO FACE ELDER BRAIN XYRATH!',
-      color: secretId === 'guildhall' ? '#ffe066' : '#5cf2de',
+          : secretId === 'black_loch'
+            ? "SHATTER 2 SUNKEN RUNE SLUICES TO UNSEAL S'GOTHRA'S SPIRE ISLAND!"
+            : 'DESCEND THE SUBMERGED ILLITHID GROTTO TO FACE ELDER BRAIN XYRATH!',
+      color: secretId === 'guildhall' ? '#ffe066' : secretId === 'black_loch' ? '#4af5d8' : '#5cf2de',
       timer: 3.8,
       maxTimer: 3.8,
     };
@@ -1973,6 +2454,7 @@ class EyeDestroyerGame {
     this.currentRoom = this.floor.rooms.get(roomKey(this.floor.currentGx, this.floor.currentGy))!;
     this.pactRoom = null;
     this.inPactRoom = false;
+    this.floorTransition = null;
 
     this.player.x = ROOM_OFFSET_X + ROOM_INNER_W / 2;
     this.player.y = ROOM_OFFSET_Y + ROOM_INNER_H / 2;
@@ -2304,9 +2786,9 @@ class EyeDestroyerGame {
           this.overlay.showEndScreen(true, this.player, this.floor, this.kills, this.rng.seedString);
         });
       },
-      onDescendFloor: () => this.descendNextFloor(),
-      onEnterPactRoom: () => this.enterPactRoom(),
-      onEnterSecretFloor: (secretId) => this.enterSecretFloor(secretId),
+      onDescendFloor: () => this.beginFloorTransition('descend'),
+      onEnterPactRoom: () => this.beginFloorTransition('pact'),
+      onEnterSecretFloor: (secretId) => this.beginFloorTransition('secret', secretId),
       onTeleportBlink: () => this.teleportBlinkToSafeRoom(),
       onRequestEyeSwap: (pedestal) => {
         this.input.clearTransient();
@@ -2562,7 +3044,31 @@ class EyeDestroyerGame {
         if (m.kind === 'fortune_wheel') return 'SPIN WHEEL';
         if (m.kind === 'slot_machine') return 'PULL SLOTS';
         if (m.kind === 'donation_coffer') return 'DONATE TEETH';
+        if (m.kind === 'tidal_sluice') return 'OPEN BLACK LOCH';
+        if (m.kind === 'psionic_shrine') return 'OPEN DEEP RIFT';
         return 'USE ALTAR';
+      }
+    }
+    const cx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
+    if (room.trapdoorOpen && dist(p.x, p.y, cx, ROOM_OFFSET_Y + 46) <= 38) {
+      const nextTier = this.floor.secretFloorId
+        ? Math.min(MAX_FLOOR_LEVEL, this.floor.returnToTier ?? this.floor.level + 1)
+        : Math.min(MAX_FLOOR_LEVEL, this.floor.level + 1);
+      return this.floor.secretFloorId ? `RETURN TIER ${nextTier}` : `ASCEND TIER ${nextTier}`;
+    }
+    if (room.pactPortalOpen && dist(p.x, p.y, cx + 78, ROOM_OFFSET_Y + 46) <= 38) {
+      return 'ENTER PACT';
+    }
+    if (room.secretPortal) {
+      const sp = getSecretPortalPos(room);
+      if (dist(p.x, p.y, sp.x, sp.y) <= 38) {
+        if (room.secretPortal === 'guildhall') {
+          return (p.guildSeals ?? 0) >= 2 ? 'ENTER GUILDHALL' : 'NEED 2 SEALS';
+        }
+        if (room.secretPortal === 'black_loch') {
+          return 'ENTER BLACK LOCH';
+        }
+        return 'ENTER DEEP RIFT';
       }
     }
     return null;
@@ -2735,6 +3241,10 @@ class EyeDestroyerGame {
       }
     }
 
+    if (this.updateFloorTransition(dt)) {
+      return;
+    }
+
     if (this.bossIntroTimer > 0) {
       this.bossIntroTimer = Math.max(0, this.bossIntroTimer - dt);
       updateTentacles(this.tentacles, this.player, this.currentRoom.enemies, this.elapsedTime, dt, false);
@@ -2868,6 +3378,17 @@ class EyeDestroyerGame {
         this.input.getActiveDevice(),
         this.input.getDetectedGlyphFamily(),
       ),
+      floorTransition: this.floorTransition
+        ? {
+            phase: this.floorTransition.phase,
+            progress: Math.min(1, this.floorTransition.timer / Math.max(0.001, this.floorTransition.duration)),
+            focusX: this.floorTransition.focusX,
+            focusY: this.floorTransition.focusY,
+            tintColor: this.floorTransition.tintColor,
+            ringColor: this.floorTransition.ringColor,
+            label: this.floorTransition.label,
+          }
+        : null,
     });
   }
 

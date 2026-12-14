@@ -53,6 +53,17 @@ function resolveDistIndex() {
   return path.join(__dirname, '..', 'dist', 'index.html');
 }
 
+function resolveAppIcon() {
+  const candidates =
+    process.platform === 'win32'
+      ? [path.join(__dirname, 'assets', 'icon.ico'), path.join(__dirname, 'assets', 'icon.png')]
+      : [path.join(__dirname, 'assets', 'icon.png'), path.join(__dirname, 'assets', 'icon.ico')];
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return p;
+  }
+  return undefined;
+}
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1280,
@@ -60,6 +71,7 @@ function createWindow() {
     minWidth: 640,
     minHeight: 360,
     title: 'EYE DESTROYER',
+    icon: resolveAppIcon(),
     backgroundColor: '#08050f',
     autoHideMenuBar: true,
     useContentSize: true,

@@ -580,6 +580,46 @@ export class SoundEngine {
         this.tone('sawtooth', this.jitter(190), 68, 0.13, 0.21, 0, 0.35, 780);
         this.noise(0.065, 0.19, 1350, 'bandpass', 0.015, 1.5, 0.3);
         break;
+      case 'mimic_pupil':
+        this.tone('square', this.jitter(520), 960, 0.09, 0.14, 0, 0.45, 2200);
+        this.tone('triangle', this.jitter(1040), 420, 0.09, 0.11, 0.02, 0.5);
+        break;
+      case 'blink_iris':
+        this.tone('sine', this.jitter(1420), 260, 0.13, 0.17, 0, 0.65);
+        this.tone('triangle', this.jitter(320), 1680, 0.09, 0.1, 0.03, 0.6);
+        break;
+      case 'dice_eye':
+        this.tone('triangle', this.jitter(880), 1320, 0.06, 0.15, 0, 0.4);
+        this.tone('triangle', this.jitter(1180), 1760, 0.06, 0.12, 0.035, 0.5);
+        break;
+      case 'symbiote_lash':
+        this.tone('sawtooth', this.jitter(310), 840, 0.11, 0.15, 0, 0.4, 1800);
+        this.noise(0.06, 0.13, 1900, 'bandpass', 0, 1.6, 0.35);
+        break;
+      case 'mirror_twin':
+        this.tone('sine', this.jitter(1320), 1980, 0.08, 0.14, 0, 0.65);
+        this.tone('sine', this.jitter(1328), 1990, 0.08, 0.1, 0.02, 0.7);
+        break;
+      case 'blood_tax':
+        this.tone('sawtooth', this.jitter(165), 340, 0.14, 0.16, 0, 0.45, 1100);
+        this.tone('sine', this.jitter(440), 220, 0.14, 0.12, 0.015, 0.5);
+        break;
+      case 'fractal_prism':
+        this.tone('triangle', this.jitter(1120), 1680, 0.11, 0.14, 0, 0.7);
+        this.tone('sine', this.jitter(2240), 1480, 0.09, 0.09, 0.02, 0.75);
+        break;
+      case 'psionic_inversion':
+        this.tone('sine', this.jitter(460), 1240, 0.16, 0.16, 0, 0.75);
+        this.tone('sine', this.jitter(920), 380, 0.15, 0.12, 0.02, 0.75);
+        break;
+      case 'clockwork_pendulum':
+        this.tone('sine', this.jitter(980), 740, 0.16, 0.16, 0, 0.7);
+        this.tone('triangle', this.jitter(1960), 1480, 0.1, 0.09, 0.015, 0.75);
+        break;
+      case 'abyssal_ink':
+        this.tone('sine', this.jitter(220), 420, 0.12, 0.18, 0, 0.45);
+        this.noise(0.08, 0.14, 920, 'bandpass', 0.01, 1.8, 0.4);
+        break;
       default:
         this.tone('triangle', this.jitter(460), 200, 0.08, 0.18);
     }

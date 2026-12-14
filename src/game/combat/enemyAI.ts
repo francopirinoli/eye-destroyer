@@ -53,6 +53,16 @@ export function updateEnemies(ctx: CombatContext, dt: number): void {
     e.animTimer += dt;
     e.hitFlash = Math.max(0, e.hitFlash - dt);
 
+    // v6.0 Phase 5: Smooth horizontal facing tracking for asymmetrical Underdark sprites & Heroes!
+    if (e.telegraphTimer > 0 || (e.heroState && e.heroState.action !== 'idle')) {
+      const dxToP = ctx.player.x - e.x;
+      if (Math.abs(dxToP) > 4) e.facing = dxToP < 0 ? -1 : 1;
+    } else if (Math.abs(e.vx) > 8) {
+      e.facing = e.vx < 0 ? -1 : 1;
+    } else if (e.facing === undefined) {
+      e.facing = ctx.player.x < e.x ? -1 : 1;
+    }
+
     // Room-entry / Arena materialization grace
     if (e.spawnTimer > 0) {
       e.spawnTimer = Math.max(0, e.spawnTimer - dt);
@@ -2138,6 +2148,166 @@ function updateRegularEnemyAI(
     if (e.attackCooldown <= 0) {
       fireEnemyBolt(ctx, e.x, e.y, toPlayerAng, 128 * bulletSpdScale, '#5cf2de', '#ffffff', 3.4);
       e.attackCooldown = 2.6;
+    }
+  } else if (e.kind === 'kuo_toa_whip') {
+    // Black Loch Kuo-Toa Whip: scaly fish-priest strafing at mid-range & hurling 3-orb brine-net salvos!
+    const desired =
+      dToPlayer < 88 ? toPlayerAng + Math.PI : dToPlayer > 175 ? toPlayerAng : toPlayerAng + (e.id % 2 === 0 ? 1.15 : -1.15);
+    const navAng = getGroundedChaseAngle(ctx.room, e, e.x + Math.cos(desired) * 48, e.y + Math.sin(desired) * 48) + blindWobble;
+    e.vx += (Math.cos(navAng) * spd - e.vx) * Math.min(1, dt * 4.0);
+    e.vy += (Math.sin(navAng) * spd - e.vy) * Math.min(1, dt * 4.0);
+    if (e.telegraphTimer > 0) {
+      e.vx *= 0.72;
+      e.vy *= 0.72;
+      e.telegraphTimer -= dt;
+      if (e.telegraphTimer <= 0) {
+        ctx.sound.playHit(false);
+        for (let k = -1; k <= 1; k++) {
+          fireEnemyBolt(ctx, e.x, e.y, e.telegraphAngle + k * 0.22, 134 * bulletSpdScale, '#3ee8c8', '#d4fff8', 4.0);
+        }
+        e.attackCooldown = 1.95;
+      }
+    } else {
+      e.attackCooldown -= dt * speedMult * cadenceBoost;
+      if (e.attackCooldown <= 0 && dToPlayer < 235) {
+        e.telegraphTimer = 0.45;
+        e.telegraphAngle = toPlayerAng + blindWobble;
+      }
+    }
+  } else if (e.kind === 'chuul_stalker') {
+    // Black Loch Chuul Stalker: armored abyssal crustacean executing heavy pincer lunges + 6-way paralytic pulse!
+    if (e.stateTimer > 0 && e.telegraphTimer <= 0) {
+      e.stateTimer -= dt;
+      e.vx = Math.cos(e.telegraphAngle) * 178 * speedMult;
+      e.vy = Math.sin(e.telegraphAngle) * 178 * speedMult;
+      if (e.stateTimer <= 0) {
+        e.vx *= 0.25;
+        e.vy *= 0.25;
+        ctx.particles.spawnShockwave(e.x, e.y, 38, '#54f2a8', 0.26);
+        for (let k = 0; k < 6; k++) {
+          fireEnemyBolt(ctx, e.x, e.y, (k / 6) * Math.PI * 2 + e.telegraphAngle, 114 * bulletSpdScale, '#54f2a8', '#ffffff', 3.8);
+        }
+        e.attackCooldown = 2.05;
+      }
+    } else if (e.telegraphTimer > 0) {
+      e.vx *= 0.72;
+      e.vy *= 0.72;
+      e.telegraphTimer -= dt;
+      if (e.telegraphTimer > 0.2) e.telegraphAngle = toPlayerAng + blindWobble;
+      if (e.telegraphTimer <= 0) {
+        ctx.sound.playHit(true);
+        ctx.particles.spawnBurst(e.x, e.y, 10, '#4af5d8', 22, 85, 0.14, 0.34, 2);
+        e.stateTimer = 0.44;
+      }
+    } else {
+      const navAng = getGroundedChaseAngle(ctx.room, e, targetX, targetY) + blindWobble;
+      e.vx += (Math.cos(navAng) * spd - e.vx) * Math.min(1, dt * 3.5);
+      e.vy += (Math.sin(navAng) * spd - e.vy) * Math.min(1, dt * 3.5);
+      e.attackCooldown -= dt * speedMult * cadenceBoost;
+      if (e.attackCooldown <= 0 && dToPlayer < 175) {
+        e.telegraphTimer = 0.58;
+        e.telegraphAngle = toPlayerAng + blindWobble;
+        ctx.particles.spawnText(e.x, e.y - 20, 'PINCER LUNGE!', '#78ffe0', 0.58);
+      }
+    }
+  } else if (e.kind === 'skum_servitor') {
+    // Black Loch Skum Servitor: fast amphibious Aboleth thrall weaving in packs & spitting mucus bolts!
+    const navAng = getGroundedChaseAngle(ctx.room, e, targetX, targetY) + Math.sin(e.animTimer * 5.2 + e.id) * 0.35 + blindWobble;
+    e.vx += (Math.cos(navAng) * spd - e.vx) * Math.min(1, dt * 5.2);
+    e.vy += (Math.sin(navAng) * spd - e.vy) * Math.min(1, dt * 5.2);
+    e.attackCooldown -= dt * speedMult * cadenceBoost;
+    if (e.attackCooldown <= 0 && dToPlayer < 190) {
+      fireEnemyBolt(ctx, e.x, e.y, toPlayerAng + blindWobble, 138 * bulletSpdScale, '#5cf28c', '#e6ffea', 3.5);
+      e.attackCooldown = 1.65;
+    }
+  } else if (e.kind === 'abyssal_jelly') {
+    // Black Loch Abyssal Jelly: floating bioluminescent medusa drifting over pits & pulsing shocking sea-rings!
+    const sway = toPlayerAng + Math.sin(e.animTimer * 2.4 + e.id) * 1.15 + blindWobble;
+    const scale = dToPlayer < 75 ? -0.5 : 0.85;
+    e.vx += (Math.cos(sway) * spd * scale - e.vx) * Math.min(1, dt * 3.2);
+    e.vy += (Math.sin(sway) * spd * scale - e.vy) * Math.min(1, dt * 3.2);
+    if (e.telegraphTimer > 0) {
+      e.telegraphTimer -= dt;
+      if (e.telegraphTimer <= 0) {
+        ctx.particles.spawnShockwave(e.x, e.y, 44, '#6ef7ff', 0.28);
+        for (let k = 0; k < 6; k++) {
+          fireEnemyBolt(ctx, e.x, e.y, (k / 6) * Math.PI * 2 + e.animTimer * 0.4, 118 * bulletSpdScale, '#6ef7ff', '#ffffff', 3.6);
+        }
+        e.attackCooldown = 2.35;
+      }
+    } else {
+      e.attackCooldown -= dt * speedMult * cadenceBoost;
+      if (e.attackCooldown <= 0) {
+        e.telegraphTimer = 0.46;
+      }
+    }
+  } else if (e.kind === 'sunken_angler') {
+    // Black Loch Sunken Angler: shadowy lure-beast that dives into the depths & resurfaces with a blinding lantern volley!
+    if (e.submergeTimer > 0) {
+      e.submergeTimer -= dt;
+      const stalkAng = angleBetween(e.x, e.y, targetX, targetY);
+      e.vx = Math.cos(stalkAng) * spd * 1.45;
+      e.vy = Math.sin(stalkAng) * spd * 1.45;
+      if (e.submergeTimer <= 0) {
+        ctx.sound.playHit(true);
+        ctx.particles.spawnShockwave(e.x, e.y, 42, '#ffe066', 0.3);
+        ctx.particles.spawnBurst(e.x, e.y, 12, '#78ffe0', 24, 95, 0.16, 0.38, 2);
+        for (let k = -2; k <= 2; k++) {
+          fireEnemyBolt(ctx, e.x, e.y, toPlayerAng + k * 0.24, 140 * bulletSpdScale, '#ffe066', '#ffffff', 3.9);
+        }
+        e.attackCooldown = 2.4;
+      }
+    } else {
+      const orbit = toPlayerAng + Math.sin(e.animTimer * 2.2 + e.id) * 0.65 + blindWobble;
+      e.vx += (Math.cos(orbit) * spd - e.vx) * Math.min(1, dt * 3.8);
+      e.vy += (Math.sin(orbit) * spd - e.vy) * Math.min(1, dt * 3.8);
+      e.attackCooldown -= dt * speedMult * cadenceBoost;
+      if (e.attackCooldown <= 0 && dToPlayer < 215) {
+        e.submergeTimer = 1.05;
+        ctx.particles.spawnShockwave(e.x, e.y, 26, '#286678', 0.24);
+        ctx.particles.spawnText(e.x, e.y - 18, 'LURE DIVE!', '#ffe066', 0.65);
+      }
+    }
+  } else if (e.kind === 'loch_sluice_pylon') {
+    // Sunken Rune Sluice: stationary basalt seal pulsing radial tidal defense rings every 3.0s!
+    e.vx = 0;
+    e.vy = 0;
+    e.attackCooldown -= dt * speedMult;
+    if (e.attackCooldown <= 0) {
+      e.attackCooldown = 3.0;
+      ctx.particles.spawnShockwave(e.x, e.y, 52, '#4af5d8', 0.32);
+      for (let k = 0; k < 8; k++) {
+        fireEnemyBolt(ctx, e.x, e.y, (k / 8) * Math.PI * 2 + e.animTimer * 0.3, 108 * bulletSpdScale, '#4af5d8', '#ffffff', 3.6);
+      }
+    }
+  } else if (e.kind === 'aboleth_spire') {
+    // S'gothra Phase-Gate Abyssal Tentacle Spire: lashes aimed twin brine bolts until shattered!
+    e.vx = 0;
+    e.vy = 0;
+    e.attackCooldown -= dt * speedMult;
+    if (e.attackCooldown <= 0) {
+      e.attackCooldown = 2.1;
+      for (const off of [-0.15, 0.15]) {
+        fireEnemyBolt(ctx, e.x, e.y, toPlayerAng + off, 128 * bulletSpdScale, '#3ee8c8', '#ffffff', 3.8);
+      }
+      ctx.particles.spawnShockwave(e.x, e.y, 24, '#3ee8c8', 0.2);
+    }
+  } else if (e.kind === 'aboleth_mirage') {
+    // S'gothra Phase-Gate Phantasmal Mirage: orbits the Loch boss chamber firing psychic crimson orbs!
+    const aboleth = ctx.room.enemies.find((o) => o.kind === 'boss_aboleth' && o.hp > 0);
+    if (!aboleth) {
+      e.hp = 0;
+      return;
+    }
+    e.orbitAngle = (e.orbitAngle ?? 0) + dt * 1.15;
+    const tx = clamp(aboleth.x + Math.cos(e.orbitAngle) * 86, ROOM_OFFSET_X + 26, ROOM_OFFSET_X + ROOM_INNER_W - 26);
+    const ty = clamp(aboleth.y + Math.sin(e.orbitAngle) * 62, ROOM_OFFSET_Y + 26, ROOM_OFFSET_Y + ROOM_INNER_H - 26);
+    e.vx = (tx - e.x) * 6.5;
+    e.vy = (ty - e.y) * 6.5;
+    e.attackCooldown -= dt * speedMult;
+    if (e.attackCooldown <= 0) {
+      fireEnemyBolt(ctx, e.x, e.y, toPlayerAng, 134 * bulletSpdScale, '#ff4769', '#ffd4e0', 3.8);
+      e.attackCooldown = 2.25;
     }
   }
 }

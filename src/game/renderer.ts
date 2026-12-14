@@ -97,6 +97,16 @@ export interface ActiveNpcSpeech {
   elapsed: number;
 }
 
+export interface FloorTransitionRender {
+  phase: 'closing' | 'hold' | 'opening';
+  progress: number;
+  focusX: number;
+  focusY: number;
+  tintColor: string;
+  ringColor: string;
+  label: string;
+}
+
 export interface RenderState {
   player: PlayerState;
   tentacles: TentacleRig[];
@@ -131,6 +141,7 @@ export interface RenderState {
   hostileOutlines: boolean;
   playerShotOpacity: number;
   controlPrompts?: ControlPrompts;
+  floorTransition?: FloorTransitionRender | null;
 }
 
 export class GameRenderer {
@@ -505,7 +516,7 @@ export class GameRenderer {
     ) {
       this.drawStartFloorGlyphs(ctx, biome);
     }
-    this.drawSpecialFloorFeatures(ctx, state.room, state.floor, biome, state.time);
+    this.drawSpecialFloorFeatures(ctx, state.room, state.floor, biome, state.player, state.time);
 
     // Central Eye Antimagic / Gorgon Cone underneath elevated props & entities (clipped to room interior)
     if (state.player.centralActiveTimer > 0 && state.player.centralLens !== 'prism') {
@@ -888,6 +899,27 @@ export class GameRenderer {
         });
       }
     }
+    if (state.player.mirrorTurrets && state.player.mirrorTurrets.length > 0) {
+      for (const mt of state.player.mirrorTurrets) {
+        drawList.push({
+          y: mt.y,
+          draw: () => {
+            const mx = Math.round(mt.x);
+            const my = Math.round(mt.y + Math.sin(state.time * 7 + mt.x) * 2);
+            ctx.save();
+            ctx.globalAlpha = clamp(mt.life * 0.9, 0.35, 0.92);
+            ctx.strokeStyle = '#78e6ff';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.arc(mx, my, 9 + Math.sin(state.time * 10) * 1.2, 0, Math.PI * 2);
+            ctx.stroke();
+            const orb = this.items.eyeOrbs.mirror_twin;
+            ctx.drawImage(orb, mx - 8, my - 8);
+            ctx.restore();
+          },
+        });
+      }
+    }
     drawList.push({
       y: state.player.y,
       draw: () => this.drawBeholder(ctx, state.player, state.tentacles, state.time, state.isFiring),
@@ -922,6 +954,11 @@ export class GameRenderer {
     // Screen-space pixel crosshair & HUD
     this.drawCrosshair(ctx, state.aimX, state.aimY, state.player);
     this.drawHUD(ctx, state);
+
+    // v6.0 Ocular Iris Floor Transition Wipe
+    if (state.floorTransition) {
+      this.drawFloorTransitionOverlay(ctx, state.floorTransition, state.time);
+    }
   }
 
   private drawFloorAndClutter(
@@ -1143,29 +1180,183 @@ export class GameRenderer {
     }
   }
 
+  private drawPortalPromptPill(
+    ctx: CanvasRenderingContext2D,
+    text: string,
+    cx: number,
+    y: number,
+    color: string,
+  ): void {
+    const w = measurePixelText(text, 1) + 10;
+    const x = Math.round(clamp(cx - w / 2, 10, VIRTUAL_W - w - 10));
+    const py = Math.round(y);
+    ctx.save();
+    ctx.fillStyle = 'rgba(8, 5, 16, 0.9)';
+    ctx.fillRect(x, py - 2, w, 11);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x + 0.5, py - 1.5, w - 1, 10);
+    drawPixelText(ctx, text, x + w / 2, py, color, 1, 'center');
+    ctx.restore();
+  }
+
+  private drawFloorTransitionOverlay(
+    ctx: CanvasRenderingContext2D,
+    tr: FloorTransitionRender,
+    time: number,
+  ): void {
+    const ease = (t: number) => t * t * (3 - 2 * t);
+    let openness = 0;
+    if (tr.phase === 'closing') {
+      openness = Math.max(0, 1 - ease(clamp(tr.progress, 0, 1)));
+    } else if (tr.phase === 'hold') {
+      openness = 0;
+    } else {
+      openness = ease(clamp(tr.progress, 0, 1));
+    }
+
+    const fx = Math.round(clamp(tr.focusX, 40, VIRTUAL_W - 40));
+    const fy = Math.round(clamp(tr.focusY, 40, VIRTUAL_H - 40));
+    const maxR = Math.hypot(VIRTUAL_W, VIRTUAL_H) * 0.72;
+    const rx = Math.round(maxR * openness);
+    const ry = Math.round(maxR * openness * 0.66);
+
+    ctx.save();
+    if (rx <= 2 || ry <= 2) {
+      ctx.fillStyle = tr.tintColor;
+      ctx.fillRect(0, 0, VIRTUAL_W, VIRTUAL_H);
+    } else {
+      // Ocular Eyelid / Iris Shutter clipping out the center eye aperture
+      ctx.beginPath();
+      ctx.rect(0, 0, VIRTUAL_W, VIRTUAL_H);
+      ctx.ellipse(fx, fy, rx, ry, 0, 0, Math.PI * 2);
+      ctx.fillStyle = tr.tintColor;
+      ctx.fill('evenodd');
+
+      // Glowing pixel-stepped iris rim + 8 subtle Beholder eye-stalk shimmer rays
+      ctx.strokeStyle = tr.ringColor;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.ellipse(fx, fy, rx, ry, 0, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1;
+      ctx.globalAlpha = 0.75;
+      ctx.beginPath();
+      ctx.ellipse(fx, fy, Math.max(1, rx - 2), Math.max(1, ry - 2), 0, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.globalAlpha = 0.55;
+      ctx.strokeStyle = tr.ringColor;
+      for (let i = 0; i < 8; i++) {
+        const a = time * 2.4 + (i * Math.PI) / 4;
+        const ix = fx + Math.cos(a) * rx;
+        const iy = fy + Math.sin(a) * ry;
+        const ox = fx + Math.cos(a) * (rx + 18);
+        const oy = fy + Math.sin(a) * (ry + 12);
+        ctx.beginPath();
+        ctx.moveTo(Math.round(ix), Math.round(iy));
+        ctx.lineTo(Math.round(ox), Math.round(oy));
+        ctx.stroke();
+      }
+    }
+
+    // Centered transition title while the ocular shutter is closed or nearly closed
+    const labelAlpha =
+      tr.phase === 'hold'
+        ? 1
+        : tr.phase === 'closing'
+          ? clamp((tr.progress - 0.55) / 0.35, 0, 1)
+          : clamp((0.42 - tr.progress) / 0.35, 0, 1);
+
+    if (labelAlpha > 0.04 && tr.label) {
+      ctx.globalAlpha = labelAlpha;
+      const cy = Math.round(VIRTUAL_H / 2);
+      const cx = Math.round(VIRTUAL_W / 2);
+      // Small glowing pixel eye emblem above label
+      ctx.fillStyle = tr.ringColor;
+      ctx.fillRect(cx - 7, cy - 18, 14, 2);
+      ctx.fillRect(cx - 9, cy - 16, 18, 4);
+      ctx.fillRect(cx - 7, cy - 12, 14, 2);
+      ctx.fillStyle = '#08050f';
+      ctx.fillRect(cx - 2, cy - 16, 4, 4);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(cx - 1, cy - 15, 2, 2);
+
+      drawPixelText(ctx, tr.label, cx, cy - 2, '#fff4d6', 1, 'center', '#08050f');
+      // Subtle horizontal rule
+      const lw = Math.min(180, measurePixelText(tr.label, 1) + 20);
+      ctx.fillStyle = tr.ringColor;
+      ctx.fillRect(Math.round(cx - lw / 2), cy + 10, lw, 1);
+    }
+    ctx.restore();
+  }
+
   private drawSpecialFloorFeatures(
     ctx: CanvasRenderingContext2D,
     room: RoomData,
     floor: FloorData,
     biome: BiomePalette,
+    player: PlayerState,
     time: number,
   ): void {
     drawTrapdoorAndPact(ctx, room.trapdoorOpen, room.pactPortalOpen, biome, time);
 
     const cx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
+    const act = this.activePrompts.interact;
+    const bob = Math.round(Math.sin(time * 7) * 1.5);
+
     if (room.trapdoorOpen) {
-      const liftLabel = floor.secretFloorId ? `RETURN TIER ${floor.returnToTier ?? floor.level + 1}` : 'ASCEND RIFT';
+      const ty = ROOM_OFFSET_Y + 46;
+      const nextTier = floor.secretFloorId
+        ? Math.min(8, floor.returnToTier ?? floor.level + 1)
+        : Math.min(8, floor.level + 1);
+      const liftLabel = floor.secretFloorId ? `RETURN TIER ${nextTier}` : `ASCEND TIER ${nextTier}`;
       drawPixelText(ctx, liftLabel, cx, ROOM_OFFSET_Y + 71, '#8cf5ff', 1, 'center');
+      if (dist(player.x, player.y, cx, ty) <= 38) {
+        this.drawPortalPromptPill(
+          ctx,
+          `[${act}] ${floor.secretFloorId ? `RETURN TO TIER ${nextTier}` : `ASCEND TO TIER ${nextTier}`}`,
+          cx,
+          ty - 32 + bob,
+          '#ffe073',
+        );
+      }
     }
     if (room.pactPortalOpen) {
-      drawPixelText(ctx, 'PACT', cx + 78, ROOM_OFFSET_Y + 71, '#dfa6ff', 1, 'center');
+      const px = cx + 78;
+      const py = ROOM_OFFSET_Y + 46;
+      drawPixelText(ctx, 'PACT', px, ROOM_OFFSET_Y + 71, '#dfa6ff', 1, 'center');
+      if (dist(player.x, player.y, px, py) <= 38) {
+        this.drawPortalPromptPill(ctx, `[${act}] ENTER PACT SHRINE`, px, py - 32 + bob, '#f0b8ff');
+      }
     }
     if (room.secretPortal) {
       drawSecretPortal(ctx, room, room.secretPortal, biome, time);
       const sp = getSecretPortalPos(room);
-      const label = room.secretPortal === 'guildhall' ? 'GUILDHALL' : 'DEEP RIFT';
-      const col = room.secretPortal === 'guildhall' ? '#ffe066' : '#5cf2de';
+      const isGuild = room.secretPortal === 'guildhall';
+      const isLoch = room.secretPortal === 'black_loch';
+      const label = isGuild ? 'GUILDHALL' : isLoch ? 'BLACK LOCH' : 'DEEP RIFT';
+      const col = isGuild ? '#ffe066' : isLoch ? '#4af5d8' : '#5cf2de';
       drawPixelText(ctx, label, sp.x, sp.y + 23, col, 1, 'center');
+      if (dist(player.x, player.y, sp.x, sp.y) <= 38) {
+        if (isGuild) {
+          const seals = player.guildSeals ?? 0;
+          const canEnter = seals >= 2;
+          this.drawPortalPromptPill(
+            ctx,
+            canEnter ? `[${act}] ENTER GUILDHALL (2 SEALS)` : `NEED 2 SEALS (${seals}/2)`,
+            sp.x,
+            sp.y - 30 + bob,
+            canEnter ? '#ffe066' : '#ff7878',
+          );
+        } else if (isLoch) {
+          this.drawPortalPromptPill(ctx, `[${act}] ENTER THE BLACK LOCH`, sp.x, sp.y - 30 + bob, '#4af5d8');
+        } else {
+          this.drawPortalPromptPill(ctx, `[${act}] ENTER MIND-FLAYER DEEP`, sp.x, sp.y - 30 + bob, '#5cf2de');
+        }
+      }
     }
   }
 
@@ -1563,6 +1754,21 @@ export class GameRenderer {
         } else if (tile === 'water_n' || tile === 'water_s' || tile === 'water_e' || tile === 'water_w') {
           const dir = tile === 'water_n' ? 'N' : tile === 'water_s' ? 'S' : tile === 'water_e' ? 'E' : 'W';
           ctx.drawImage(tileset.waterCurrent[dir][waterFrameIdx], x, y);
+        } else if (tile === 'bubble_vent') {
+          // v6.0 Black Loch Thermal Bubble Vent: glowing teal seabed crater with bubbling updraft telegraph!
+          const bTimer = room.bubbleVentTimer ?? 2.6;
+          const telegraph = !room.cleared && hasActiveEnemy && bTimer < 0.8;
+          const erupting = !room.cleared && hasActiveEnemy && bTimer > 3.0;
+          ctx.fillStyle = '#061521';
+          ctx.fillRect(x + 7, y + 7, 18, 18);
+          ctx.fillStyle = erupting ? '#78ffe0' : telegraph ? '#4af5d8' : '#185463';
+          ctx.fillRect(x + 9, y + 9, 14, 14);
+          ctx.fillStyle = erupting ? '#ffffff' : '#082433';
+          ctx.fillRect(x + 12, y + 12, 8, 8);
+          const rise = Math.floor((time * (telegraph ? 32 : 14) + r * 5 + c * 7) % 14);
+          ctx.fillStyle = telegraph || erupting ? '#ffffff' : '#78ffe0';
+          ctx.fillRect(x + 13, y + 18 - rise, 2, 2);
+          ctx.fillRect(x + 17, y + 20 - ((rise + 6) % 14), 2, 2);
         } else if (tile === 'slime_vent') {
           const erupting = !room.cleared && hasActiveEnemy && room.slimeVentTimer > 3.65;
           const bubbling = !room.cleared && hasActiveEnemy && room.slimeVentTimer < 1.1;
@@ -1910,6 +2116,12 @@ export class GameRenderer {
       col = '#5cf2de';
       costText = m.usesLeft > 0 ? '1 ASTRAL / 25T' : 'RIFT OPEN';
       promptLabel = `[${actBtn}] AWAKEN DEEP`;
+    } else if (m.kind === 'tidal_sluice') {
+      spr = this.specialArt.psionicShrine[animIdx];
+      title = 'TIDAL SLUICE';
+      col = '#4af5d8';
+      costText = m.usesLeft > 0 ? '1K+1B / 20T' : 'WHIRLPOOL OPEN';
+      promptLabel = `[${actBtn}] OPEN BLACK LOCH`;
     } else {
       spr =
         m.kind === 'reroll'
@@ -2709,45 +2921,78 @@ export class GameRenderer {
   }
 
   private getEnemySprite(e: Enemy, time: number): HTMLCanvasElement {
+    const pickBoss4Frame = (frames: HTMLCanvasElement[], rate: number): HTMLCanvasElement => {
+      if (frames.length >= 4) {
+        const bs = e.bossState;
+        const exposedOrStrike =
+          (bs?.vulnerableTimer ?? 0) > 0 ||
+          bs?.action === 'crypt_slam' ||
+          bs?.action === 'cistern_surge' ||
+          bs?.action === 'dashing' ||
+          bs?.action === 'conduit_surge' ||
+          bs?.action === 'forge_breath' ||
+          bs?.action === 'mirror_beam_fire' ||
+          bs?.action === 'mycelial_wave' ||
+          bs?.action === 'constellation_fire' ||
+          bs?.action === 'astral_ring_fire' ||
+          bs?.action === 'laser_sweep' ||
+          bs?.action === 'aldric_lance_charge' ||
+          bs?.action === 'aldric_shield_bash' ||
+          bs?.action === 'xyrath_shockwave' ||
+          bs?.action === 'aboleth_gaze_fire' ||
+          bs?.action === 'aboleth_whip_slam';
+        if (exposedOrStrike) return frames[3];
+        const windup =
+          e.telegraphTimer > 0 ||
+          (bs?.phaseShiftTimer ?? 0) > 0 ||
+          bs?.action === 'dash_telegraph' ||
+          bs?.action === 'conduit_telegraph' ||
+          bs?.action === 'mirror_beam_telegraph' ||
+          bs?.action === 'astral_ring_telegraph' ||
+          bs?.action === 'constellation_telegraph' ||
+          bs?.action === 'laser_telegraph' ||
+          bs?.action === 'aldric_lance_windup' ||
+          bs?.action === 'aboleth_gaze_telegraph' ||
+          e.attackCooldown < 0.38;
+        if (windup) return frames[2];
+        return frames[Math.floor(time * rate) % 2];
+      }
+      return frames[Math.floor(time * rate) % frames.length];
+    };
     if (e.kind === 'boss_ossuary') {
-      const frames = this.enemyArt.bosses.boss_ossuary;
-      return frames[Math.floor(time * 3.5) % frames.length];
+      return pickBoss4Frame(this.enemyArt.bosses.boss_ossuary, 3.6);
     }
     if (e.kind === 'boss_matriarch') {
-      const frames = this.enemyArt.bosses.boss_matriarch;
-      return frames[Math.floor(time * 4.5) % frames.length];
+      return pickBoss4Frame(this.enemyArt.bosses.boss_matriarch, 4.4);
     }
     if (e.kind === 'boss_malakor') {
-      const frames = this.enemyArt.bosses.boss_malakor;
-      return e.attackCooldown < 0.4 ? frames[2] : frames[Math.floor(time * 4) % 2];
+      return pickBoss4Frame(this.enemyArt.bosses.boss_malakor, 4.0);
     }
     if (e.kind === 'boss_ignis') {
-      const frames = this.enemyArt.bosses.boss_ignis;
-      return frames[Math.floor(time * 4.5) % frames.length];
+      return pickBoss4Frame(this.enemyArt.bosses.boss_ignis, 4.2);
     }
     if (e.kind === 'boss_velora') {
-      const frames = this.enemyArt.bosses.boss_velora;
-      return frames[Math.floor(time * 4) % frames.length];
+      return pickBoss4Frame(this.enemyArt.bosses.boss_velora, 4.0);
     }
     if (e.kind === 'boss_xylos') {
-      const frames = this.enemyArt.bosses.boss_xylos;
-      return frames[Math.floor(time * 3.8) % frames.length];
+      return pickBoss4Frame(this.enemyArt.bosses.boss_xylos, 3.8);
     }
     if (e.kind === 'boss_astraeos') {
-      const frames = this.enemyArt.bosses.boss_astraeos;
-      return frames[Math.floor(time * 4.2) % frames.length];
+      return pickBoss4Frame(this.enemyArt.bosses.boss_astraeos, 4.2);
     }
     if (e.kind === 'boss_xanathos') {
       const frames = e.phase === 3 ? this.enemyArt.bosses.boss_xanathos_skull : this.enemyArt.bosses.boss_xanathos_flesh;
-      return frames[Math.floor(time * 4) % frames.length];
+      return pickBoss4Frame(frames, 4.0);
     }
     if (e.kind === 'boss_aldric') {
-      const frames = this.enemyArt.bosses.boss_aldric;
-      return frames[Math.floor(time * 4.2) % frames.length];
+      return pickBoss4Frame(this.enemyArt.bosses.boss_aldric, 4.2);
     }
     if (e.kind === 'boss_xyrath') {
-      const frames = this.enemyArt.bosses.boss_xyrath;
-      return frames[Math.floor(time * 3.6) % frames.length];
+      return pickBoss4Frame(this.enemyArt.bosses.boss_xyrath, 3.6);
+    }
+    if (e.kind === 'boss_aboleth') {
+      const frames = this.enemyArt.bosses.boss_aboleth;
+      return frames[Math.floor(time * 3.4) % frames.length];
     }
     if (isHeroKind(e.kind)) {
       const frames =
@@ -2756,8 +3001,15 @@ export class GameRenderer {
           : e.kind === 'hero_barbarian' && e.heroState?.enraged
             ? this.heroArt.barbarianEnraged
             : this.heroArt.heroes[e.kind];
-      if (e.heroState && e.heroState.action !== 'idle') {
-        return frames[2];
+      const act = e.heroState?.action ?? 'idle';
+      if (act !== 'idle') {
+        const isWindup =
+          act === 'charge_windup' ||
+          act === 'snipe_aim' ||
+          act === 'heal_channel' ||
+          act === 'revive_channel' ||
+          act === 'bulwark_taunt';
+        return isWindup ? frames[2] : (frames[3] ?? frames[2]);
       }
       return frames[Math.floor(e.animTimer * 6) % 2];
     }
@@ -2768,6 +3020,10 @@ export class GameRenderer {
       return this.enemyArt.glacierBroken[Math.floor(e.animTimer * 5) % this.enemyArt.glacierBroken.length];
     }
     const frames = this.enemyArt.regular[e.kind] ?? this.enemyArt.regular.crawler;
+    if (e.kind === 'chest_mimic') {
+      if (e.telegraphTimer > 0) return frames[2];
+      if (e.stateTimer > 0 && frames[3]) return frames[3];
+    }
     if (
       (e.kind === 'cultist' ||
         e.kind === 'bone_archer' ||
@@ -2780,7 +3036,6 @@ export class GameRenderer {
         e.kind === 'spore_stalk' ||
         e.kind === 'chronomancer' ||
         e.kind === 'tyrant_knight' ||
-        e.kind === 'chest_mimic' ||
         e.kind === 'ossuary_hulk' ||
         e.kind === 'ember_imp' ||
         e.kind === 'frost_mote' ||
@@ -2790,40 +3045,63 @@ export class GameRenderer {
     ) {
       return frames[2];
     }
-    if (e.kind === 'automaton' && (e.telegraphTimer > 0 || e.beamActiveTimer > 0)) {
-      return frames[2];
+    if (e.kind === 'automaton') {
+      if (e.beamActiveTimer > 0 && frames[3]) return frames[3];
+      if (e.telegraphTimer > 0) return frames[2];
     }
-    if (e.kind === 'glacier_mammoth' && (e.telegraphTimer > 0 || e.stateTimer > 0)) {
-      return frames[2];
+    if (e.kind === 'ossuary_hulk' && e.stateTimer > 0 && frames[3]) {
+      return frames[3];
     }
-    if (e.kind === 'void_moth' && e.attackCooldown < 0.25) {
-      return frames[2];
+    if (e.kind === 'illithid_arcanist' && e.attackCooldown < 0.42) {
+      return e.attackCooldown < 0.18 && frames[3] ? frames[3] : frames[2];
     }
-    if (e.kind === 'gravity_monolith' && ((e.inhaleTimer ?? 0) > 0 || (e.repelPulseTimer ?? 0) > 0)) {
-      return frames[2];
+    if (e.kind === 'glacier_mammoth') {
+      if (e.stateTimer > 0 && frames[3]) return frames[3];
+      if (e.telegraphTimer > 0) return frames[2];
+    }
+    if (e.kind === 'void_moth' && e.attackCooldown < 0.32) {
+      return e.attackCooldown < 0.14 && frames[3] ? frames[3] : frames[2];
+    }
+    if (e.kind === 'gravity_monolith') {
+      if ((e.repelPulseTimer ?? 0) > 0 && frames[3]) return frames[3];
+      if ((e.inhaleTimer ?? 0) > 0) return frames[2];
+    }
+    if (e.kind === 'fungal_shaman' && e.attackCooldown < 0.42) {
+      return e.attackCooldown < 0.16 && frames[3] ? frames[3] : frames[2];
+    }
+    if (
+      (e.kind === 'slag_juggernaut' ||
+        e.kind === 'tyrant_knight' ||
+        e.kind === 'mycelial_behemoth') &&
+      e.stateTimer > 0 &&
+      frames[3]
+    ) {
+      return frames[3];
     }
     if (e.kind === 'abyssal_beholder_hulk') {
       if ((e.wardTimer ?? 0) > 0) return frames[3];
       if (e.telegraphTimer > 0 || e.beamActiveTimer > 0) return frames[2];
     }
     if ((e.kind === 'shellback' || e.kind === 'crypt_scarab') && e.shellTimer > 0) {
-      return frames[2];
+      return frames[3] && Math.floor(e.animTimer * 10) % 2 === 1 ? frames[3] : frames[2];
     }
     if (e.kind === 'bloated_toad' && (e.inhaleTimer ?? 0) > 0) {
-      return frames[2];
+      return frames[3] && Math.floor(e.animTimer * 10) % 2 === 1 ? frames[3] : frames[2];
     }
-    if (e.kind === 'homunculus' && e.hp < e.maxHp * 0.55 && Math.floor(e.animTimer * 12) % 2 === 0) {
-      return frames[2];
+    if (e.kind === 'homunculus' && e.hp < e.maxHp * 0.55) {
+      const flick = Math.floor(e.animTimer * 12) % 3;
+      if (flick === 1) return frames[2];
+      if (flick === 2 && frames[3]) return frames[3];
     }
     if (e.kind === 'tesla_coil_golem' && (e.coilChargeTimer ?? 0) > 0) {
-      return frames[2];
+      return (e.coilChargeTimer ?? 0) <= 1.2 && frames[3] ? frames[3] : frames[2];
     }
     if (e.kind === 'forge_behemoth') {
       if ((e.coolingTimer ?? 0) > 0) return frames[3];
       if (e.telegraphTimer > 0 || ((e.actionPhase ?? 0) === 1 && e.stateTimer > 0)) return frames[2];
     }
-    if (e.kind === 'myconid' && e.attackCooldown < 0.35) {
-      return frames[2];
+    if (e.kind === 'myconid' && e.attackCooldown < 0.42) {
+      return e.attackCooldown < 0.16 && frames[3] ? frames[3] : frames[2];
     }
     const cycleLen =
       e.kind === 'cultist' ||
@@ -2833,9 +3111,11 @@ export class GameRenderer {
       e.kind === 'shellback' ||
       e.kind === 'alchemist' ||
       e.kind === 'automaton' ||
+      e.kind === 'illithid_arcanist' ||
       e.kind === 'censer_priest' ||
       e.kind === 'slag_juggernaut' ||
       e.kind === 'frost_weaver' ||
+      e.kind === 'fungal_shaman' ||
       e.kind === 'spore_husk' ||
       e.kind === 'spore_stalk' ||
       e.kind === 'chronomancer' ||
@@ -3309,11 +3589,41 @@ export class GameRenderer {
     }
 
     const useApexScale = !e.isBoss && Boolean(e.isApexMiniboss);
-    if (useApexScale) {
+    const shouldFlipX =
+      !e.isBoss &&
+      e.kind !== 'guild_banner' &&
+      e.kind !== 'loch_sluice_pylon' &&
+      e.kind !== 'aboleth_spire' &&
+      e.kind !== 'aboleth_mirage' &&
+      e.kind !== 'synapse_node' &&
+      e.kind !== 'star_node' &&
+      e.kind !== 'imperial_node' &&
+      e.kind !== 'ice_mirror' &&
+      e.kind !== 'spore_stalk' &&
+      e.kind !== 'gravity_monolith' &&
+      e.kind !== 'oculus_drone' &&
+      e.facing === -1;
+
+    // v6.0 Phase 5: Subtle expressive squash-and-stretch on windup/strike + directional horizontal flip!
+    const isWindupPose =
+      e.telegraphTimer > 0 ||
+      e.heroState?.action === 'charge_windup' ||
+      e.heroState?.action === 'snipe_aim';
+    const isStrikePose =
+      e.heroState?.action === 'charge' ||
+      e.heroState?.action === 'rage_leap' ||
+      (e.kind === 'chest_mimic' && e.stateTimer > 0);
+    const apexMult = useApexScale ? 1.22 : 1;
+    const sx = (shouldFlipX ? -1 : 1) * apexMult * (isWindupPose ? 1.07 : isStrikePose ? 0.94 : 1);
+    const sy = apexMult * (isWindupPose ? 0.93 : isStrikePose ? 1.07 : 1);
+    const useTransform = sx !== 1 || sy !== 1;
+    const anchorY = ey + Math.floor(spr.height / 2) + floatBob - 2 - jumpOffset;
+
+    if (useTransform) {
       ctx.save();
-      ctx.translate(ex, ey + floatBob - 2 - jumpOffset);
-      ctx.scale(1.22, 1.22);
-      ctx.translate(-ex, -(ey + floatBob - 2 - jumpOffset));
+      ctx.translate(ex, anchorY);
+      ctx.scale(sx, sy);
+      ctx.translate(-ex, -anchorY);
     }
     if (e.kind === 'shellback' && e.shellTimer > 0) {
       // Crisp 90-degree stepped pixel rotation while spinning & ricocheting in its spiked barnacle shell!
@@ -3338,7 +3648,7 @@ export class GameRenderer {
     } else {
       ctx.drawImage(spr, drawX, drawY);
     }
-    if (useApexScale) {
+    if (useTransform) {
       ctx.restore();
     }
 
@@ -3822,6 +4132,15 @@ export class GameRenderer {
             color: '#5cf2de',
             meta: `[E] OFFER 1 ASTRAL HEART OR ${m.costTeeth ?? 25} TEETH`,
             desc: 'TEARS OPEN A SECRET BRINE RIFT INTO THE MIND-FLAYER DEEP & ELDER BRAIN XYRATH!',
+          };
+        } else if (m.kind === 'tidal_sluice') {
+          best = {
+            x: m.x,
+            y: m.y - 36,
+            title: 'TIDAL SLUICE SHRINE',
+            color: '#4af5d8',
+            meta: `[E] OFFER 1 KEY + 1 BOMB OR ${m.costTeeth ?? 20} TEETH`,
+            desc: "OPENS AN ABYSSAL WHIRLPOOL INTO THE BLACK LOCH & S'GOTHRA THE ABOLETH!",
           };
         }
       }
@@ -4958,26 +5277,38 @@ export class GameRenderer {
 
     const nx = Math.round(npc.x);
     const ny = Math.round(npc.y);
-    const frameIdx = Math.floor(time * (isTalking ? 5.5 : 2.2) + (nx % 7)) % 2;
+    const frameCount = spriteSet.frames.length;
+    const frameIdx = Math.floor(time * (isTalking ? 6.2 : 2.8) + (nx % 7)) % frameCount;
     const spr = spriteSet.frames[frameIdx];
 
     // Subtle ground contact shadow
     ctx.save();
     ctx.fillStyle = 'rgba(8, 5, 14, 0.56)';
     ctx.beginPath();
-    ctx.ellipse(nx, ny + 9, 9, 3.5, 0, 0, Math.PI * 2);
+    ctx.ellipse(nx, ny + 9, 10, 3.8, 0, 0, Math.PI * 2);
     ctx.fill();
 
     // Subtle warm lantern/arcane glow aura beneath NPC
     ctx.globalAlpha = (isTalking ? 0.34 : 0.22) + 0.08 * Math.sin(time * 4 + nx);
     ctx.fillStyle = def.accentColor;
     ctx.beginPath();
-    ctx.ellipse(nx, ny + 6, 13, 5, 0, 0, Math.PI * 2);
+    ctx.ellipse(nx, ny + 6, 14, 5.5, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
 
-    // Crisp 20x24 pixel-art Underdark character
-    ctx.drawImage(spr, nx - 10, ny - 14);
+    // Crisp 24x28 4-frame Underdark NPC turning subtly to face the Beholder!
+    const faceLeft = player.x < npc.x - 10;
+    const halfW = Math.floor(spr.width / 2);
+    const drawY = ny - spr.height + 10;
+    if (faceLeft) {
+      ctx.save();
+      ctx.translate(nx, 0);
+      ctx.scale(-1, 1);
+      ctx.drawImage(spr, -halfW, drawY);
+      ctx.restore();
+    } else {
+      ctx.drawImage(spr, nx - halfW, drawY);
+    }
 
     if (isTalking) return;
 
@@ -5031,8 +5362,8 @@ export class GameRenderer {
     const visibleChars = Math.min(cleanText.length, Math.max(8, Math.floor(speech.elapsed * 72)));
     const shownText = cleanText.slice(0, visibleChars);
 
-    const boxW = 268;
-    const textLeftPad = 30;
+    const boxW = 282;
+    const textLeftPad = 48;
     const maxLineW = boxW - textLeftPad - 10;
 
     // Word-wrap the full text first so the bubble height never jumps while typing!
@@ -5054,7 +5385,7 @@ export class GameRenderer {
     };
 
     const fullLines = wrapText(cleanText);
-    const boxH = 18 + fullLines.length * 9 + 14;
+    const boxH = Math.max(48, 18 + fullLines.length * 9 + 14);
 
     const anchorX = Math.round(speech.x);
     const anchorY = Math.round(speech.y - 18);
@@ -5093,20 +5424,14 @@ export class GameRenderer {
       ctx.fillRect(tailX - 1, by - 6, 2, 2);
     }
 
-    // Mini animated pixel NPC face badge on the left
+    // Crisp 40x40 bespoke hand-crafted Underdark RPG dialogue portrait on the left!
     if (spriteSet) {
-      const f = spriteSet.frames[Math.floor(time * 4.5) % 2];
       ctx.fillStyle = '#090612';
-      ctx.fillRect(bx + 6, by + 6, 20, 20);
+      ctx.fillRect(bx + 5, by + 5, 38, 38);
+      ctx.drawImage(spriteSet.portrait, 0, 0, spriteSet.portrait.width, spriteSet.portrait.height, bx + 6, by + 6, 36, 36);
       ctx.strokeStyle = speech.accentColor;
       ctx.lineWidth = 1;
-      ctx.strokeRect(bx + 6.5, by + 6.5, 19, 19);
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(bx + 7, by + 7, 18, 18);
-      ctx.clip();
-      ctx.drawImage(f, bx + 6, by + 6);
-      ctx.restore();
+      ctx.strokeRect(bx + 5.5, by + 5.5, 37, 37);
     }
 
     // Header: NPC Name + Topic + Page Pip

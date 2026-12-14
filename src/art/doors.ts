@@ -595,6 +595,33 @@ export function drawSecretPortal(
     return;
   }
 
+  // SWIRLING ABYSSAL WHIRLPOOL TO THE BLACK LOCH (deep ocean-teal + bioluminescent seafoam!)
+  if (secretPortal === 'black_loch') {
+    for (let dy = -18; dy <= 18; dy++) {
+      for (let dx = -18; dx <= 18; dx++) {
+        const d = Math.hypot(dx, dy) / 18;
+        if (d < 1) {
+          const ang = Math.atan2(dy, dx) + time * 3.4 - d * 4.5;
+          const spiral = Math.sin(ang * 3) * 0.5 + 0.5;
+          if (bayerThreshold(px + dx, py + dy) < (1 - d * 0.72) * (0.65 + spiral * 0.45)) {
+            ctx.fillStyle = d < 0.28 ? '#04121c' : d < 0.58 ? '#4af5d8' : spiral > 0.55 ? '#78ffe0' : '#125c6b';
+            ctx.fillRect(px + dx, py + dy, 1, 1);
+          }
+        }
+      }
+    }
+    for (let i = 0; i < 6; i++) {
+      const a = -time * 3.0 + (i * Math.PI * 2) / 6;
+      const rx = Math.round(px + Math.cos(a) * 16);
+      const ry = Math.round(py + Math.sin(a) * 14);
+      ctx.fillStyle = biome.ink;
+      ctx.fillRect(rx - 2, ry - 2, 5, 5);
+      ctx.fillStyle = i % 2 === 0 ? '#78ffe0' : '#ff4769';
+      ctx.fillRect(rx - 1, ry - 1, 3, 3);
+    }
+    return;
+  }
+
   // SWIRLING PSIONIC MIND-FLAYER DEEP BRINE RIFT (violet-magenta + turquoise)
   ctx.fillStyle = '#0b0824';
   for (let dy = -17; dy <= 17; dy++) {

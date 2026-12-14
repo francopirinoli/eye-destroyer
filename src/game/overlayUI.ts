@@ -632,7 +632,7 @@ export class OverlayUI {
                   <span class="mm-logo-line">EYE</span>
                   <span class="mm-logo-line">DESTROYER</span>
                 </h1>
-                <p class="mm-byline">A game by <strong>Beholdr</strong> <span class="mm-version-pill">v5.0</span></p>
+                <p class="mm-byline">A game by <strong>Beholdr</strong> <span class="mm-version-pill">v6.0</span></p>
               </header>
 
               <nav class="main-menu-nav" aria-label="Main Menu">
@@ -881,11 +881,6 @@ export class OverlayUI {
               <span class="cs-sub" style="color:${current.accentColor}">${current.name} &mdash; ${current.title}</span>
             </div>
             <div class="header-btn-group">
-              ${
-                currentHardUnlocked
-                  ? `<button id="btn-watch-ending" type="button" class="rpg-btn" style="border-color:${current.accentColor};color:${current.accentColor}">&#9733; WATCH ENDING</button>`
-                  : ''
-              }
               <button id="btn-open-codex" type="button" class="rpg-btn">GRIMOIRE</button>
               <button id="btn-open-options" type="button" class="rpg-btn">OPTIONS</button>
             </div>
@@ -904,7 +899,7 @@ export class OverlayUI {
                     <span>COMPLETION MARKS</span>
                     <strong>${currentMarkCount} / ${COMPLETION_MARK_DEFS.length}</strong>
                   </div>
-                  <div class="comp-marks-row" aria-label="Beholder Completion Marks">
+                  <div class="comp-marks-row" style="--mark-count:${COMPLETION_MARK_DEFS.length}" aria-label="Beholder Completion Marks">
                     ${completionMarksHtml}
                   </div>
                 </div>
@@ -945,16 +940,23 @@ export class OverlayUI {
 
                 <div class="variant-dossier" style="border-left-color:${current.accentColor}">
                   <div class="dossier-top">
-                    <strong style="color:${current.accentColor}">${currentUnlocked ? `${current.name} &mdash; ${current.title}` : `LOCKED BEHOLDER &mdash; ${current.name}`}</strong>
+                    <strong class="dossier-name" style="color:${current.accentColor}">${currentUnlocked ? `${current.name} &mdash; ${current.title}` : `LOCKED BEHOLDER &mdash; ${current.name}`}</strong>
                     <span class="dossier-vit">${vitalityLabel}</span>
                   </div>
-                  ${
-                    currentUnlocked
-                      ? ''
-                      : `<div class="dossier-lock-callout">
-                           <strong>HOW TO UNLOCK:</strong> ${currentUnlockReq ? currentUnlockReq.conditionText : 'Unlock via Grimoire Secrets'}
-                         </div>`
-                  }
+                  <div class="dossier-status-strip ${currentUnlocked ? 'is-unlocked' : 'is-locked'}">
+                    <div class="dossier-status-text">
+                      ${
+                        currentUnlocked
+                          ? `<strong>LINEAGE READY:</strong> <span>${currentMarkCount}/${COMPLETION_MARK_DEFS.length} Marks &middot; ${currentHardUnlocked ? 'Hard Mode (NG+) Unlocked' : 'Clear Tier VIII to unlock Hard Mode'}</span>`
+                          : `<strong>HOW TO UNLOCK:</strong> <span>${currentUnlockReq ? currentUnlockReq.conditionText : 'Unlock via Grimoire Secrets'}</span>`
+                      }
+                    </div>
+                    ${
+                      currentHardUnlocked
+                        ? `<button id="btn-watch-ending" type="button" class="dossier-ending-pill" style="border-color:${current.accentColor};color:${current.accentColor}">&#9733; ENDING</button>`
+                        : ''
+                    }
+                  </div>
                   <p class="dossier-desc">${current.summary}</p>
                   <div class="dossier-traits-row">
                     <div class="dossier-passive" style="border-color:${current.accentColor}">
@@ -983,7 +985,7 @@ export class OverlayUI {
                   <span><kbd>Space / RMB</kbd> Central Eye</span>
                   <span><kbd>Q</kbd> Bomb</span>
                   <span><kbd>F</kbd> Scroll</span>
-                  <span><kbd>E</kbd> Talk / Chest / Altar</span>
+                  <span><kbd>E</kbd> Interact / Portals</span>
                   <span><kbd>Tab</kbd> Wheel</span>
                   <span><kbd>Esc</kbd> Pause</span>
                 </div>
@@ -1229,8 +1231,8 @@ export class OverlayUI {
 
             <footer class="press-cover-foot">
               <span class="press-pill">8-STALK OCULAR WHEEL</span>
-              <span class="press-pill gold">30 EYES · 40 SYNERGIES</span>
-              <span class="press-pill">10 BOSSES</span>
+              <span class="press-pill gold">40 EYES · 77 SYNERGIES</span>
+              <span class="press-pill">11 BOSSES</span>
             </footer>
           </div>
         </div>
@@ -1277,7 +1279,7 @@ export class OverlayUI {
                 ${xanUrl ? `<img class="pixel-icon-img press-boss-main" src="${xanUrl}" alt="" />` : ''}
                 ${velUrl ? `<img class="pixel-icon-img press-boss-side" src="${velUrl}" alt="" />` : ''}
               </div>
-              <span class="press-pill gold">8 TIERS &middot; 2 SECRET FLOORS</span>
+              <span class="press-pill gold">8 TIERS &middot; 3 SECRET FLOORS</span>
             </div>
           </div>
         </div>
@@ -2531,34 +2533,48 @@ export class OverlayUI {
     const roman = ['', 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII'];
     const roleMeta = BESTIARY_ROLE_META[e.role] ?? BESTIARY_ROLE_META.skirmisher;
     const accent = e.isBoss ? '#ff596c' : e.isHero ? '#78b8ff' : roleMeta.color;
-    const isSecretBoss = e.kind === 'boss_aldric' || e.kind === 'boss_xyrath';
+    const isSecretBoss = e.kind === 'boss_aldric' || e.kind === 'boss_xyrath' || e.kind === 'boss_aboleth';
     const depthTag =
       e.kind === 'boss_aldric'
         ? "SECRET BOSS · ADVENTURERS' GUILDHALL"
         : e.kind === 'boss_xyrath'
           ? 'SECRET BOSS · MIND-FLAYER DEEP'
-          : e.isBoss
-            ? `BOSS · TIER ${roman[e.minFloor] ?? e.minFloor}`
-            : e.isHero
-              ? 'ADVENTURING PARTY HERO'
-              : e.kind === 'intellect_devourer' || e.kind === 'mind_thrall' || e.kind === 'illithid_arcanist'
-                ? 'SECRET · MIND-FLAYER DEEP'
-                : e.kind === 'synapse_node'
-                  ? 'XYRATH SYNAPSE ANCHOR'
-                  : e.kind === 'guild_banner'
-                    ? 'GUILD OATH TOTEM'
-                    : e.kind === 'chest_mimic'
-                      ? 'SPECIAL · AMBUSH MIMIC'
-                      : e.minFloor >= 99
-                        ? 'BOSS CONSTRUCT'
-                        : `TIER ${roman[e.minFloor] ?? e.minFloor}+`;
+          : e.kind === 'boss_aboleth'
+            ? 'SECRET BOSS · THE BLACK LOCH'
+            : e.isBoss
+              ? `BOSS · TIER ${roman[e.minFloor] ?? e.minFloor}`
+              : e.isHero
+                ? 'ADVENTURING PARTY HERO'
+                : e.kind === 'intellect_devourer' || e.kind === 'mind_thrall' || e.kind === 'illithid_arcanist'
+                  ? 'SECRET · MIND-FLAYER DEEP'
+                  : e.kind === 'kuo_toa_whip' ||
+                      e.kind === 'chuul_stalker' ||
+                      e.kind === 'skum_servitor' ||
+                      e.kind === 'abyssal_jelly' ||
+                      e.kind === 'sunken_angler'
+                    ? 'SECRET · THE BLACK LOCH'
+                    : e.kind === 'loch_sluice_pylon'
+                      ? 'BLACK LOCH RUNE SEAL'
+                      : e.kind === 'aboleth_spire' || e.kind === 'aboleth_mirage'
+                        ? "S'GOTHRA ABYSSAL CONSTRUCT"
+                        : e.kind === 'synapse_node'
+                          ? 'XYRATH SYNAPSE ANCHOR'
+                          : e.kind === 'guild_banner'
+                            ? 'GUILD OATH TOTEM'
+                            : e.kind === 'chest_mimic'
+                              ? 'SPECIAL · AMBUSH MIMIC'
+                              : e.minFloor >= 99
+                                ? 'BOSS CONSTRUCT'
+                                : `TIER ${roman[e.minFloor] ?? e.minFloor}+`;
     const bossMeta = e.isBoss && !isSecretBoss ? FLOOR_BOSSES[e.minFloor] : null;
     const secretBossSub =
       e.kind === 'boss_aldric'
         ? 'THE EYE-SLAYER · GRAND MASTER OF THE GUILD'
         : e.kind === 'boss_xyrath'
           ? 'ELDER BRAIN OF BLACK LOCH'
-          : null;
+          : e.kind === 'boss_aboleth'
+            ? 'SOVEREIGN OF THE BLACK LOCH · ABYSSAL ABOLETH'
+            : null;
     const traits = [e.flying ? 'FLYING' : 'GROUNDED', e.armored ? 'ARMORED' : ''].filter(Boolean).join(' · ');
     const stats = [
       { label: 'BASE HP', value: String(e.hp) },
@@ -2775,6 +2791,16 @@ export class OverlayUI {
       vortex_chain: 'TETHER',
       seraph: 'PILLAR',
       abyss_maw: 'BITE',
+      mimic_pupil: 'MIMIC',
+      blink_iris: 'WARP',
+      dice_eye: 'DICE',
+      symbiote_lash: 'GRAPPLE',
+      mirror_twin: 'TURRET',
+      blood_tax: 'PACT',
+      fractal_prism: 'FRACTAL',
+      psionic_inversion: 'FLIP',
+      clockwork_pendulum: 'SWING',
+      abyssal_ink: 'INK',
     };
 
     const slotButtons = p.slots
@@ -2792,7 +2818,15 @@ export class OverlayUI {
             : null;
         const delta = canFuseWithSelected ? undefined : swapDelta.get(i);
         const def = eq ? EYE_DEFINITIONS[eq.id] : null;
-        const shortName = def ? (def.id === 'enthrall' ? 'Enthrall' : def.name.split(' ')[0]) : '';
+        const shortName = def
+          ? def.id === 'enthrall'
+            ? 'Enthrall'
+            : def.id === 'mirror_twin'
+              ? 'Twin'
+              : def.id === 'fractal_prism'
+                ? 'Fractal'
+                : def.name.split(' ')[0]
+          : '';
         const borderCol = selected
           ? '#ffffff'
           : canFuseWithSelected

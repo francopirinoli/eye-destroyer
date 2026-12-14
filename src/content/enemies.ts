@@ -877,6 +877,124 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
     isBoss: true,
     minFloor: 99,
   },
+  // --- v6.0 PHASE 4: THE BLACK LOCH AQUATIC ENEMIES, RUNE SLUICE & ABOLETH BOSS ---
+  kuo_toa_whip: {
+    kind: 'kuo_toa_whip',
+    name: 'Kuo-Toa Whip',
+    role: 'ranged',
+    threatCost: 2.4,
+    hp: 26,
+    speed: 50,
+    radius: 10,
+    flying: false,
+    armored: false,
+    isBoss: false,
+    minFloor: 99,
+  },
+  chuul_stalker: {
+    kind: 'chuul_stalker',
+    name: 'Chuul Stalker',
+    role: 'heavy',
+    threatCost: 3.6,
+    hp: 46,
+    speed: 44,
+    radius: 13,
+    flying: false,
+    armored: true,
+    isBoss: false,
+    minFloor: 99,
+  },
+  skum_servitor: {
+    kind: 'skum_servitor',
+    name: 'Skum Servitor',
+    role: 'swarm',
+    threatCost: 1.6,
+    hp: 20,
+    speed: 68,
+    radius: 9,
+    flying: false,
+    armored: false,
+    isBoss: false,
+    minFloor: 99,
+  },
+  abyssal_jelly: {
+    kind: 'abyssal_jelly',
+    name: 'Abyssal Jelly',
+    role: 'weird',
+    threatCost: 2.2,
+    hp: 22,
+    speed: 40,
+    radius: 10,
+    flying: true,
+    armored: false,
+    isBoss: false,
+    minFloor: 99,
+  },
+  sunken_angler: {
+    kind: 'sunken_angler',
+    name: 'Sunken Angler',
+    role: 'skirmisher',
+    threatCost: 3.0,
+    hp: 34,
+    speed: 48,
+    radius: 12,
+    flying: true,
+    armored: false,
+    isBoss: false,
+    minFloor: 99,
+  },
+  loch_sluice_pylon: {
+    kind: 'loch_sluice_pylon',
+    name: 'Sunken Rune Sluice',
+    role: 'weird',
+    threatCost: 0,
+    hp: 240,
+    speed: 0,
+    radius: 15,
+    flying: false,
+    armored: false,
+    isBoss: false,
+    minFloor: 99,
+  },
+  aboleth_spire: {
+    kind: 'aboleth_spire',
+    name: 'Abyssal Tentacle Spire',
+    role: 'weird',
+    threatCost: 0,
+    hp: 95,
+    speed: 0,
+    radius: 12,
+    flying: false,
+    armored: false,
+    isBoss: false,
+    minFloor: 99,
+  },
+  aboleth_mirage: {
+    kind: 'aboleth_mirage',
+    name: 'Phantasmal Mirage',
+    role: 'weird',
+    threatCost: 0,
+    hp: 65,
+    speed: 35,
+    radius: 11,
+    flying: true,
+    armored: false,
+    isBoss: false,
+    minFloor: 99,
+  },
+  boss_aboleth: {
+    kind: 'boss_aboleth',
+    name: "S'GOTHRA, LOCH SOVEREIGN",
+    role: 'weird',
+    threatCost: 22,
+    hp: 4600,
+    speed: 46,
+    radius: 25,
+    flying: true,
+    armored: false,
+    isBoss: true,
+    minFloor: 99,
+  },
   // --- 6 ADVENTURING PARTY HERO MINIBOSS CLASSES (Lv. 1 -> Lv. 4 Scaling) ---
   hero_fighter: {
     kind: 'hero_fighter',
@@ -1011,7 +1129,10 @@ export function spawnEnemy(
     kind === 'star_node' ||
     kind === 'imperial_node' ||
     kind === 'synapse_node' ||
-    kind === 'guild_banner';
+    kind === 'guild_banner' ||
+    kind === 'loch_sluice_pylon' ||
+    kind === 'aboleth_spire' ||
+    kind === 'aboleth_mirage';
   const baseHpMult =
     arch.isBoss || isBossConstruct ? 1 : isHero ? HERO_HP_SCALE[flIdx] : FLOOR_HP_SCALE[flIdx];
   const baseSpdMult =
@@ -1076,7 +1197,8 @@ export function spawnEnemy(
       kind !== 'glacier_mammoth' &&
       kind !== 'gravity_monolith' &&
       kind !== 'abyssal_beholder_hulk' &&
-      kind !== 'boss_aldric',
+      kind !== 'boss_aldric' &&
+      kind !== 'chuul_stalker',
     stateTimer: 0.3 + rand() * 0.55,
     attackCooldown:
       (arch.isBoss

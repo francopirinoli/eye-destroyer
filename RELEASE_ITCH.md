@@ -1,6 +1,6 @@
-# EYE DESTROYER v5.0 — itch.io Release & Packaging Guide (Web, PC & Android)
+# EYE DESTROYER v6.0 — itch.io Release & Packaging Guide (Web, PC & Android)
 
-This guide covers building and shipping **Eye Destroyer v5.0** from this single TypeScript + Vite codebase to **itch.io** across all three target platforms:
+This guide covers building and shipping **Eye Destroyer v6.0 (*Abyss of the Black Loch*)** from this single TypeScript + Vite codebase to **itch.io** across all three target platforms:
 1. **HTML5 Browser Play** (zero install, playable directly on your itch.io page)
 2. **PC Desktop** (Windows `.exe`/`.zip` & Linux `AppImage`/`.tar.gz` via Electron)
 3. **Android APK** (phones, tablets & Android gaming handhelds via Capacitor)
@@ -12,7 +12,7 @@ This guide covers building and shipping **Eye Destroyer v5.0** from this single 
 Before packaging any platform:
 1. Run `npm run build` and confirm **0 TypeScript errors** (`tsc --noEmit && vite build`).
 2. Run `npm run preview`, open `http://localhost:4173/?test=audit`, and verify:
-   - **`PASSED: 249 | FAILED: 0 | BALANCE FLAGS: 0`**
+   - **`PASSED: 309 | FAILED: 0 | BALANCE FLAGS: 0`**
    - **0 console errors**
 3. Spot-check `?showcase=touch` at `844×390`, `?showcase=wheel`, `?showcase=codex`, and `?showcase=options_audio`.
 
@@ -29,15 +29,15 @@ Before packaging any platform:
 2. Zip the **contents** of `dist/` (so `index.html` sits at the root of the `.zip`, NOT inside a nested `dist/` folder):
    - **Windows PowerShell**:
      ```powershell
-     Compress-Archive -Path dist\* -DestinationPath release\eye-destroyer-v5.0-web.zip -Force
+     Compress-Archive -Path dist\* -DestinationPath release\eye-destroyer-v6.0-web.zip -Force
      ```
    - **macOS / Linux**:
      ```bash
-     mkdir -p release && (cd dist && zip -r ../release/eye-destroyer-v5.0-web.zip .)
+     mkdir -p release && (cd dist && zip -r ../release/eye-destroyer-v6.0-web.zip .)
      ```
 3. On your **itch.io Project Dashboard → Edit Game**:
    - **Kind of project**: `HTML`
-   - Upload `eye-destroyer-v5.0-web.zip` and check **"This file will be played in the browser"**.
+   - Upload `eye-destroyer-v6.0-web.zip` and check **"This file will be played in the browser"**.
    - **Embed options**:
      - Viewport dimensions: **`1280` × `720`** (native 16:9 scale of `640×360`)
      - Check **Fullscreen button**

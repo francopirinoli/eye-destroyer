@@ -32,6 +32,16 @@ export const BLACK_LOCH_EYE_LORE: Record<EyeId, string> = {
   vortex_chain: 'Binds foes with luminous spidersilk threads spun in House Xorlarrin’s looms.',
   seraph: 'A stolen relic of surface crusaders—repurposed with delicious irony by Beholder-kind.',
   abyss_maw: 'Grown from an aboleth’s pharyngeal tooth; snaps eagerly at anything within reach.',
+  mimic_pupil: 'Salvaged from a chest that bit back—it shamelessly copies whatever eye stares across the wheel.',
+  blink_iris: 'Folded from a sliver of displaced blink-dog hide steeped in Underdark rift-salt.',
+  dice_eye: 'Carved from an ivory dragon knuckle seized from Sly-Tooth Grisk’s back-room dice pit.',
+  symbiote_lash: 'An elastic abyssal filament dredged from the Black Loch’s deepest sunken shelf.',
+  mirror_twin: 'Polished from haunted lake-glass that remembers every place your stalks have blinked.',
+  blood_tax: 'Stamped in crimson wax by Vaelora herself—the heavier your pacts, the sharper its tithe.',
+  fractal_prism: 'Etched by mad Mind-Flayer geometers who saw infinite triangles behind closed eyelids.',
+  psionic_inversion: 'Pulse-gland of an Elder Brain’s sentinel—turning surface arrows back upon their masters.',
+  clockwork_pendulum: 'Balanced on a brass escapement looted from High Commander Aldric’s war-chronometer.',
+  abyssal_ink: 'Harvested from blind deep-loch cephalopods whose ink conducts lightning like brine.',
 };
 
 /** Black Loch & Hanging Spire lore for all 12 Central Eye Lenses. */

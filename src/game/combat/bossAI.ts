@@ -2343,4 +2343,271 @@ export function updateBossAI(
     }
     return;
   }
+
+  // =========================================================================
+  // SECRET BOSS C (v6.0): S'GOTHRA, SOVEREIGN OF THE BLACK LOCH (ABOLETH!)
+  // Phase-Gate I (65% HP): Abyssal Submersion + 3 Phantasmal Mirages (shatter to breach!)
+  // Phase-Gate II (30% HP): Maelstrom of the Spire + 3 Abyssal Tentacle Spires!
+  // Signature Attacks: Enslaving Tri-Eye Gaze, Tentacle Whip Slam, Maelstrom Surge, Mucus Volley!
+  // =========================================================================
+  if (b.kind === 'boss_aboleth') {
+    const cx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
+    const cy = ROOM_OFFSET_Y + ROOM_INNER_H / 2;
+    const hpRatio = b.hp / Math.max(1, b.maxHp);
+
+    // Phase-Gate I @ 65% HP: Abyssal Submersion + 3 Phantasmal Mirages!
+    if (hpRatio <= 0.65 && (bs.phaseGatesTriggered ?? 0) < 1) {
+      bs.phaseGatesTriggered = 1;
+      b.phase = 2;
+      bs.action = 'aboleth_submerge';
+      bs.actionTimer = 9.0;
+      bs.maxActionTimer = 9.0;
+      bs.guardKind = 'all';
+      bs.guardMitigation = 0.08;
+      bs.guardLabel = 'ABYSSAL SUBMERSION';
+      bs.guardColor = '#4af5d8';
+      ctx.sound.playBossIntro();
+      ctx.shake = Math.max(ctx.shake, 7.5);
+      ctx.particles.spawnShockwave(b.x, b.y, 115, '#4af5d8', 0.45);
+      ctx.particles.spawnText(b.x, b.y - 36, 'ABYSSAL SUBMERSION! SHATTER MIRAGES!', '#4af5d8', 1.5);
+      for (let m = 0; m < 3; m++) {
+        const a = (m / 3) * Math.PI * 2;
+        const mx = clamp(cx + Math.cos(a) * 92, ROOM_OFFSET_X + 34, ROOM_OFFSET_X + ROOM_INNER_W - 34);
+        const my = clamp(cy + Math.sin(a) * 64, ROOM_OFFSET_Y + 34, ROOM_OFFSET_Y + ROOM_INNER_H - 34);
+        const mirage = spawnEnemy('aboleth_mirage', mx, my, b.floorLevel, 'none', ctx.rng, hard);
+        mirage.orbitAngle = a;
+        mirage.spawnTimer = 0.4;
+        ctx.room.enemies.push(mirage);
+        ctx.particles.spawnShockwave(mx, my, 32, '#ff4769', 0.28);
+      }
+      return;
+    }
+
+    // Phase-Gate II @ 30% HP: Maelstrom of the Spire + 3 Abyssal Tentacle Spires!
+    if (hpRatio <= 0.3 && (bs.phaseGatesTriggered ?? 0) < 2) {
+      bs.phaseGatesTriggered = 2;
+      b.phase = 3;
+      bs.action = 'aboleth_maelstrom';
+      bs.actionTimer = 10.0;
+      bs.maxActionTimer = 10.0;
+      bs.laserAngle = toPlayerAng;
+      bs.subTick = 0;
+      bs.guardKind = 'all';
+      bs.guardMitigation = 0.1;
+      bs.guardLabel = 'MAELSTROM WARD';
+      bs.guardColor = '#78ffe0';
+      ctx.sound.playBossIntro();
+      ctx.shake = Math.max(ctx.shake, 8.5);
+      ctx.particles.spawnShockwave(b.x, b.y, 130, '#78ffe0', 0.5);
+      ctx.particles.spawnText(b.x, b.y - 38, 'MAELSTROM OF THE SPIRE! SHATTER SPIRES!', '#78ffe0', 1.6);
+      const spireSpots: [number, number][] = [
+        [cx - 120, cy - 52],
+        [cx + 120, cy - 52],
+        [cx, cy + 68],
+      ];
+      for (const [sx, sy] of spireSpots) {
+        const sp = spawnEnemy('aboleth_spire', sx, sy, b.floorLevel, 'none', ctx.rng, hard);
+        sp.spawnTimer = 0.45;
+        ctx.room.enemies.push(sp);
+        ctx.particles.spawnShockwave(sx, sy, 36, '#3ee8c8', 0.3);
+      }
+      return;
+    }
+
+    // Active Phase-Gate I State: Abyssal Submersion (waits until all Mirages shatter or timer expires)
+    if (bs.action === 'aboleth_submerge') {
+      bs.actionTimer -= dt;
+      const liveMirages = ctx.room.enemies.filter((e) => e.kind === 'aboleth_mirage' && e.hp > 0);
+      const swirlX = cx + Math.cos(b.animTimer * 1.1) * 32;
+      const swirlY = cy + Math.sin(b.animTimer * 1.4) * 20;
+      b.vx += ((swirlX - b.x) * 2.5 - b.vx) * Math.min(1, dt * 4);
+      b.vy += ((swirlY - b.y) * 2.5 - b.vy) * Math.min(1, dt * 4);
+      if (liveMirages.length === 0 || bs.actionTimer <= 0) {
+        bs.action = 'idle';
+        bs.guardKind = 'none';
+        bs.guardLabel = undefined;
+        b.attackCooldown = 1.25;
+      }
+      return;
+    }
+
+    // Active Phase-Gate II / Maelstrom State: Gentle Vortex Pull + Counter-Rotating Abyssal Currents!
+    if (bs.action === 'aboleth_maelstrom') {
+      bs.actionTimer -= dt;
+      bs.subTick += dt;
+      b.vx += ((cx - b.x) * 2.8 - b.vx) * Math.min(1, dt * 4);
+      b.vy += ((cy - b.y) * 2.8 - b.vy) * Math.min(1, dt * 4);
+      const liveSpires = ctx.room.enemies.filter((e) => e.kind === 'aboleth_spire' && e.hp > 0);
+      if (liveSpires.length > 0 && (bs.vulnerableTimer ?? 0) <= 0) {
+        bs.guardKind = 'all';
+        bs.guardMitigation = 0.1;
+        bs.guardLabel = 'MAELSTROM WARD';
+        bs.guardColor = '#78ffe0';
+      } else {
+        bs.guardKind = 'none';
+        bs.guardLabel = undefined;
+      }
+      // Gentle vortex pull toward center (always escapable by moving/dashing!)
+      const pullAng = angleBetween(ctx.player.x, ctx.player.y, b.x, b.y);
+      ctx.player.vx += Math.cos(pullAng) * 118 * dt * 2.0;
+      ctx.player.vy += Math.sin(pullAng) * 118 * dt * 2.0;
+
+      const tickRate = b.phase >= 3 ? 0.2 : 0.25;
+      if (bs.subTick >= tickRate) {
+        bs.subTick = 0;
+        bs.laserAngle += 0.36;
+        const arms = b.phase >= 3 ? 4 : 3;
+        for (let k = 0; k < arms; k++) {
+          const a = bs.laserAngle + (k / arms) * Math.PI * 2;
+          fireEnemyBolt(ctx, b.x, b.y, a, 124, k % 2 === 0 ? '#4af5d8' : '#ff4769', '#ffffff', 3.9);
+        }
+      }
+      if (bs.actionTimer <= 0 || (b.phase >= 3 && liveSpires.length === 0)) {
+        bs.action = 'idle';
+        if (liveSpires.length === 0) {
+          bs.guardKind = 'none';
+          bs.guardLabel = undefined;
+        }
+        b.attackCooldown = 1.2;
+      }
+      return;
+    }
+
+    // Active Attack 1: Enslaving Tri-Eye Gaze (Telegraph -> 3 Fanning Crimson Psionic Beams!)
+    if (bs.action === 'aboleth_gaze_telegraph') {
+      b.vx *= 0.85;
+      b.vy *= 0.85;
+      bs.actionTimer -= dt;
+      if (bs.actionTimer <= 0) {
+        bs.action = 'aboleth_gaze_fire';
+        bs.actionTimer = b.phase >= 2 ? 1.55 : 1.3;
+        bs.maxActionTimer = bs.actionTimer;
+        ctx.sound.playCentralEye();
+        ctx.shake = Math.max(ctx.shake, 4.5);
+      }
+      return;
+    }
+
+    if (bs.action === 'aboleth_gaze_fire') {
+      b.vx *= 0.86;
+      b.vy *= 0.86;
+      bs.actionTimer -= dt;
+      const sweepRate = (b.phase >= 3 ? 0.72 : b.phase >= 2 ? 0.6 : 0.48) * bs.laserSweepDir;
+      bs.laserAngle += sweepRate * dt;
+      const spread = 0.56; // Generous dashable corridors between the 3 vertical eye rays!
+      for (const idx of [-1, 0, 1]) {
+        const a = bs.laserAngle + idx * spread;
+        const end = raycastBeam(ctx, b.x, b.y - 4 + idx * 5, a, 320, false);
+        ctx.beams.push({
+          x1: b.x,
+          y1: b.y - 4 + idx * 5,
+          x2: end.x,
+          y2: end.y,
+          color: idx === 0 ? '#ff4769' : '#4af5d8',
+          coreColor: '#ffffff',
+          width: idx === 0 ? 6.5 : 4.8,
+          life: 0.06,
+          maxLife: 0.06,
+          hostile: true,
+        });
+        const seg = pointToSegmentDistSq(ctx.player.x, ctx.player.y, b.x, b.y - 4 + idx * 5, end.x, end.y);
+        if (seg.distSq <= (ctx.player.radius + 4) * (ctx.player.radius + 4)) {
+          hitPlayer(ctx, 1);
+        }
+      }
+      if (bs.actionTimer <= 0) {
+        bs.action = 'idle';
+        b.attackCooldown = 1.25;
+      }
+      return;
+    }
+
+    // Active Attack 2: Tentacle Whip Slam (8-orb sweeping brine wave + mucus pools!)
+    if (bs.action === 'aboleth_whip_slam') {
+      bs.actionTimer -= dt;
+      b.vx *= 0.82;
+      b.vy *= 0.82;
+      if (bs.actionTimer <= 0) {
+        ctx.sound.playHit(true);
+        ctx.shake = Math.max(ctx.shake, 5.5);
+        ctx.particles.spawnShockwave(b.x, b.y, 78, '#4af5d8', 0.34);
+        const count = b.phase >= 2 ? 9 : 7;
+        for (let k = 0; k < count; k++) {
+          const off = (k - (count - 1) / 2) * 0.21;
+          fireEnemyBolt(ctx, b.x, b.y, toPlayerAng + off, 152, k % 2 === 0 ? '#4af5d8' : '#78ffe0', '#ffffff', 4.2);
+        }
+        // Splash 2 mucus brine pools flanking the player!
+        for (const side of [-1, 1]) {
+          const px = clamp(ctx.player.x + Math.cos(toPlayerAng + side * 0.8) * 58, ROOM_OFFSET_X + 28, ROOM_OFFSET_X + ROOM_INNER_W - 28);
+          const py = clamp(ctx.player.y + Math.sin(toPlayerAng + side * 0.8) * 58, ROOM_OFFSET_Y + 28, ROOM_OFFSET_Y + ROOM_INNER_H - 28);
+          ctx.pools.push({
+            x: px,
+            y: py,
+            radius: 24,
+            kind: 'slime',
+            life: 4.5,
+            maxLife: 4.5,
+            damagePerSec: 1,
+            fromPlayer: false,
+            tickTimer: 0.35,
+          });
+        }
+        bs.action = 'idle';
+        b.attackCooldown = 1.2;
+      }
+      return;
+    }
+
+    // Serpentine aquatic figure-8 glide across the submerged Spire Island!
+    const figX = cx + Math.sin(b.animTimer * 0.85) * 96;
+    const figY = cy + Math.sin(b.animTimer * 1.7) * 44;
+    b.vx += ((figX - b.x) * 1.8 - b.vx) * Math.min(1, dt * 3.2);
+    b.vy += ((figY - b.y) * 1.8 - b.vy) * Math.min(1, dt * 3.2);
+
+    if (b.attackCooldown <= 0) {
+      const mod = b.phase >= 2 ? 4 : 3;
+      const step = bs.patternIndex % mod;
+      bs.patternIndex++;
+      if (step === 0) {
+        bs.action = 'aboleth_gaze_telegraph';
+        bs.actionTimer = 0.78;
+        bs.maxActionTimer = 0.78;
+        bs.laserSweepDir = bs.patternIndex % 2 === 0 ? 1 : -1;
+        bs.laserAngle = toPlayerAng - bs.laserSweepDir * 0.38;
+        ctx.sound.playBossTelegraph('laser');
+        ctx.particles.spawnText(b.x, b.y - 36, 'ENSLAVING TRI-EYE GAZE!', '#ff4769', 0.95);
+      } else if (step === 1) {
+        bs.action = 'aboleth_whip_slam';
+        bs.actionTimer = 0.56;
+        bs.maxActionTimer = 0.56;
+        ctx.sound.playBossTelegraph('slam');
+        ctx.particles.spawnText(b.x, b.y - 36, 'TENTACLE WHIP SLAM!', '#4af5d8', 0.9);
+      } else if (step === 2) {
+        // Tidal Mucus Ring + spawn 1 Skum Servitor if < 2 live!
+        const liveSkum = ctx.room.enemies.filter((e) => e.kind === 'skum_servitor' && e.hp > 0).length;
+        if (liveSkum < 2) {
+          const sx = clamp(b.x + (ctx.rng.chance(0.5) ? -86 : 86), ROOM_OFFSET_X + 34, ROOM_OFFSET_X + ROOM_INNER_W - 34);
+          const sy = clamp(b.y + ctx.rng.range(-44, 44), ROOM_OFFSET_Y + 34, ROOM_OFFSET_Y + ROOM_INNER_H - 34);
+          const sk = spawnEnemy('skum_servitor', sx, sy, b.floorLevel, 'none', ctx.rng, hard);
+          sk.spawnTimer = 0.5;
+          ctx.room.enemies.push(sk);
+          ctx.particles.spawnShockwave(sx, sy, 28, '#4af5d8', 0.25);
+        }
+        const ring = b.phase >= 2 ? 12 : 10;
+        for (let k = 0; k < ring; k++) {
+          fireEnemyBolt(ctx, b.x, b.y, (k / ring) * Math.PI * 2 + b.animTimer * 0.4, 134, k % 2 === 0 ? '#4af5d8' : '#ff4769', '#ffffff', 4.0);
+        }
+        b.attackCooldown = 1.25;
+      } else {
+        bs.action = 'aboleth_maelstrom';
+        bs.actionTimer = 2.4;
+        bs.maxActionTimer = 2.4;
+        bs.subTick = 0;
+        bs.laserAngle = toPlayerAng;
+        ctx.sound.playBossTelegraph('charge');
+        ctx.particles.spawnText(b.x, b.y - 36, 'ABYSSAL MAELSTROM!', '#78ffe0', 0.95);
+      }
+    }
+    return;
+  }
 }
