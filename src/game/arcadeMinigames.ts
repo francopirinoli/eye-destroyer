@@ -849,8 +849,8 @@ export function startArcadeMinigame(
         }
       }
 
-      const survivedTickets = Math.floor(elapsed);
-      const curTickets = Math.min(28, survivedTickets + pipsCollected * 2 + (timeLeft <= 0 && hp > 0 ? 4 : 0));
+      const survivedTickets = Math.floor(elapsed * 0.85);
+      const curTickets = Math.min(20, survivedTickets + Math.floor(pipsCollected * 1.5) + (timeLeft <= 0 && hp > 0 ? 3 : 0));
       callbacks.onHudUpdate({
         timerText: `${timeLeft.toFixed(1)}s`,
         scoreText: `HP ${hp}/3 | PIPS ${pipsCollected}`,
@@ -904,22 +904,22 @@ export function startArcadeMinigame(
       const cy = r.y + r.h / 2;
       if (h.kind === 'mimic') {
         score += 100;
-        tickets = Math.min(30, tickets + 2);
+        tickets = Math.min(20, tickets + 1);
         h.kind = 'none';
         h.flash = 0.22;
         h.flashCol = '#ffe066';
         safeSound(() => sound.playPickup(false));
         addBurst(cx, cy, 8, '#ffe066', 65);
-        addPopup(cx, cy - 8, '+2 TIX!', '#ffe066');
+        addPopup(cx, cy - 8, '+1 TIX!', '#ffe066');
       } else if (h.kind === 'gilded') {
         score += 250;
-        tickets = Math.min(30, tickets + 4);
+        tickets = Math.min(20, tickets + 3);
         h.kind = 'none';
         h.flash = 0.26;
         h.flashCol = '#6ef0d4';
         safeSound(() => sound.playPickup(true));
         addBurst(cx, cy, 12, '#6ef0d4', 80);
-        addPopup(cx, cy - 8, '+4 ROYAL!', '#6ef0d4');
+        addPopup(cx, cy - 8, '+3 ROYAL!', '#6ef0d4');
       } else if (h.kind === 'gnome') {
         score = Math.max(0, score - 120);
         tickets = Math.max(0, tickets - 2);
@@ -1058,12 +1058,12 @@ export function startArcadeMinigame(
     }
 
     const loot: LootNode[] = [
-      { x: 42, y: 74, vx: 38, r: 9, tickets: 6, kind: 'ruby', label: '6T', taken: false },
-      { x: 168, y: 78, vx: -42, r: 9, tickets: 6, kind: 'gem', label: '6T', taken: false },
-      { x: 96, y: 106, vx: 52, r: 10, tickets: 9, kind: 'gold', label: '9T', taken: false },
-      { x: 198, y: 110, vx: -30, r: 9, tickets: 2, kind: 'boot', label: '2T', taken: false },
-      { x: 64, y: 136, vx: 62, r: 11, tickets: 12, kind: 'relic', label: '12T', taken: false },
-      { x: 174, y: 138, vx: -56, r: 10, tickets: 10, kind: 'crown', label: '10T', taken: false },
+      { x: 42, y: 74, vx: 42, r: 9, tickets: 4, kind: 'ruby', label: '4T', taken: false },
+      { x: 168, y: 78, vx: -46, r: 9, tickets: 4, kind: 'gem', label: '4T', taken: false },
+      { x: 96, y: 106, vx: 56, r: 10, tickets: 6, kind: 'gold', label: '6T', taken: false },
+      { x: 198, y: 110, vx: -34, r: 9, tickets: 1, kind: 'boot', label: '1T', taken: false },
+      { x: 64, y: 136, vx: 66, r: 11, tickets: 8, kind: 'relic', label: '8T', taken: false },
+      { x: 174, y: 138, vx: -60, r: 10, tickets: 7, kind: 'crown', label: '7T', taken: false },
     ];
 
     onActionPress = () => {
@@ -1399,7 +1399,7 @@ export function startArcadeMinigame(
       updateAndDrawFx(dt);
 
       if (aliveCount === 0) {
-        tickets = Math.min(30, tickets + 6);
+        tickets = Math.min(20, Math.round(tickets * 0.72) + 4);
         score += 1000;
         finishGame({
           gameId,
@@ -1409,12 +1409,13 @@ export function startArcadeMinigame(
           summary: `ALL 24 BRICKS SHATTERED! +${tickets} TIX`,
         });
       } else if (timeLeft <= 0) {
+        const finalTix = Math.min(20, Math.round(tickets * 0.72));
         finishGame({
           gameId,
-          ticketsEarned: tickets,
+          ticketsEarned: finalTix,
           score,
-          won: tickets >= 10,
-          summary: `SHATTERED ${24 - aliveCount}/24 BRICKS - ${tickets} TIX`,
+          won: finalTix >= 10,
+          summary: `SHATTERED ${24 - aliveCount}/24 BRICKS - ${finalTix} TIX`,
         });
       }
     }, renderScene);
@@ -1432,7 +1433,7 @@ export function startArcadeMinigame(
       { x: 24, y: 88, w: 90, h: 54, col: '#ffd54f', lit: '#fff8cc', label: '3 CROWN' },
       { x: 126, y: 88, w: 90, h: 54, col: '#ff596c', lit: '#ffd4dc', label: '4 BLOOD' },
     ];
-    const roundRewards = [4, 5, 6, 8, 10];
+    const roundRewards = [2, 3, 4, 5, 6];
     let round = 0;
     let seq: number[] = [];
     let phase: 'show' | 'input' | 'pause' = 'show';
@@ -1702,7 +1703,7 @@ export function startArcadeMinigame(
         gapsCleared++;
         safeSound(() => sound.playPickup(false));
         addBurst(56, pyPos, 7, '#ffe066', 55);
-        addPopup(56, pyPos - 12, '+3 TIX!', '#ffe066');
+        addPopup(56, pyPos - 12, '+2 TIX!', '#ffe066');
       }
       if (Math.abs(pp.x - 56) < 12 && Math.abs(pyPos - pp.gapY) > pp.gapH / 2 - 5) {
         crashed = true;
@@ -1710,7 +1711,7 @@ export function startArcadeMinigame(
       if (pp.x < -24) pipes.splice(i, 1);
     }
 
-    const tickets = Math.min(32, gapsCleared * 3 + (timeLeft <= 0 && !crashed ? 6 : 0));
+    const tickets = Math.min(20, gapsCleared * 2 + (timeLeft <= 0 && !crashed ? 4 : 0));
     callbacks.onHudUpdate({
       timerText: `${timeLeft.toFixed(1)}s`,
       scoreText: `GAPS ${gapsCleared}`,

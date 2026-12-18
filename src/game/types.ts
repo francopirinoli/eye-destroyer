@@ -196,6 +196,13 @@ export type FloorCurse = 'none' | 'blindfolded' | 'black_tide' | 'powder_kegs';
 
 export type SecretFloorId = 'guildhall' | 'mindflayer_deep' | 'black_loch';
 
+/** Tracks which Secret Branch Floors have already been visited this run so each is strictly once-per-run. */
+export interface SecretFloorEligibility {
+  visitedGuildhall?: boolean;
+  visitedMindflayer?: boolean;
+  visitedBlackLoch?: boolean;
+}
+
 export type ArcadeGameId =
   | 'beholder_dodge'
   | 'mimic_smash'
@@ -258,6 +265,8 @@ export interface AltarMachine {
   /** Donation Coffer Isaac-style per-floor jam state */
   jammed?: boolean;
   depositsThisFloor?: number;
+  /** v6.1 Sunken Arcade Ticket Vendor remaining stock per prize ID for this Arcade visit */
+  prizeStock?: Record<string, number>;
 }
 
 export interface ArenaChallengeState {
@@ -681,6 +690,8 @@ export interface Projectile {
   starMine?: boolean; // Depth VII Starlight Moth delayed 4-way star-dust mine
   chromaticEffect?: 'burn' | 'chill' | 'bleed' | 'hex';
   hitBombIds?: Set<number>; // Prevents a single piercing bolt from nudging the same live bomb every frame
+  /** v6.1 Multi-hit / splinter / rapid-beam status proc coefficient (default 1.0) */
+  procCoeff?: number;
 }
 
 export interface BeamEffect {
@@ -826,6 +837,8 @@ export interface BossState {
   // v5.0 Phase 2 Universal Phase-Gate Invulnerability & Punish Window Cap
   phaseShiftTimer?: number;
   phaseGatesTriggered?: number;
+  /** v6.1 Separate phase-transition counter for S'gothra so universal phase-gates never swallow Mirage/Maelstrom phases */
+  abolethPhaseTriggered?: number;
   invulnTimer?: number;
   vulnDamageTaken?: number;
 }
@@ -997,6 +1010,8 @@ export interface Enemy {
   petrifyStacks?: number; // Diminishing returns counter for repeated Calcification
   charmedTimer: number;
   charmImmunityTimer?: number; // Post-Charm immunity window
+  blinkIcd?: number; // v6.1 Per-target Blinkfold Iris forced-teleport ICD
+  bossChillIcd?: number; // v6.1 Brief boss chill refresh ICD
   nullifiedTimer: number;
   blindTimer: number;
   armorMeltTimer: number;
@@ -1008,6 +1023,7 @@ export interface Enemy {
   hexTier: number;
   stasisTimer: number;
   stasisAmp: boolean;
+  stasisTier?: number; // v6.1 Scales Stasis Field slow strength by Tier I/II/III
   hasteTimer: number;
   // v2.0 Eye Status Effects (Gilded, Brood Parasite, Soul Tether)
   gildedTimer?: number;
@@ -1079,6 +1095,8 @@ export interface Pickup {
   price?: number; // If inside shop
   despawnTimer?: number; // Flashing scattered coins (Mimic-Maw spill)
   pickupDelay?: number; // Brief scatter grace before magnetic recovery
+  /** v6.1 Tagged true on items created by Rune of Duplication so loot can never be chain-cloned */
+  alreadyCloned?: boolean;
 }
 
 export interface Pedestal {
@@ -1134,6 +1152,8 @@ export interface RoomChest {
   isMimic: boolean;
   tier: 'iron' | 'gilded';
   tellPhase: number;
+  /** v6.1 Tagged true on chests created by Rune of Duplication so chests can never be chain-cloned */
+  alreadyCloned?: boolean;
 }
 
 export interface RoomData {

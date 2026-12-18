@@ -168,6 +168,7 @@ export function createInitialPlayer(variantId: BeholderVariantId = 'oculus'): Pl
     runPartiesSlain: 0,
     visitedGuildhall: false,
     visitedMindflayer: false,
+    visitedBlackLoch: false,
     illithidShotCounter: 0,
     quarterFrenzyTimer: 0,
     highscoreStacks: 0,
@@ -318,6 +319,11 @@ export function getEffectiveDamageMult(player: PlayerState): number {
   }
   if (player.stats.vaultLordSignet && player.teeth > 0) {
     mult *= 1 + Math.min(0.36, Math.floor(player.teeth / 10) * 0.02);
+  }
+  // v6.1 Late-game multiplicative compression: 1:1 scaling up to 2.40x, smooth diminishing returns above 2.40x
+  // so stacking 5-6 damage relics still feels rewarding without turning late-game bosses into 2-second pinatas.
+  if (mult > 2.4) {
+    mult = 2.4 + Math.pow(mult - 2.4, 0.78);
   }
   return mult;
 }

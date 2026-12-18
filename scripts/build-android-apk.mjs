@@ -149,7 +149,7 @@ if (!fs.existsSync(sourceApk)) {
 }
 
 fs.mkdirSync(RELEASE_DIR, { recursive: true });
-const outApk = path.join(RELEASE_DIR, 'eye-destroyer-v6.0-android.apk');
+const outApk = path.join(RELEASE_DIR, 'eye-destroyer-v6.1-android.apk');
 fs.copyFileSync(sourceApk, outApk);
 const mb = (fs.statSync(outApk).size / (1024 * 1024)).toFixed(2);
 console.log(`\n[SUCCESS] Built ${path.relative(ROOT, outApk)} (${mb} MB)!`);

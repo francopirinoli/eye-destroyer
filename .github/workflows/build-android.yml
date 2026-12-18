@@ -59,12 +59,12 @@ jobs:
       - name: Stage APK artifact
         run: |
           mkdir -p release
-          cp android/app/build/outputs/apk/debug/app-debug.apk release/eye-destroyer-v6.0-android.apk
-          ls -lh release/eye-destroyer-v6.0-android.apk
+          cp android/app/build/outputs/apk/debug/app-debug.apk release/eye-destroyer-v6.1-android.apk
+          ls -lh release/eye-destroyer-v6.1-android.apk
 
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: eye-destroyer-v6.0-android-apk
-          path: release/eye-destroyer-v6.0-android.apk
+          name: eye-destroyer-v6.1-android-apk
+          path: release/eye-destroyer-v6.1-android.apk
           retention-days: 30

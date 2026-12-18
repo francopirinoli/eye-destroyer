@@ -1,4 +1,4 @@
-import { CENTRAL_LENSES, EYE_DEFINITIONS } from '../../content/eyes';
+import { CENTRAL_LENSES, EYE_DEFINITIONS, getEyeStatusProcChance } from '../../content/eyes';
 import { angleBetween, angleDiff, clamp, dist, pointToSegmentDistSq, wrapAngle } from '../../engine/math';
 import {
   getEffectiveDamageMult,
@@ -220,9 +220,11 @@ function fireEyeFromSlotInner(
       if (e.hp <= 0) continue;
       const seg = pointToSegmentDistSq(e.x, e.y, tipX, tipY, endPos.x, endPos.y);
       if (seg.distSq <= (e.radius + width + 2) * (e.radius + width + 2)) {
-        damageEnemy(ctx, e, dmg, def.color, aimAngle, 22, 'cinder');
-        e.igniteTimer = Math.max(e.igniteTimer, 3.0);
-        e.igniteDps = Math.max(e.igniteDps, 6 * tierDmgScale * dmgMult);
+        damageEnemy(ctx, e, dmg, def.color, aimAngle, 22, 'cinder', tier, false, 0.35);
+        if (ctx.rng.chance(getEyeStatusProcChance('cinder', tier))) {
+          e.igniteTimer = Math.max(e.igniteTimer, 3.0);
+          e.igniteDps = Math.max(e.igniteDps, 6 * tierDmgScale * dmgMult);
+        }
 
         // Synergy: Thermal Shock (Fire + Chill -> Steam Burst!)
         if (hasSynergy(ctx.player, 'thermal_shock') && e.chillTimer > 0) {
@@ -655,6 +657,7 @@ function fireEyeFromSlotInner(
         28,
       );
       pr.radius = 3.2;
+      pr.procCoeff = 0.35;
     }
     return;
   }
@@ -1240,7 +1243,7 @@ function fireEyeFromSlotInner(
       if (e.hp <= 0 || e.submergeTimer > 0) continue;
       if (dist(tx, ty, e.x, e.y) <= pillarR + e.radius) {
         damageEnemy(ctx, e, smiteDmg, eclipse ? '#d996ff' : '#fff099', angleBetween(tx, ty, e.x, e.y), 35, 'seraph', tier);
-        if (tier >= 2) {
+        if (tier >= 2 && ctx.rng.chance(getEyeStatusProcChance('seraph', tier))) {
           e.armorMeltTimer = Math.max(e.armorMeltTimer, 3.0);
           e.blindTimer = Math.max(e.blindTimer, 2.5);
           e.shieldActive = false;

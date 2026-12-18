@@ -2450,7 +2450,11 @@ class EyeDestroyerGame {
       this.player.boneArmor = Math.min(6, this.player.boneArmor + 1);
     }
     progression.recordEvent({ type: 'floor_reached', floor: nextLevel, variantId: this.player.variantId });
-    this.floor = generateFloor(nextLevel, this.rng, this.lootPool, this.hardMode);
+    this.floor = generateFloor(nextLevel, this.rng, this.lootPool, this.hardMode, {
+      visitedGuildhall: this.player.visitedGuildhall,
+      visitedMindflayer: this.player.visitedMindflayer,
+      visitedBlackLoch: this.player.visitedBlackLoch,
+    });
     this.currentRoom = this.floor.rooms.get(roomKey(this.floor.currentGx, this.floor.currentGy))!;
     this.pactRoom = null;
     this.inPactRoom = false;
@@ -2877,7 +2881,7 @@ class EyeDestroyerGame {
         );
       },
       onOpenFortuneWheel: (machine) => {
-        const cost = machine.costTeeth ?? 18;
+        const cost = machine.costTeeth ?? 22;
         if (this.player.teeth < cost) return;
         this.player.teeth -= cost;
         machine.usesLeft = Math.max(0, machine.usesLeft - 1);
@@ -2898,7 +2902,7 @@ class EyeDestroyerGame {
         );
       },
       onOpenArcadeCabinet: (machine) => {
-        const cost = machine.costTeeth ?? 8;
+        const cost = machine.costTeeth ?? 10;
         if (machine.usesLeft <= 0 || this.player.teeth < cost || !machine.cabinetGame) return;
         this.player.teeth -= cost;
         machine.usesLeft = Math.max(0, machine.usesLeft - 1);
@@ -2945,6 +2949,7 @@ class EyeDestroyerGame {
             return res;
           },
           () => this.autosaveRun(),
+          machine,
         );
       },
       onOpenDonationCoffer: (machine) => {

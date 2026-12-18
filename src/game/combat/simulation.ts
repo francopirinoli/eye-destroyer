@@ -1,4 +1,5 @@
 import { ENEMY_ARCHETYPES } from '../../content/enemies';
+import { getEyeStatusProcChance } from '../../content/eyes';
 import { angleBetween, clamp, dist, pointToSegmentDistSq, resolveCircleRect } from '../../engine/math';
 import { getEffectiveDamageMult, getSynergyPower, getWarpSigilPairs, hasSynergy } from '../beholder';
 import { makePickup } from '../dungeon';
@@ -1178,10 +1179,10 @@ function updateProjectiles(ctx: CombatContext, dt: number, chronoActive: boolean
             ctx.player.frenzyTimer = Math.max(ctx.player.frenzyTimer ?? 0, 2.4);
           }
 
-          damageEnemy(ctx, e, hitDmg, pr.color, hitAng, pr.knockback, pr.eyeId, pr.tier ?? 1);
+          damageEnemy(ctx, e, hitDmg, pr.color, hitAng, pr.knockback, pr.eyeId, pr.tier ?? 1, false, pr.procCoeff ?? 1);
 
           // Chromatic Aberration Relic: every 4th shot applies cycling Burn / Chill / Bleed / Hex!
-          if (pr.chromaticEffect && e.hp > 0) {
+          if (pr.chromaticEffect && e.hp > 0 && ctx.rng.chance(pr.procCoeff ?? 1)) {
             if (pr.chromaticEffect === 'burn') {
               e.igniteTimer = Math.max(e.igniteTimer, 3.0);
               e.igniteDps = Math.max(e.igniteDps, 6 * getEffectiveDamageMult(ctx.player));
@@ -1201,21 +1202,28 @@ function updateProjectiles(ctx: CombatContext, dt: number, chronoActive: boolean
           }
 
           if (pr.eyeId === 'midas') {
-            e.gildedTimer = Math.max(e.gildedTimer ?? 0, 4.8);
+            const mTier = pr.tier ?? 1;
+            if (ctx.rng.chance(getEyeStatusProcChance('midas', mTier, pr.procCoeff ?? 1))) {
+              e.gildedTimer = Math.max(e.gildedTimer ?? 0, 4.8);
+            }
           } else if (pr.eyeId === 'sovereign' && hasSynergy(ctx.player, 'royal_ransom')) {
-            e.gildedTimer = Math.max(e.gildedTimer ?? 0, 4.5);
+            if (ctx.rng.chance(getEyeStatusProcChance('midas', pr.tier ?? 1, pr.procCoeff ?? 1))) {
+              e.gildedTimer = Math.max(e.gildedTimer ?? 0, 4.5);
+            }
           } else if (pr.eyeId === 'parasite') {
             const pTier = pr.tier ?? 1;
-            e.parasiteTimer = Math.max(e.parasiteTimer ?? 0, 4.2);
-            e.parasiteStacks = Math.min(3, (e.parasiteStacks ?? 0) + 1);
-            e.parasiteTier = Math.max(e.parasiteTier ?? 1, pTier);
-            e.parasiteDps = Math.max(
-              e.parasiteDps ?? 0,
-              (pTier >= 2 ? 12.5 : 9.0) * getEffectiveDamageMult(ctx.player),
-            );
+            if (ctx.rng.chance(getEyeStatusProcChance('parasite', pTier, pr.procCoeff ?? 1))) {
+              e.parasiteTimer = Math.max(e.parasiteTimer ?? 0, 4.2);
+              e.parasiteStacks = Math.min(3, (e.parasiteStacks ?? 0) + 1);
+              e.parasiteTier = Math.max(e.parasiteTier ?? 1, pTier);
+              e.parasiteDps = Math.max(
+                e.parasiteDps ?? 0,
+                (pTier >= 2 ? 12.5 : 9.0) * getEffectiveDamageMult(ctx.player),
+              );
+            }
           } else if (pr.eyeId === 'quasar') {
             const qTier = pr.tier ?? 1;
-            if (qTier >= 2) {
+            if (qTier >= 2 && ctx.rng.chance(qTier >= 3 ? 0.7 : 0.45)) {
               e.igniteTimer = Math.max(e.igniteTimer, 2.8);
               e.igniteDps = Math.max(e.igniteDps, 6.5 * getEffectiveDamageMult(ctx.player));
             }
@@ -1371,17 +1379,30 @@ function updateProjectiles(ctx: CombatContext, dt: number, chronoActive: boolean
               }
             }
           } else if (pr.eyeId === 'nova') {
-            if (hasSynergy(ctx.player, 'solar_inferno')) {
+            const nTier = pr.tier ?? 1;
+            if (hasSynergy(ctx.player, 'solar_inferno') && ctx.rng.chance(getEyeStatusProcChance('cinder', nTier))) {
               e.igniteTimer = Math.max(e.igniteTimer, 3.0);
               e.igniteDps = Math.max(e.igniteDps, 6.5 * getSynergyPower(ctx.player) * getEffectiveDamageMult(ctx.player));
             }
-            if (hasSynergy(ctx.player, 'hypnotic_corona') && !e.isBoss && (e.ccImmunityTimer ?? 0) <= 0) {
-              e.charmedTimer = Math.max(e.charmedTimer, 3.6);
+            // v6.1 Fix: hypnotic_corona enforces charmImmunityTimer, blocks Heroes/Bosses, and scales proc % by tier!
+            const hypChance = nTier >= 3 ? 0.52 : nTier >= 2 ? 0.38 : 0.25;
+            if (
+              hasSynergy(ctx.player, 'hypnotic_corona') &&
+              !e.isBoss &&
+              !e.isHero &&
+              (e.charmImmunityTimer ?? 0) <= 0 &&
+              ctx.rng.chance(hypChance)
+            ) {
+              const dur = 3.2;
+              e.charmedTimer = Math.max(e.charmedTimer, dur);
+              e.charmImmunityTimer = dur + 5.0;
               ctx.particles.spawnText(e.x, e.y - 16, 'HYPNOTIZED!', '#ff94d8', 0.7);
             }
           } else if (pr.eyeId === 'echo_orb' && hasSynergy(ctx.player, 'compound_interest')) {
             const alreadyGilded = (e.gildedTimer ?? 0) > 0;
-            e.gildedTimer = Math.max(e.gildedTimer ?? 0, 4.8);
+            if (ctx.rng.chance(getEyeStatusProcChance('midas', pr.tier ?? 1))) {
+              e.gildedTimer = Math.max(e.gildedTimer ?? 0, 4.8);
+            }
             if (alreadyGilded) {
               ctx.particles.spawnBurst(e.x, e.y, 6, '#ffe066', 24, 78, 0.14, 0.3, 2);
               if (ctx.rng.chance(0.28)) {
@@ -1391,17 +1412,20 @@ function updateProjectiles(ctx: CombatContext, dt: number, chronoActive: boolean
               }
             }
           } else if (pr.eyeId === 'thorn') {
-            e.bleedTimer = Math.max(e.bleedTimer, 3.2);
-            e.bleedDps = Math.max(e.bleedDps, ((pr.tier ?? 1) >= 2 ? 7.5 : 5.0) * getEffectiveDamageMult(ctx.player));
+            const tTier = pr.tier ?? 1;
+            if (ctx.rng.chance(getEyeStatusProcChance('thorn', tTier))) {
+              e.bleedTimer = Math.max(e.bleedTimer, 3.2);
+              e.bleedDps = Math.max(e.bleedDps, (tTier >= 2 ? 7.5 : 5.0) * getEffectiveDamageMult(ctx.player));
+            }
             if (hasSynergy(ctx.player, 'bone_bramble')) {
               applyCalcifyOrPetrify(ctx, e, 1.35, false);
             }
-            if (hasSynergy(ctx.player, 'venom_barbs')) {
+            if (hasSynergy(ctx.player, 'venom_barbs') && ctx.rng.chance(getEyeStatusProcChance('bile', tTier, 0.45))) {
               e.armorMeltTimer = Math.max(e.armorMeltTimer, 3.0);
               e.shieldActive = false;
             }
           } else if (pr.eyeId === 'blink_iris') {
-            // v6.0 Blinkfold Iris: Teleports foes into walls/wells/mines for Slam Damage!
+            // v6.1 Blinkfold Iris: Tier-scaled Warp proc (45%/65%/85%) + 2.5s per-target ICD so foes can't be wall-locked!
             const bTier = pr.tier ?? 1;
             const synPow = getSynergyPower(ctx.player);
             const activeWell = hasSynergy(ctx.player, 'event_horizon_fold')
@@ -1410,7 +1434,13 @@ function updateProjectiles(ctx: CombatContext, dt: number, chronoActive: boolean
             const activeMine = hasSynergy(ctx.player, 'telefrag_minefield')
               ? ctx.projectiles.find((o) => o.fromPlayer && o.pyreMine)
               : undefined;
-            if (!e.isBoss && e.hp > 0) {
+            if (
+              !e.isBoss &&
+              e.hp > 0 &&
+              (e.blinkIcd ?? 0) <= 0 &&
+              ctx.rng.chance(getEyeStatusProcChance('blink_iris', bTier, pr.procCoeff ?? 1))
+            ) {
+              e.blinkIcd = 2.5;
               const oldX = e.x;
               const oldY = e.y;
               if (activeWell) {
@@ -1531,12 +1561,12 @@ function updateProjectiles(ctx: CombatContext, dt: number, chronoActive: boolean
             }
           } else if (pr.eyeId === 'blood_tax') {
             const bTier = pr.tier ?? 1;
-            if (bTier >= 2) {
+            if (bTier >= 2 && ctx.rng.chance(bTier >= 3 ? 0.7 : 0.45)) {
               e.bleedTimer = Math.max(e.bleedTimer, 3.2);
               e.bleedDps = Math.max(e.bleedDps, 6.5 * getEffectiveDamageMult(ctx.player));
             }
-            if (hasSynergy(ctx.player, 'hemomancers_curse')) {
-              e.hexTimer = Math.max(e.hexTimer, 4.5);
+            if (hasSynergy(ctx.player, 'hemomancers_curse') && ctx.rng.chance(getEyeStatusProcChance('hex', bTier))) {
+              e.hexTimer = Math.max(e.hexTimer, 4.2);
               e.hexTier = Math.max(e.hexTier, 1);
             }
             if (hasSynergy(ctx.player, 'crimson_feast') && !e.isBoss && e.hp > 0 && e.hp <= e.maxHp * 0.24) {
@@ -1546,20 +1576,38 @@ function updateProjectiles(ctx: CombatContext, dt: number, chronoActive: boolean
               damageEnemy(ctx, e, e.hp + 15, '#e82e5c', hitAng, 80, 'blood_tax', bTier);
             }
           } else if (pr.eyeId === 'psionic_inversion') {
-            const mutinyDur = hasSynergy(ctx.player, 'hive_mutiny') ? 4.8 : 3.2;
-            if (!e.isBoss && (e.ccImmunityTimer ?? 0) <= 0) {
+            // v6.1 Fix: Tier-scaled Mutiny proc (22%/36%/52%), enforces charmImmunityTimer & blocks Heroes/Bosses!
+            const pTier = pr.tier ?? 1;
+            const mutinyDur = hasSynergy(ctx.player, 'hive_mutiny') ? 4.4 : 3.0;
+            if (
+              !e.isBoss &&
+              !e.isHero &&
+              (e.charmImmunityTimer ?? 0) <= 0 &&
+              ctx.rng.chance(getEyeStatusProcChance('psionic_inversion', pTier, pr.procCoeff ?? 1))
+            ) {
               e.charmedTimer = Math.max(e.charmedTimer, mutinyDur);
+              e.charmImmunityTimer = mutinyDur + 5.0;
               ctx.particles.spawnText(e.x, e.y - 16, 'SCRAMBLED!', '#e85ce0', 0.72);
             }
-            if (hasSynergy(ctx.player, 'mind_black_brine')) {
+            if (hasSynergy(ctx.player, 'mind_black_brine') && ctx.rng.chance(getEyeStatusProcChance('abyssal_ink', pTier))) {
               e.blindTimer = Math.max(e.blindTimer, 2.8);
             }
           } else if (pr.eyeId === 'hex') {
-            e.hexTimer = Math.max(e.hexTimer, 5.5);
-            e.hexTier = Math.max(e.hexTier, pr.tier ?? 1);
-            ctx.particles.spawnBurst(e.x, e.y - 6, 4, '#ff7ab3', 18, 55, 0.1, 0.22, 2);
+            const hTier = pr.tier ?? 1;
+            if (ctx.rng.chance(getEyeStatusProcChance('hex', hTier, pr.procCoeff ?? 1))) {
+              const hexDur = hTier >= 3 ? 5.5 : hTier >= 2 ? 4.8 : 4.0;
+              e.hexTimer = Math.max(e.hexTimer, hexDur);
+              e.hexTier = Math.max(e.hexTier, hTier);
+              ctx.particles.spawnBurst(e.x, e.y - 6, 4, '#ff7ab3', 18, 55, 0.1, 0.22, 2);
+            }
           } else if (pr.eyeId === 'rime') {
-            e.chillTimer = Math.max(e.chillTimer, pr.tier && pr.tier >= 3 ? 4.0 : 2.5);
+            const rTier = pr.tier ?? 1;
+            const canBossChill = !e.isBoss || (e.bossChillIcd ?? 0) <= 0;
+            if (canBossChill && ctx.rng.chance(getEyeStatusProcChance('rime', rTier, pr.procCoeff ?? 1))) {
+              const chillDur = rTier >= 3 ? 3.2 : rTier >= 2 ? 2.6 : 2.0;
+              e.chillTimer = Math.max(e.chillTimer, chillDur);
+              if (e.isBoss) e.bossChillIcd = 0.8;
+            }
             if (pr.splinterOnHit) {
               const shards = pr.tier && pr.tier >= 2 ? 5 : 3;
               const hailBounce = hasSynergy(ctx.player, 'diamond_hail') ? 2 : 0;
@@ -1576,7 +1624,7 @@ function updateProjectiles(ctx: CombatContext, dt: number, chronoActive: boolean
                   '#ffffff',
                   hailBounce > 0 ? 0.58 : 0.35,
                   'rime',
-                  1,
+                  rTier,
                   hailBounce,
                   false,
                   20,
@@ -1584,13 +1632,20 @@ function updateProjectiles(ctx: CombatContext, dt: number, chronoActive: boolean
                 );
                 sh.hitEnemyIds.add(e.id);
                 sh.radius = 2.6;
+                sh.procCoeff = 0.5;
               }
             }
           } else if (pr.eyeId === 'enthrall') {
-            if (!e.isBoss && !e.isHero && (e.charmImmunityTimer ?? 0) <= 0) {
-              const dur = (pr.tier ?? 1) >= 2 ? 4.8 : 3.8;
+            const eTier = pr.tier ?? 1;
+            if (
+              !e.isBoss &&
+              !e.isHero &&
+              (e.charmImmunityTimer ?? 0) <= 0 &&
+              ctx.rng.chance(getEyeStatusProcChance('enthrall', eTier, pr.procCoeff ?? 1))
+            ) {
+              const dur = eTier >= 3 ? 4.5 : eTier >= 2 ? 3.8 : 3.2;
               e.charmedTimer = Math.max(e.charmedTimer, dur);
-              e.charmImmunityTimer = dur + 4.0;
+              e.charmImmunityTimer = dur + 5.0;
               ctx.particles.spawnText(e.x, e.y - 16, 'CHARMED!', '#ff85d4', 0.75);
               ctx.particles.spawnShockwave(e.x, e.y, 20, '#ff6ec7', 0.2);
             }
@@ -1607,7 +1662,8 @@ function updateProjectiles(ctx: CombatContext, dt: number, chronoActive: boolean
               tickTimer: 0,
             });
           } else if (pr.eyeId === 'ossuary') {
-            const addCalc = pr.tier && pr.tier >= 2 ? 48 : 34;
+            const oTier = pr.tier ?? 1;
+            const addCalc = oTier >= 3 ? 44 : oTier >= 2 ? 34 : 24;
             applyCalcifyOrPetrify(ctx, e, addCalc, false);
           } else if (pr.eyeId === 'amber') {
             if (hasSynergy(ctx.player, 'gilded_flare')) {
@@ -1770,16 +1826,20 @@ function updateBeamsAndPools(ctx: CombatContext, dt: number): void {
 
   for (const { enemy: e, pool } of bestPoolHit.values()) {
     if (e.hp <= 0) continue;
+    const pTier = pool.tier ?? 1;
     if (pool.kind === 'spore') {
-      e.blindTimer = Math.max(e.blindTimer, 2.4);
-      damageEnemy(ctx, e, pool.damagePerSec * 0.25, '#a3ff57', 0, 0, 'bile');
+      if (ctx.rng.chance(getEyeStatusProcChance('spore', pTier, 0.65))) {
+        e.blindTimer = Math.max(e.blindTimer, 2.2);
+      }
+      damageEnemy(ctx, e, pool.damagePerSec * 0.25, '#a3ff57', 0, 0, 'bile', pTier, false, 0.3, true);
     } else if (pool.kind === 'mycelium_bloom') {
       e.chillTimer = Math.max(e.chillTimer, 0.8);
-      damageEnemy(ctx, e, pool.damagePerSec * 0.25, '#72f2b3', 0, 0, 'spore');
+      damageEnemy(ctx, e, pool.damagePerSec * 0.25, '#72f2b3', 0, 0, 'spore', pTier, false, 0.3, true);
     } else if (pool.kind === 'stasis') {
       e.stasisTimer = Math.max(e.stasisTimer, 0.55);
-      if ((pool.tier ?? 1) >= 3) e.stasisAmp = true;
-      damageEnemy(ctx, e, pool.damagePerSec * 0.25, '#5ee6d0', 0, 0, 'chronos');
+      e.stasisTier = Math.max(e.stasisTier ?? 1, pTier);
+      if (pTier >= 3) e.stasisAmp = true;
+      damageEnemy(ctx, e, pool.damagePerSec * 0.25, '#5ee6d0', 0, 0, 'chronos', pTier, false, 0.3, true);
     } else {
       damageEnemy(
         ctx,
@@ -1789,9 +1849,13 @@ function updateBeamsAndPools(ctx: CombatContext, dt: number): void {
         0,
         0,
         'bile',
+        pTier,
+        false,
+        0.3,
+        true,
       );
-      if (pool.kind === 'acid' || pool.kind === 'napalm') {
-        e.armorMeltTimer = 2.0;
+      if ((pool.kind === 'acid' || pool.kind === 'napalm') && ctx.rng.chance(getEyeStatusProcChance('bile', pTier, 0.75))) {
+        e.armorMeltTimer = Math.max(e.armorMeltTimer, 2.0);
         e.shieldActive = false;
         if (e.shellTimer > 0) {
           e.shellTimer = 0;
@@ -1799,8 +1863,8 @@ function updateBeamsAndPools(ctx: CombatContext, dt: number): void {
           ctx.particles.spawnText(e.x, e.y - 18, 'SHELL MELTED!', '#8cff78', 0.75);
         }
       }
-      if (pool.kind === 'ink') {
-        e.blindTimer = 1.5;
+      if (pool.kind === 'ink' && ctx.rng.chance(getEyeStatusProcChance('abyssal_ink', pTier, 0.65))) {
+        e.blindTimer = Math.max(e.blindTimer, 1.5);
       }
     }
   }

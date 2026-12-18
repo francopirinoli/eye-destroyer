@@ -9,7 +9,7 @@ import zlib from 'node:zlib';
 const ROOT = process.cwd();
 const DIST_DIR = path.join(ROOT, 'dist');
 const RELEASE_DIR = path.join(ROOT, 'release');
-const OUT_ZIP = path.join(RELEASE_DIR, 'eye-destroyer-v6.0-web.zip');
+const OUT_ZIP = path.join(RELEASE_DIR, 'eye-destroyer-v6.1-web.zip');
 
 if (!fs.existsSync(path.join(DIST_DIR, 'index.html'))) {
   console.error('ERROR: dist/index.html not found. Run "npm run build" first.');

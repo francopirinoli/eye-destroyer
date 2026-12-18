@@ -1,7 +1,7 @@
 import { spawnEnemy } from '../content/enemies';
 import { EYE_DEFINITIONS } from '../content/eyes';
 import { RELIC_BY_ID } from '../content/relics';
-import { TreasuryMilestone } from '../content/treasury';
+import { ARCADE_EXCLUSIVE_RELIC_IDS, TreasuryMilestone } from '../content/treasury';
 import { clamp } from '../engine/math';
 import { reportWheelProgression } from './beholder';
 import { CombatContext, showBanner } from './combat/types';
@@ -47,7 +47,7 @@ const SLOT_SYMBOLS: SlotSymbol[] = ['tooth', 'heart', 'key', 'skull', 'eye', 'cr
  */
 export function spinOcularSlot(ctx: CombatContext, machine: AltarMachine): SlotSpinOutcome {
   const p = ctx.player;
-  const cost = machine.costTeeth ?? 5;
+  const cost = machine.costTeeth ?? 7;
   if (machine.pendingSlotSpin || (machine.spinTimer ?? 0) > 0) {
     return {
       paid: false,
@@ -77,7 +77,8 @@ export function spinOcularSlot(ctx: CombatContext, machine: AltarMachine): SlotS
   machine.playsUsed = (machine.playsUsed ?? 0) + 1;
   ctx.sound.playAltarUse('reroll');
 
-  const luckBonus = clamp(p.stats.luck * 0.015, 0, 0.12);
+  // v6.1 True House Edge (~-15% EV at 0 Luck, scaling toward break-even on dedicated Luck builds)
+  const luckBonus = clamp(p.stats.luck * 0.009, 0, 0.07);
   const roll = ctx.rng.next();
 
   let reels: [SlotSymbol, SlotSymbol, SlotSymbol];
@@ -85,37 +86,37 @@ export function spinOcularSlot(ctx: CombatContext, machine: AltarMachine): SlotS
   let headline: string;
   let color: string;
 
-  if (roll < 0.06 + luckBonus * 0.45) {
+  if (roll < 0.025 + luckBonus * 0.43) {
     reels = ['crown', 'crown', 'crown'];
     tier = 'jackpot';
     headline = 'TRIPLE CROWN JACKPOT!';
     color = '#ffe066';
-  } else if (roll < 0.13 + luckBonus * 0.45) {
+  } else if (roll < 0.055 + luckBonus * 0.64) {
     reels = ['heart', 'crown', 'heart'];
     tier = 'feast_win';
     headline = 'UNDERDARK FEAST PLATTER!';
     color = '#ffae5c';
-  } else if (roll < 0.22 + luckBonus * 0.55) {
+  } else if (roll < 0.105 + luckBonus * 0.85) {
     reels = ['eye', 'eye', 'eye'];
     tier = 'eye_win';
     headline = 'TRIPLE EYE: SCROLL + CHARGE!';
     color = '#c77dff';
-  } else if (roll < 0.36 + luckBonus * 0.7) {
+  } else if (roll < 0.23 + luckBonus * 1.1) {
     reels = ['tooth', 'tooth', 'tooth'];
     tier = 'teeth_win';
-    headline = 'TRIPLE TEETH: +15T!';
+    headline = 'TRIPLE TEETH: +12T!';
     color = '#ffd54f';
-  } else if (roll < 0.47 + luckBonus * 0.7) {
+  } else if (roll < 0.31 + luckBonus * 1.1) {
     reels = ['heart', 'heart', 'heart'];
     tier = 'heart_win';
-    headline = 'TRIPLE HEART: +2 HEARTS + ARMOR!';
+    headline = 'TRIPLE HEART: +1.5 HEARTS!';
     color = '#ff6b8b';
-  } else if (roll < 0.57 + luckBonus * 0.7) {
+  } else if (roll < 0.39 + luckBonus * 1.1) {
     reels = ['key', 'key', 'key'];
     tier = 'key_win';
-    headline = 'TRIPLE KEY: +2 KEYS + BOMB!';
+    headline = 'TRIPLE KEY: +1 KEY & BOMB!';
     color = '#ffe98c';
-  } else if (roll < 0.81) {
+  } else if (roll < 0.56) {
     const sym = ctx.rng.pick<SlotSymbol>(['tooth', 'heart', 'key', 'eye']);
     const other = ctx.rng.pick(SLOT_SYMBOLS.filter((s) => s !== sym));
     reels = [sym, sym, other];
@@ -123,13 +124,13 @@ export function spinOcularSlot(ctx: CombatContext, machine: AltarMachine): SlotS
     color = '#9be8ff';
     headline =
       sym === 'tooth'
-        ? 'PAIR: +5 TEETH!'
+        ? 'PAIR: +2 TEETH!'
         : sym === 'heart'
           ? 'PAIR: +HALF HEART!'
           : sym === 'key'
-            ? 'PAIR: +1 KEY & BOMB!'
+            ? 'PAIR: +1 SUPPLY!'
             : 'PAIR: +1 CHARGE!';
-  } else if (roll < 0.91) {
+  } else if (roll < 0.72) {
     reels = ['skull', 'skull', 'skull'];
     tier = 'skull_trap';
     color = '#ff596c';
@@ -200,27 +201,26 @@ export function resolvePendingSlotSpin(ctx: CombatContext, machine: AltarMachine
       ctx.room.pickups.push(
         makePickup('scroll', machine.x - 14, dropY, -16, 22, undefined, pickScrollFromPool(ctx.rng), ctx.rng),
         makePickup('charge_mote', machine.x + 14, dropY, 16, 22, undefined, undefined, ctx.rng),
-        makePickup('tooth_pile', machine.x, dropY + 8, 0, 26, undefined, undefined, ctx.rng),
       );
       ctx.sound.playPickup(true);
       ctx.particles.spawnShockwave(machine.x, machine.y, 44, '#c77dff', 0.3);
       break;
     }
     case 'teeth_win': {
-      for (let i = 0; i < 3; i++) {
-        ctx.room.pickups.push(
-          makePickup('tooth_pile', machine.x + (i - 1) * 14, dropY, (i - 1) * 28, 28, undefined, undefined, ctx.rng),
-        );
-      }
+      ctx.room.pickups.push(
+        makePickup('tooth_pile', machine.x - 14, dropY, -24, 26, undefined, undefined, ctx.rng),
+        makePickup('tooth_pile', machine.x + 14, dropY, 24, 26, undefined, undefined, ctx.rng),
+        makePickup('tooth', machine.x - 6, dropY + 6, -10, 30, undefined, undefined, ctx.rng),
+        makePickup('tooth', machine.x + 6, dropY + 6, 10, 30, undefined, undefined, ctx.rng),
+      );
       ctx.sound.playPickup(true);
-      ctx.particles.spawnBurst(machine.x, machine.y, 18, '#ffd54f', 30, 110, 0.2, 0.45, 2);
+      ctx.particles.spawnBurst(machine.x, machine.y, 16, '#ffd54f', 30, 110, 0.2, 0.45, 2);
       break;
     }
     case 'heart_win': {
       ctx.room.pickups.push(
-        makePickup('red_heart', machine.x - 14, dropY, -18, 24, undefined, undefined, ctx.rng),
-        makePickup('astral_heart', machine.x + 14, dropY, 18, 24, undefined, undefined, ctx.rng),
-        makePickup('bone_armor', machine.x, dropY + 6, 0, 26, undefined, undefined, ctx.rng),
+        makePickup('red_heart', machine.x - 12, dropY, -16, 24, undefined, undefined, ctx.rng),
+        makePickup('half_heart', machine.x + 12, dropY, 16, 24, undefined, undefined, ctx.rng),
       );
       ctx.sound.playPickup(true);
       ctx.particles.spawnShockwave(machine.x, machine.y, 40, '#ff6b8b', 0.28);
@@ -228,9 +228,8 @@ export function resolvePendingSlotSpin(ctx: CombatContext, machine: AltarMachine
     }
     case 'key_win': {
       ctx.room.pickups.push(
-        makePickup('key', machine.x - 14, dropY, -20, 24, undefined, undefined, ctx.rng),
-        makePickup('key', machine.x + 14, dropY, 20, 24, undefined, undefined, ctx.rng),
-        makePickup('bomb', machine.x, dropY + 4, 0, 26, undefined, undefined, ctx.rng),
+        makePickup('key', machine.x - 12, dropY, -18, 24, undefined, undefined, ctx.rng),
+        makePickup('bomb', machine.x + 12, dropY, 18, 24, undefined, undefined, ctx.rng),
       );
       ctx.sound.playPickup(true);
       ctx.particles.spawnBurst(machine.x, machine.y, 14, '#ffe98c', 26, 95, 0.18, 0.4, 2);
@@ -239,13 +238,15 @@ export function resolvePendingSlotSpin(ctx: CombatContext, machine: AltarMachine
     case 'pair': {
       const sym = pending.reels[0];
       if (sym === 'tooth') {
-        ctx.room.pickups.push(makePickup('tooth_pile', machine.x, dropY, 0, 26, undefined, undefined, ctx.rng));
+        ctx.room.pickups.push(
+          makePickup('tooth', machine.x - 8, dropY, -12, 24, undefined, undefined, ctx.rng),
+          makePickup('tooth', machine.x + 8, dropY, 12, 24, undefined, undefined, ctx.rng),
+        );
       } else if (sym === 'heart') {
         ctx.room.pickups.push(makePickup('half_heart', machine.x, dropY, 0, 24, undefined, undefined, ctx.rng));
       } else if (sym === 'key') {
         ctx.room.pickups.push(
-          makePickup('key', machine.x - 10, dropY, -14, 24, undefined, undefined, ctx.rng),
-          makePickup('bomb', machine.x + 10, dropY, 14, 24, undefined, undefined, ctx.rng),
+          makePickup(ctx.rng.chance(0.5) ? 'key' : 'bomb', machine.x, dropY, 0, 24, undefined, undefined, ctx.rng),
         );
       } else {
         ctx.room.pickups.push(makePickup('charge_mote', machine.x, dropY, 0, 24, undefined, undefined, ctx.rng));
@@ -309,7 +310,7 @@ export function tickSlotMachines(ctx: CombatContext, dt: number): void {
   }
 }
 
-export const SHELL_GAME_ROUND_COSTS: readonly [number, number, number] = [10, 14, 20];
+export const SHELL_GAME_ROUND_COSTS: readonly [number, number, number] = [10, 16, 24];
 
 export function getShellGameRoundConfig(round: number): {
   round: number;
@@ -325,8 +326,8 @@ export function getShellGameRoundConfig(round: number): {
     return {
       round: 1,
       costTeeth: SHELL_GAME_ROUND_COSTS[0],
-      swaps: 7,
-      swapSpeed: 2.75,
+      swaps: 8,
+      swapSpeed: 3.1,
       allowTripleOrbit: false,
       allowFeint: false,
       difficultyLabel: 'ROUND 1/3 · WARM-UP',
@@ -336,18 +337,18 @@ export function getShellGameRoundConfig(round: number): {
     return {
       round: 2,
       costTeeth: SHELL_GAME_ROUND_COSTS[1],
-      swaps: 10,
-      swapSpeed: 3.75,
+      swaps: 11,
+      swapSpeed: 4.1,
       allowTripleOrbit: true,
-      allowFeint: false,
+      allowFeint: true,
       difficultyLabel: 'ROUND 2/3 · SLEIGHT OF HAND',
     };
   }
   return {
     round: 3,
     costTeeth: SHELL_GAME_ROUND_COSTS[2],
-    swaps: 13,
-    swapSpeed: 4.95,
+    swaps: 14,
+    swapSpeed: 5.2,
     allowTripleOrbit: true,
     allowFeint: true,
     difficultyLabel: 'ROUND 3/3 · HIGH-STAKES FINALE',
@@ -387,26 +388,23 @@ export function resolveShellGameResult(
 
   progression.recordEvent({ type: 'casino_arcade_win' });
 
-  // 6-tier varied prize pool weighted higher on Round 2 & Round 3!
+  // v6.1 Cash-OR-Prize Split (never pays both >100% cash profit AND a free pedestal on the same win!)
   const pool: ('tooth_jackpot' | 'feast_platter' | 'vitality_pack' | 'smuggler_stash' | 'relic_prize' | 'ocular_stalk')[] =
     round === 1
-      ? ['tooth_jackpot', 'tooth_jackpot', 'vitality_pack', 'smuggler_stash', 'feast_platter', 'relic_prize']
+      ? ['tooth_jackpot', 'tooth_jackpot', 'vitality_pack', 'smuggler_stash']
       : round === 2
-        ? ['tooth_jackpot', 'feast_platter', 'vitality_pack', 'smuggler_stash', 'relic_prize', 'ocular_stalk']
-        : ['feast_platter', 'relic_prize', 'relic_prize', 'ocular_stalk', 'ocular_stalk', 'tooth_jackpot'];
+        ? ['tooth_jackpot', 'tooth_jackpot', 'feast_platter', 'relic_prize', 'vitality_pack']
+        : ['tooth_jackpot', 'tooth_jackpot', 'relic_prize', 'relic_prize', 'ocular_stalk', 'feast_platter'];
   const prizeKind = ctx.rng.pick(pool);
 
   if (prizeKind === 'ocular_stalk') {
     const eyeId = pickEyeFromPool(ctx.rng, ctx.lootPool, true);
     const eName = EYE_DEFINITIONS[eyeId].name;
-    const bonusTeeth = 10 + round * 3;
-    ctx.player.teeth += bonusTeeth;
-    progression.recordEvent({ type: 'teeth_updated', teeth: ctx.player.teeth });
     ctx.room.pedestals.push(makePedestal(machine.x, dropY + 8, 'eye', eyeId, undefined, undefined, ctx.rng));
-    showBanner(ctx, 'PEARL EYE JACKPOT!', `+${bonusTeeth}T & ${eName.toUpperCase()} STALK!`, EYE_DEFINITIONS[eyeId].color, 2.9, 'eye', eyeId);
+    showBanner(ctx, 'PEARL EYE PRIZE!', `${eName.toUpperCase()} STALK UNSEALED!`, EYE_DEFINITIONS[eyeId].color, 2.8, 'eye', eyeId);
     return {
       headline: 'PEARL EYE! OCULAR STALK!',
-      detail: `Round ${round} win: +${bonusTeeth}T AND ${eName} appeared on a pedestal!`,
+      detail: `Round ${round} win: ${eName} appeared on a pedestal (replaces cash payout)!`,
       color: EYE_DEFINITIONS[eyeId].color,
       prizeKind,
     };
@@ -415,14 +413,11 @@ export function resolveShellGameResult(
   if (prizeKind === 'relic_prize') {
     const relicId = pickRelicFromPool(ctx.rng, ctx.lootPool, false);
     const rName = RELIC_BY_ID[relicId]?.name ?? relicId;
-    const bonusTeeth = 12 + round * 3;
-    ctx.player.teeth += bonusTeeth;
-    progression.recordEvent({ type: 'teeth_updated', teeth: ctx.player.teeth });
     ctx.room.pedestals.push(makePedestal(machine.x, dropY + 8, 'relic', relicId, undefined, undefined, ctx.rng));
-    showBanner(ctx, 'PEARL EYE FOUND!', `+${bonusTeeth}T & RELIC: ${rName.toUpperCase()}!`, '#ffe066', 2.8, 'relic', relicId);
+    showBanner(ctx, 'PEARL EYE PRIZE!', `RELIC: ${rName.toUpperCase()}!`, '#ffe066', 2.8, 'relic', relicId);
     return {
       headline: 'PEARL EYE! RELIC PRIZE!',
-      detail: `Round ${round} win: +${bonusTeeth}T AND ${rName} spawned on a pedestal!`,
+      detail: `Round ${round} win: ${rName} spawned on a pedestal (replaces cash payout)!`,
       color: '#ffe066',
       prizeKind,
     };
@@ -431,66 +426,53 @@ export function resolveShellGameResult(
   if (prizeKind === 'feast_platter') {
     const feastId = pickFoodRelicFromPool(ctx.rng, ctx.lootPool);
     const fName = RELIC_BY_ID[feastId]?.name ?? feastId;
-    const bonusTeeth = 10 + round * 2;
-    ctx.player.teeth += bonusTeeth;
-    progression.recordEvent({ type: 'teeth_updated', teeth: ctx.player.teeth });
     ctx.room.pedestals.push(makePedestal(machine.x, dropY + 8, 'relic', feastId, undefined, undefined, ctx.rng));
-    showBanner(ctx, 'PEARL EYE FEAST!', `+${bonusTeeth}T & ${fName.toUpperCase()} (+1 HEART)!`, '#ffae5c', 2.8, 'relic', feastId);
+    showBanner(ctx, 'PEARL EYE FEAST!', `${fName.toUpperCase()} (+1 HEART)!`, '#ffae5c', 2.8, 'relic', feastId);
     return {
       headline: 'PEARL EYE! UNDERDARK FEAST!',
-      detail: `Round ${round} win: +${bonusTeeth}T AND ${fName} (+1 Max Blood Heart)!`,
+      detail: `Round ${round} win: ${fName} (+1 Max Blood Heart) spawned on a pedestal!`,
       color: '#ffae5c',
       prizeKind,
     };
   }
 
   if (prizeKind === 'vitality_pack') {
-    const bonusTeeth = 12 + round * 2;
-    ctx.player.teeth += bonusTeeth;
-    progression.recordEvent({ type: 'teeth_updated', teeth: ctx.player.teeth });
     ctx.room.pickups.push(
-      makePickup('red_heart', machine.x - 16, dropY, -18, 20, undefined, undefined, ctx.rng),
-      makePickup('astral_heart', machine.x, dropY + 6, 0, 24, undefined, undefined, ctx.rng),
-      makePickup('bone_armor', machine.x + 16, dropY, 18, 20, undefined, undefined, ctx.rng),
+      makePickup('red_heart', machine.x - 14, dropY, -16, 20, undefined, undefined, ctx.rng),
+      makePickup('bone_armor', machine.x + 14, dropY, 16, 20, undefined, undefined, ctx.rng),
     );
-    showBanner(ctx, 'PEARL EYE VITALITY!', `+${bonusTeeth}T, HEARTS & BONE ARMOR!`, '#ff6b8b', 2.6);
+    showBanner(ctx, 'PEARL EYE VITALITY!', 'BLOOD HEART & BONE ARMOR!', '#ff6b8b', 2.5);
     return {
       headline: 'PEARL EYE! VITALITY CACHE!',
-      detail: `Round ${round} win: +${bonusTeeth}T plus Blood Heart, Astral Heart & Bone Armor!`,
+      detail: `Round ${round} win: Blood Heart & Bone Armor dropped beside the table!`,
       color: '#ff6b8b',
       prizeKind,
     };
   }
 
   if (prizeKind === 'smuggler_stash') {
-    const bonusTeeth = 14 + round * 3;
-    ctx.player.teeth += bonusTeeth;
-    progression.recordEvent({ type: 'teeth_updated', teeth: ctx.player.teeth });
     ctx.room.pickups.push(
       makePickup('scroll', machine.x - 16, dropY, -16, 22, undefined, pickScrollFromPool(ctx.rng), ctx.rng),
       makePickup('key', machine.x, dropY + 4, 0, 24, undefined, undefined, ctx.rng),
       makePickup('bomb', machine.x + 16, dropY, 16, 22, undefined, undefined, ctx.rng),
     );
-    showBanner(ctx, 'PEARL EYE STASH!', `+${bonusTeeth}T, SCROLL, KEY & BOMB!`, '#6ef0d4', 2.6);
+    showBanner(ctx, 'PEARL EYE STASH!', 'SCROLL, KEY & BOMB!', '#6ef0d4', 2.5);
     return {
       headline: 'PEARL EYE! SMUGGLER STASH!',
-      detail: `Round ${round} win: +${bonusTeeth}T plus a Scroll, Key & Bomb on the carpet!`,
+      detail: `Round ${round} win: A Scroll, Key & Bomb dropped on the carpet!`,
       color: '#6ef0d4',
       prizeKind,
     };
   }
 
-  // tooth_jackpot
-  const jackpotTeeth = round === 1 ? 20 : round === 2 ? 28 : 38;
+  // tooth_jackpot (pure cash profit — ~1.6x wager, no extra item bundle!)
+  const jackpotTeeth = round === 1 ? 16 : round === 2 ? 26 : 38;
   ctx.player.teeth += jackpotTeeth;
   progression.recordEvent({ type: 'teeth_updated', teeth: ctx.player.teeth });
-  ctx.room.pickups.push(
-    makePickup('scroll', machine.x, dropY, 0, 22, undefined, pickScrollFromPool(ctx.rng), ctx.rng),
-  );
-  showBanner(ctx, 'PEARL EYE JACKPOT!', `+${jackpotTeeth} GOLD TEETH & BONUS SCROLL!`, '#ffe066', 2.6);
+  showBanner(ctx, 'PEARL EYE PAYOUT!', `+${jackpotTeeth} GOLD TEETH WON!`, '#ffe066', 2.6);
   return {
-    headline: `PEARL EYE! +${jackpotTeeth}T JACKPOT!`,
-    detail: `Round ${round} win: Grisk forks over +${jackpotTeeth} Gold Teeth and a bonus Scroll!`,
+    headline: `PEARL EYE! +${jackpotTeeth}T PAYOUT!`,
+    detail: `Round ${round} win: Grisk forks over +${jackpotTeeth} Gold Teeth!`,
     color: '#ffe066',
     prizeKind,
   };
@@ -501,10 +483,10 @@ export interface FortuneWheelWedge {
     | 'ascend_eye'
     | 'teeth_jackpot'
     | 'bone_bastion'
-    | 'guild_seal'
     | 'mystery_relic'
-    | 'scroll_bundle'
     | 'feast_platter'
+    | 'house_cut'
+    | 'abyssal_trap'
     | 'sticky_curse';
   label: string;
   shortLabel: string;
@@ -514,13 +496,13 @@ export interface FortuneWheelWedge {
 
 export const FORTUNE_WHEEL_WEDGES: FortuneWheelWedge[] = [
   { id: 'ascend_eye', label: 'ASCEND AN EYE', shortLabel: '+1 TIER', color: '#ffaa33', desc: 'Upgrades a random equipped Eye Stalk +1 Tier!' },
-  { id: 'teeth_jackpot', label: 'GILDED JACKPOT', shortLabel: '+30 TEETH', color: '#ffe066', desc: 'Instant payout of +30 Gold Teeth!' },
-  { id: 'bone_bastion', label: 'BONE BASTION', shortLabel: '+2 ARMOR', color: '#7cd9eb', desc: 'Grants +2 Bone Armor & +1 Astral Heart!' },
-  { id: 'guild_seal', label: 'GUILD BOUNTY SEAL', shortLabel: 'SEAL +1', color: '#78b4ff', desc: 'Awards +1 Forged Guild Bounty Seal (+10T)!' },
+  { id: 'house_cut', label: 'HOUSE CUT', shortLabel: '+6T ONLY', color: '#5c5270', desc: 'Grisk pockets the house vig — refunds only 6 Gold Teeth!' },
+  { id: 'teeth_jackpot', label: 'GILDED JACKPOT', shortLabel: '+34 TEETH', color: '#ffe066', desc: 'Instant payout of +34 Gold Teeth!' },
+  { id: 'abyssal_trap', label: 'ABYSSAL AMBUSH', shortLabel: 'TRAP!', color: '#c43b52', desc: 'Hazard! Spawns 2 live Bombs & a hostile Slot Mimic (0T refund)!' },
   { id: 'mystery_relic', label: 'MYSTERY RELIC', shortLabel: 'RELIC', color: '#c77dff', desc: 'Spawns a free Ocular Relic pedestal in the Casino!' },
-  { id: 'scroll_bundle', label: 'SMUGGLER BUNDLE', shortLabel: '2 SCROLLS', color: '#6ef0d4', desc: 'Drops 2 Scrolls, 1 Key & 1 Bomb!' },
+  { id: 'bone_bastion', label: 'BONE BASTION', shortLabel: 'SHIELD', color: '#7cd9eb', desc: 'Grants +1 Bone Armor & +1 Astral Heart!' },
   { id: 'feast_platter', label: 'FEAST PLATTER', shortLabel: '+1 HEART', color: '#ff8a5c', desc: 'Spawns a free Underdark Feast (+1 Max Blood Heart) pedestal!' },
-  { id: 'sticky_curse', label: 'STICKY TEETH!', shortLabel: 'BOOBY!', color: '#9c7352', desc: 'Comedic trap! Spawns a live Bomb & refunds 8 Gold Teeth!' },
+  { id: 'sticky_curse', label: 'TAX OF THE LOCH', shortLabel: '-35% TAX', color: '#8f5d38', desc: 'Curse! 0T refund & Loch taxes 35% of Gold Teeth for 3 combat rooms!' },
 ];
 
 /** Applies the landed Wheel of Black Loch outcome! */
@@ -534,7 +516,7 @@ export function resolveFortuneWheel(
   const dropY = clamp(machine.y + 30, ROOM_OFFSET_Y + 24, ROOM_OFFSET_Y + ROOM_INNER_H - 18);
   let resultText = wedge.desc;
 
-  if (wedge.id !== 'sticky_curse') {
+  if (wedge.id !== 'sticky_curse' && wedge.id !== 'house_cut' && wedge.id !== 'abyssal_trap') {
     progression.recordEvent({ type: 'casino_arcade_win' });
   }
 
@@ -551,34 +533,25 @@ export function resolveFortuneWheel(
         ctx.sound.playAltarUse('fusion');
         showBanner(ctx, `WHEEL: ${def.tierNames[target.tier - 1].toUpperCase()}!`, `ASCENDED TO TIER ${target.tier}!`, def.color, 2.8, 'eye', target.id);
       } else {
-        p.teeth += 28;
-        resultText = 'All eyes already Tier III — paid out +28 Gold Teeth instead!';
+        p.teeth += 22;
+        resultText = 'All eyes already Tier III — refunded +22 Gold Teeth!';
         ctx.sound.playPickup(true);
       }
       break;
     }
     case 'teeth_jackpot': {
-      p.teeth += 30;
+      p.teeth += 34;
       progression.recordEvent({ type: 'teeth_updated', teeth: p.teeth });
       ctx.sound.playPickup(true);
       ctx.particles.spawnShockwave(machine.x, machine.y, 64, '#ffe066', 0.4);
-      showBanner(ctx, 'WHEEL OF BLACK LOCH!', '+30 GOLD TEETH JACKPOT!', '#ffe066', 2.6);
+      showBanner(ctx, 'WHEEL OF BLACK LOCH!', '+34 GOLD TEETH JACKPOT!', '#ffe066', 2.6);
       break;
     }
     case 'bone_bastion': {
-      p.boneArmor = Math.min(6, p.boneArmor + 2);
+      p.boneArmor = Math.min(6, p.boneArmor + 1);
       p.astralHp = Math.min(12, p.astralHp + 2);
       ctx.sound.playPickup(true);
-      showBanner(ctx, 'BONE BASTION!', '+2 BONE ARMOR & +1 ASTRAL HEART!', '#7cd9eb', 2.5);
-      break;
-    }
-    case 'guild_seal': {
-      p.guildSeals = (p.guildSeals ?? 0) + 1;
-      p.teeth += 10;
-      progression.recordEvent({ type: 'teeth_updated', teeth: p.teeth });
-      ctx.sound.playPickup(true);
-      resultText = `Claimed Forged Guild Bounty Seal #${p.guildSeals} (+10 Gold Teeth)!`;
-      showBanner(ctx, 'GUILD BOUNTY SEAL!', `SEALS CARRIED: ${p.guildSeals} (+10T)`, '#78b4ff', 2.8);
+      showBanner(ctx, 'BONE BASTION!', '+1 BONE ARMOR & +1 ASTRAL HEART!', '#7cd9eb', 2.5);
       break;
     }
     case 'mystery_relic': {
@@ -590,34 +563,44 @@ export function resolveFortuneWheel(
       showBanner(ctx, 'MYSTERY RELIC!', `${rName.toUpperCase()} APPEARED!`, '#c77dff', 2.8, 'relic', relicId);
       break;
     }
-    case 'scroll_bundle': {
-      ctx.room.pickups.push(
-        makePickup('scroll', machine.x - 16, dropY, -22, 20, undefined, pickScrollFromPool(ctx.rng), ctx.rng),
-        makePickup('scroll', machine.x + 16, dropY, 22, 20, undefined, pickScrollFromPool(ctx.rng), ctx.rng),
-        makePickup('key', machine.x - 8, dropY + 10, -10, 28, undefined, undefined, ctx.rng),
-        makePickup('bomb', machine.x + 8, dropY + 10, 10, 28, undefined, undefined, ctx.rng),
-      );
-      ctx.sound.playPickup(true);
-      showBanner(ctx, 'SMUGGLER BUNDLE!', '2 SCROLLS, 1 KEY & 1 BOMB!', '#6ef0d4', 2.5);
-      break;
-    }
     case 'feast_platter': {
       const feastId = pickFoodRelicFromPool(ctx.rng, ctx.lootPool);
       const fName = RELIC_BY_ID[feastId]?.name ?? feastId;
       ctx.room.pedestals.push(makePedestal(machine.x, dropY + 8, 'relic', feastId, undefined, undefined, ctx.rng));
-      ctx.room.pickups.push(makePickup('half_heart', machine.x, dropY + 24, 0, 18, undefined, undefined, ctx.rng));
       ctx.sound.playPickup(true);
       ctx.particles.spawnShockwave(machine.x, machine.y, 54, '#ff8a5c', 0.36);
       resultText = `Underdark Feast conjured: ${fName} (+1 Max Blood Heart)!`;
       showBanner(ctx, 'WHEEL: FEAST PLATTER!', `${fName.toUpperCase()} SERVED!`, '#ff8a5c', 2.8, 'relic', feastId);
       break;
     }
-    case 'sticky_curse': {
-      p.teeth += 8;
-      p.stickyTeethRooms = Math.max(p.stickyTeethRooms ?? 0, 3);
-      spawnBomb(ctx, machine.x, dropY, false, 0, 32);
+    case 'house_cut': {
+      p.teeth += 6;
+      progression.recordEvent({ type: 'teeth_updated', teeth: p.teeth });
+      ctx.sound.playHit(false);
+      showBanner(ctx, 'HOUSE CUT!', 'GRISK KEEPS THE POT — ONLY +6T RETURNED!', '#a89eb8', 2.4);
+      break;
+    }
+    case 'abyssal_trap': {
+      spawnBomb(ctx, machine.x - 16, dropY, false, -26, 28);
+      spawnBomb(ctx, machine.x + 16, dropY, false, 26, 28);
+      const mimic = spawnEnemy('chest_mimic', machine.x, dropY + 14, Math.max(1, ctx.floor.level), 'none', ctx.rng);
+      mimic.name = 'Wheel Mimic';
+      mimic.maxHp = Math.round(mimic.maxHp * 0.75);
+      mimic.hp = mimic.maxHp;
+      mimic.spawnTimer = 0.5;
+      ctx.room.enemies.push(mimic);
+      ctx.room.cleared = false;
+      ctx.room.clearRewardGiven = true;
+      syncRoomDoorStates(ctx.room, ctx.floor.rooms);
       ctx.sound.playHit(true);
-      showBanner(ctx, 'CURSE OF STICKY TEETH!', 'DODGE THAT BOMB! (+8T REFUND)', '#ff9c4d', 2.5);
+      showBanner(ctx, 'ABYSSAL AMBUSH!', 'BOMBS & MIMIC UNLEASHED!', '#ff4d6d', 2.6);
+      break;
+    }
+    case 'sticky_curse': {
+      p.stickyTeethRooms = Math.max(p.stickyTeethRooms ?? 0, 3);
+      ctx.sound.playHit(true);
+      ctx.particles.spawnShockwave(machine.x, machine.y, 46, '#c47c3e', 0.32);
+      showBanner(ctx, 'CURSE OF STICKY TEETH!', 'LOCH TAXES 35% OF TEETH FOR 3 COMBAT ROOMS!', '#ff9c4d', 2.9);
       break;
     }
   }
@@ -638,29 +621,43 @@ export interface ArcadePrizeDef {
   id: ArcadePrizeId;
   name: string;
   costTickets: number;
+  maxStock: number;
   desc: string;
   color: string;
 }
 
 export const ARCADE_PRIZES: ArcadePrizeDef[] = [
-  { id: 'supply_pack', name: 'SMUGGLER PACK', costTickets: 10, desc: 'Drops 1 Scroll, 1 Key & 1 Bomb!', color: '#7cd9eb' },
-  { id: 'aegis_pack', name: 'ASTRAL AEGIS', costTickets: 14, desc: 'Instant +1 Astral Heart & +1 Bone Armor!', color: '#6ef0d4' },
-  { id: 'feast_box', name: 'UNDERDARK FEAST', costTickets: 18, desc: 'Spawns a +1 Max Blood Heart Feast Relic on a Pedestal!', color: '#ffae5c' },
-  { id: 'eye_capsule', name: 'OCULAR CAPSULE', costTickets: 24, desc: 'Dispenses a random Ocular Stalk on a Pedestal!', color: '#d699ff' },
-  { id: 'guild_seal', name: 'FORGED GUILD SEAL', costTickets: 25, desc: '+1 Guild Bounty Seal (+5T) toward the Guildhall!', color: '#78b4ff' },
-  { id: 'tier_catalyst', name: 'TIER CATALYST', costTickets: 28, desc: 'Ascends a random equipped Eye Stalk by +1 Tier (or spawns Relic)!', color: '#ffaa33' },
-  { id: 'arcade_relic', name: 'ARCADE RELIC', costTickets: 30, desc: 'Spawns 1 of 4 Exclusive Sunken Arcade Relics on a Pedestal!', color: '#ffd54f' },
+  { id: 'supply_pack', name: 'SMUGGLER PACK', costTickets: 18, maxStock: 2, desc: 'Drops 1 Scroll, 1 Key & 1 Bomb!', color: '#7cd9eb' },
+  { id: 'aegis_pack', name: 'ASTRAL AEGIS', costTickets: 24, maxStock: 2, desc: 'Instant +1 Astral Heart & +1 Bone Armor!', color: '#6ef0d4' },
+  { id: 'feast_box', name: 'UNDERDARK FEAST', costTickets: 34, maxStock: 1, desc: 'Spawns a +1 Max Blood Heart Feast Relic on a Pedestal!', color: '#ffae5c' },
+  { id: 'eye_capsule', name: 'OCULAR CAPSULE', costTickets: 44, maxStock: 1, desc: 'Dispenses a random Ocular Stalk on a Pedestal!', color: '#d699ff' },
+  { id: 'guild_seal', name: 'FORGED GUILD SEAL', costTickets: 46, maxStock: 1, desc: '+1 Guild Bounty Seal toward the Guildhall!', color: '#78b4ff' },
+  { id: 'tier_catalyst', name: 'TIER CATALYST', costTickets: 52, maxStock: 1, desc: 'Ascends a random equipped Eye Stalk by +1 Tier (or spawns Relic)!', color: '#ffaa33' },
+  { id: 'arcade_relic', name: 'ARCADE RELIC', costTickets: 58, maxStock: 1, desc: 'Spawns 1 of 4 Exclusive Sunken Arcade Relics on a Pedestal!', color: '#ffd54f' },
 ];
+
+export function getArcadePrizeStock(machine: AltarMachine | undefined, prizeId: ArcadePrizeId): number {
+  const prize = ARCADE_PRIZES.find((pr) => pr.id === prizeId);
+  if (!prize) return 0;
+  if (!machine) return prize.maxStock;
+  if (!machine.prizeStock) {
+    machine.prizeStock = {};
+    for (const def of ARCADE_PRIZES) {
+      machine.prizeStock[def.id] = def.maxStock;
+    }
+  }
+  return machine.prizeStock[prizeId] ?? prize.maxStock;
+}
 
 export type ArcadeRank = 'BRONZE' | 'SILVER' | 'GOLD' | 'S-RANK';
 
-/** Computes harmonized Arcade rank & awards tickets + physical Gold/S-Rank prize-chute drops! */
+/** Computes harmonized Arcade rank & awards tickets (1..20 TIX) + modest physical Gold/S-Rank prize-chute drops! */
 export function awardArcadeCabinetResult(
   ctx: CombatContext,
   machine: AltarMachine,
   rawTickets: number,
 ): { ticketsAwarded: number; rank: ArcadeRank; chuteBonusText: string | null } {
-  const ticketsAwarded = clamp(Math.round(rawTickets), 2, 28);
+  const ticketsAwarded = clamp(Math.round(rawTickets), 1, 20);
   ctx.player.arcadeTickets = (ctx.player.arcadeTickets ?? 0) + ticketsAwarded;
 
   let rank: ArcadeRank = 'BRONZE';
@@ -668,21 +665,17 @@ export function awardArcadeCabinetResult(
   let chuteBonusText: string | null = null;
   const dropY = clamp(machine.y + 30, ROOM_OFFSET_Y + 26, ROOM_OFFSET_Y + ROOM_INNER_H - 18);
 
-  if (ticketsAwarded >= 22) {
+  if (ticketsAwarded >= 17) {
     rank = 'S-RANK';
     rankColor = '#ffe066';
     if (ctx.rng.chance(0.55)) {
       ctx.room.pickups.push(
-        makePickup('scroll', machine.x - 14, dropY, -16, 20, undefined, pickScrollFromPool(ctx.rng), ctx.rng),
-        makePickup('astral_heart', machine.x + 14, dropY, 16, 20, undefined, undefined, ctx.rng),
+        makePickup('scroll', machine.x, dropY, 0, 20, undefined, pickScrollFromPool(ctx.rng), ctx.rng),
       );
-      chuteBonusText = 'S-RANK CHUTE: SCROLL + ASTRAL HEART!';
+      chuteBonusText = 'S-RANK CHUTE: BONUS SCROLL!';
     } else {
-      ctx.room.pickups.push(
-        makePickup('tooth_pile', machine.x - 14, dropY, -16, 20, undefined, undefined, ctx.rng),
-        makePickup('bone_armor', machine.x + 14, dropY, 16, 20, undefined, undefined, ctx.rng),
-      );
-      chuteBonusText = 'S-RANK CHUTE: TEETH + BONE ARMOR!';
+      ctx.room.pickups.push(makePickup('bone_armor', machine.x, dropY, 0, 20, undefined, undefined, ctx.rng));
+      chuteBonusText = 'S-RANK CHUTE: BONE ARMOR!';
     }
     ctx.sound.playPickup(true);
     ctx.particles.spawnShockwave(machine.x, machine.y, 52, '#ffe066', 0.36);
@@ -691,27 +684,24 @@ export function awardArcadeCabinetResult(
     rank = 'GOLD';
     rankColor = '#ffd54f';
     const roll = ctx.rng.next();
-    if (roll < 0.28) {
-      ctx.room.pickups.push(makePickup('scroll', machine.x, dropY, 0, 22, undefined, pickScrollFromPool(ctx.rng), ctx.rng));
-      chuteBonusText = 'GOLD CHUTE: BONUS SCROLL!';
-    } else if (roll < 0.56) {
-      ctx.room.pickups.push(makePickup('tooth_pile', machine.x, dropY, 0, 22, undefined, undefined, ctx.rng));
-      chuteBonusText = 'GOLD CHUTE: BONUS TEETH!';
-    } else if (roll < 0.78) {
-      ctx.room.pickups.push(makePickup(ctx.rng.chance(0.5) ? 'key' : 'bomb', machine.x, dropY, 0, 22, undefined, undefined, ctx.rng));
-      chuteBonusText = 'GOLD CHUTE: BONUS SUPPLY!';
+    if (roll < 0.4) {
+      ctx.room.pickups.push(makePickup('key', machine.x, dropY, 0, 22, undefined, undefined, ctx.rng));
+      chuteBonusText = 'GOLD CHUTE: BONUS KEY!';
+    } else if (roll < 0.75) {
+      ctx.room.pickups.push(makePickup('bomb', machine.x, dropY, 0, 22, undefined, undefined, ctx.rng));
+      chuteBonusText = 'GOLD CHUTE: BONUS BOMB!';
     } else {
-      ctx.room.pickups.push(makePickup('red_heart', machine.x, dropY, 0, 22, undefined, undefined, ctx.rng));
-      chuteBonusText = 'GOLD CHUTE: BLOOD HEART!';
+      ctx.room.pickups.push(makePickup('half_heart', machine.x, dropY, 0, 22, undefined, undefined, ctx.rng));
+      chuteBonusText = 'GOLD CHUTE: HALF HEART!';
     }
     ctx.sound.playPickup(true);
     ctx.particles.spawnBurst(machine.x, machine.y, 14, '#ffd54f', 24, 92, 0.18, 0.42, 2);
-  } else if (ticketsAwarded >= 8) {
+  } else if (ticketsAwarded >= 10) {
     rank = 'SILVER';
     rankColor = '#7cd9eb';
   }
 
-  if (ticketsAwarded >= 8) {
+  if (ticketsAwarded >= 10) {
     progression.recordEvent({ type: 'casino_arcade_win' });
   }
 
@@ -725,7 +715,7 @@ export function awardArcadeCabinetResult(
   return { ticketsAwarded, rank, chuteBonusText };
 }
 
-/** Redeems Sunken Arcade Tickets at Old Tink-Spindle's Prize Counter! */
+/** Redeems Sunken Arcade Tickets at Old Tink-Spindle's Prize Counter (enforces v6.1 per-visit stock limits!). */
 export function redeemArcadePrize(
   ctx: CombatContext,
   machine: AltarMachine,
@@ -734,12 +724,25 @@ export function redeemArcadePrize(
   const prize = ARCADE_PRIZES.find((pr) => pr.id === prizeId);
   if (!prize) return { ok: false, message: 'Unknown prize', color: '#ff7878' };
   const p = ctx.player;
+  const remaining = getArcadePrizeStock(machine, prizeId);
+  if (remaining <= 0) {
+    ctx.sound.playHit(false);
+    return { ok: false, message: `${prize.name} is SOLD OUT for this visit!`, color: '#ff7878' };
+  }
+  if (prizeId === 'arcade_relic') {
+    const unownedArcade = ARCADE_EXCLUSIVE_RELIC_IDS.filter((id) => !p.relicIds.includes(id));
+    if (unownedArcade.length === 0) {
+      ctx.sound.playHit(false);
+      return { ok: false, message: 'You already own all 4 Exclusive Arcade Relics!', color: '#ffd54f' };
+    }
+  }
   if ((p.arcadeTickets ?? 0) < prize.costTickets) {
     ctx.sound.playHit(false);
     return { ok: false, message: `Need ${prize.costTickets} Tickets!`, color: '#ff7878' };
   }
 
   p.arcadeTickets -= prize.costTickets;
+  machine.prizeStock![prizeId] = Math.max(0, remaining - 1);
   const dropX = clamp(machine.x - 16, ROOM_OFFSET_X + 32, ROOM_OFFSET_X + ROOM_INNER_W - 32);
   const dropY = clamp(machine.y + 34, ROOM_OFFSET_Y + 32, ROOM_OFFSET_Y + ROOM_INNER_H - 22);
   const pedX = ROOM_OFFSET_X + ROOM_INNER_W / 2;
@@ -784,11 +787,9 @@ export function redeemArcadePrize(
 
   if (prizeId === 'guild_seal') {
     p.guildSeals = (p.guildSeals ?? 0) + 1;
-    p.teeth += 5;
-    progression.recordEvent({ type: 'teeth_updated', teeth: p.teeth });
     ctx.particles.spawnShockwave(p.x, p.y - 4, 56, '#78b4ff', 0.34);
-    showBanner(ctx, 'FORGED GUILD SEAL!', `GUILD BOUNTY SEALS: ${p.guildSeals} (+5T)`, prize.color, 2.6);
-    return { ok: true, message: `Forged Guild Bounty Seal #${p.guildSeals} (+5T) acquired!`, color: prize.color };
+    showBanner(ctx, 'FORGED GUILD SEAL!', `GUILD BOUNTY SEALS: ${p.guildSeals}`, prize.color, 2.6);
+    return { ok: true, message: `Forged Guild Bounty Seal #${p.guildSeals} acquired!`, color: prize.color };
   }
 
   if (prizeId === 'tier_catalyst') {
@@ -810,8 +811,11 @@ export function redeemArcadePrize(
     return { ok: true, message: `All eyes already Tier III — spawned ${def?.name ?? relicId} instead!`, color: '#ffaa33' };
   }
 
-  // Exclusive Sunken Arcade Relic Pedestal!
-  const relicId = pickArcadeRelicFromPool(ctx.rng, ctx.lootPool);
+  // Exclusive Sunken Arcade Relic Pedestal (guaranteed unowned)!
+  const unownedPool = ARCADE_EXCLUSIVE_RELIC_IDS.filter((id) => !p.relicIds.includes(id));
+  const relicId =
+    unownedPool.length > 0 ? ctx.rng.pick(unownedPool) : pickArcadeRelicFromPool(ctx.rng, ctx.lootPool);
+  ctx.lootPool.seenRelics.add(relicId);
   const def = RELIC_BY_ID[relicId];
   ctx.room.pedestals.push(makePedestal(pedX, pedY, 'relic', relicId, undefined, undefined, ctx.rng));
   ctx.particles.spawnShockwave(pedX, pedY, 58, def?.color ?? '#ffd54f', 0.38);

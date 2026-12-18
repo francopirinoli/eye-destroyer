@@ -77,13 +77,18 @@ export function updateEnemies(ctx: CombatContext, dt: number): void {
     e.ccImmunityTimer = Math.max(0, (e.ccImmunityTimer ?? 0) - dt);
     e.charmedTimer = Math.max(0, e.charmedTimer - dt);
     e.charmImmunityTimer = Math.max(0, (e.charmImmunityTimer ?? 0) - dt);
+    e.blinkIcd = Math.max(0, (e.blinkIcd ?? 0) - dt);
+    e.bossChillIcd = Math.max(0, (e.bossChillIcd ?? 0) - dt);
     e.nullifiedTimer = Math.max(0, e.nullifiedTimer - dt);
     e.blindTimer = Math.max(0, e.blindTimer - dt);
     e.armorMeltTimer = Math.max(0, e.armorMeltTimer - dt);
     e.hexTimer = Math.max(0, e.hexTimer - dt);
     if (e.hexTimer <= 0) e.hexTier = 1;
     e.stasisTimer = Math.max(0, e.stasisTimer - dt);
-    if (e.stasisTimer <= 0) e.stasisAmp = false;
+    if (e.stasisTimer <= 0) {
+      e.stasisAmp = false;
+      e.stasisTier = 1;
+    }
     e.hasteTimer = Math.max(0, e.hasteTimer - dt);
     e.gildedTimer = Math.max(0, (e.gildedTimer ?? 0) - dt);
     e.soulTetherTimer = Math.max(0, (e.soulTetherTimer ?? 0) - dt);
@@ -102,7 +107,9 @@ export function updateEnemies(ctx: CombatContext, dt: number): void {
 
     if ((e.isBoss || e.isHero) && e.recentDamageTaken > 0) {
       const decayRate = e.isBoss
-        ? Math.max(60, Math.round(e.maxHp * 0.042))
+        ? e.floorLevel >= 3
+          ? Math.max(55, Math.round(e.maxHp * 0.032))
+          : Math.max(60, Math.round(e.maxHp * 0.042))
         : Math.max(55, Math.round(e.maxHp * 0.14));
       e.recentDamageTaken = Math.max(0, e.recentDamageTaken - dt * decayRate);
     }
@@ -120,7 +127,7 @@ export function updateEnemies(ctx: CombatContext, dt: number): void {
     if (e.igniteTimer > 0) {
       e.igniteTimer -= dt;
       if (Math.floor((e.igniteTimer + dt) / 0.35) !== Math.floor(e.igniteTimer / 0.35)) {
-        damageEnemy(ctx, e, e.igniteDps * 0.35, '#ff7733', 0, 0, 'cinder');
+        damageEnemy(ctx, e, e.igniteDps * 0.35, '#ff7733', 0, 0, 'cinder', 1, false, 0, true);
         ctx.particles.spawnBurst(e.x, e.y - 4, 2, '#ff9436', 10, 30, 0.15, 0.3, 2);
         if (e.hp <= 0) continue;
       }
@@ -132,7 +139,7 @@ export function updateEnemies(ctx: CombatContext, dt: number): void {
       if (Math.floor((e.bleedTimer + dt) / 0.35) !== Math.floor(e.bleedTimer / 0.35)) {
         const moving = Math.hypot(e.vx, e.vy) > 22;
         const bleedBoost = (moving ? 1.45 : 1.0) * (hasSynergy(ctx.player, 'sanguine_thorns') ? 1.4 : 1.0);
-        damageEnemy(ctx, e, e.bleedDps * 0.35 * bleedBoost, '#ff5978', 0, 0, 'thorn');
+        damageEnemy(ctx, e, e.bleedDps * 0.35 * bleedBoost, '#ff5978', 0, 0, 'thorn', 1, false, 0, true);
         ctx.particles.spawnBurst(e.x, e.y - 2, 2, '#e02847', 12, 35, 0.14, 0.28, 2);
         if (e.hp <= 0) continue;
       }
@@ -147,7 +154,7 @@ export function updateEnemies(ctx: CombatContext, dt: number): void {
         const stackScale = 1 + (stacks - 1) * 0.35;
         const gildedBoost = (e.gildedTimer ?? 0) > 0 && hasSynergy(ctx.player, 'gilded_swarm') ? 1.35 : 1.0;
         const tickDmg = (e.parasiteDps ?? 9) * 0.4 * stackScale * gildedBoost;
-        damageEnemy(ctx, e, tickDmg, '#e66ba8', 0, 0, 'parasite', e.parasiteTier ?? 1);
+        damageEnemy(ctx, e, tickDmg, '#e66ba8', 0, 0, 'parasite', e.parasiteTier ?? 1, false, 0, true);
         ctx.particles.spawnBurst(e.x, e.y - 3, 2, gildedBoost > 1 ? '#ffd54f' : '#e66ba8', 12, 38, 0.14, 0.28, 2);
         if (hasSynergy(ctx.player, 'endless_brood') && ctx.rng.chance(0.28)) {
           const gz = spawnPlayerProjectile(
@@ -203,20 +210,30 @@ export function updateEnemies(ctx: CombatContext, dt: number): void {
     const frozenEpoch = e.stasisTimer > 0 && e.chillTimer > 0 && hasSynergy(ctx.player, 'stasis_shatter');
     const hasteMult = e.hasteTimer > 0 ? 1.38 : 1.0;
     const bossOrHero = e.isBoss || Boolean(e.isHero);
+    const sTier = e.stasisTier ?? 1;
+    const stasisSlow = bossOrHero
+      ? sTier >= 3
+        ? 0.70
+        : sTier >= 2
+          ? 0.76
+          : 0.82
+      : sTier >= 3
+        ? 0.45
+        : sTier >= 2
+          ? 0.55
+          : 0.65;
     const baseSlow = frozenEpoch
       ? bossOrHero
-        ? 0.56
-        : 0.22
+        ? 0.58
+        : 0.25
       : e.stasisTimer > 0
-        ? bossOrHero
-          ? 0.68
-          : 0.45
+        ? stasisSlow
         : e.chillTimer > 0
           ? bossOrHero
-            ? 0.72
-            : 0.52
+            ? 0.74
+            : 0.54
           : (e.brittleTimer ?? 0) > 0
-            ? 0.7
+            ? 0.72
             : 1.0;
     const speedMult = baseSlow * hasteMult;
 

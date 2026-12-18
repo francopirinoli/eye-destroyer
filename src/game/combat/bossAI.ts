@@ -39,8 +39,9 @@ function spawnMatriarchOozelings(ctx: CombatContext, boss: Enemy): void {
     const oozeling = spawnEnemy('slime', ox, oy, 2, 'none', ctx.rng);
     oozeling.isOozeling = true;
     oozeling.name = 'Matriarch Oozeling';
-    oozeling.hp = 70;
-    oozeling.maxHp = 70;
+    const oozeHp = Math.max(95, Math.round(boss.maxHp * 0.06));
+    oozeling.hp = oozeHp;
+    oozeling.maxHp = oozeHp;
     oozeling.radius = 7;
     oozeling.speed = 54;
     oozeling.spawnTimer = 0.4;
@@ -60,8 +61,9 @@ function spawnMalakorOculusDrone(ctx: CombatContext, boss: Enemy): void {
   const ox = clamp(boss.x + 56, ROOM_OFFSET_X + 32, ROOM_OFFSET_X + ROOM_INNER_W - 32);
   const oy = clamp(boss.y - 26, ROOM_OFFSET_Y + 32, ROOM_OFFSET_Y + ROOM_INNER_H - 32);
   const drone = spawnEnemy('oculus_drone', ox, oy, 3, 'none', ctx.rng);
-  drone.hp = 145;
-  drone.maxHp = 145;
+  const droneHp = Math.max(240, Math.round(boss.maxHp * 0.085));
+  drone.hp = droneHp;
+  drone.maxHp = droneHp;
   drone.spawnTimer = 0.45;
   ctx.room.enemies.push(drone);
   const bs = boss.bossState;
@@ -98,8 +100,9 @@ function ensureVeloraMirrors(ctx: CombatContext, boss: Enemy, desiredCount: numb
   for (let i = 0; i < toSpawn; i++) {
     const [mx, my] = spots[(existing.length + i) % spots.length];
     const m = spawnEnemy('ice_mirror', mx, my, 5, 'none', ctx.rng);
-    m.hp = 125;
-    m.maxHp = 125;
+    const mirrorHp = Math.max(260, Math.round(boss.maxHp * 0.058));
+    m.hp = mirrorHp;
+    m.maxHp = mirrorHp;
     m.spawnTimer = 0.4;
     ctx.room.enemies.push(m);
     existing.push(m);
@@ -125,8 +128,9 @@ function ensureXylosStalks(ctx: CombatContext, boss: Enemy, desiredCount: number
   for (let i = 0; i < toSpawn; i++) {
     const [sx, sy] = spots[(existing.length + i + Math.floor(boss.animTimer)) % spots.length];
     const stalk = spawnEnemy('spore_stalk', sx, sy, 6, 'none', ctx.rng);
-    stalk.hp = 195;
-    stalk.maxHp = 195;
+    const stalkHp = Math.max(380, Math.round(boss.maxHp * 0.068));
+    stalk.hp = stalkHp;
+    stalk.maxHp = stalkHp;
     stalk.spawnTimer = 0.45;
     ctx.room.enemies.push(stalk);
     existing.push(stalk);
@@ -149,8 +153,9 @@ function spawnXylosHusks(ctx: CombatContext, boss: Enemy): void {
     const hx = clamp(boss.x + side * 62, ROOM_OFFSET_X + 34, ROOM_OFFSET_X + ROOM_INNER_W - 34);
     const hy = clamp(boss.y + (i === 0 ? -34 : 34), ROOM_OFFSET_Y + 34, ROOM_OFFSET_Y + ROOM_INNER_H - 34);
     const husk = spawnEnemy('spore_husk', hx, hy, 6, 'none', ctx.rng);
-    husk.hp = 185;
-    husk.maxHp = 185;
+    const huskHp = Math.max(340, Math.round(boss.maxHp * 0.055));
+    husk.hp = huskHp;
+    husk.maxHp = huskHp;
     husk.spawnTimer = 0.45;
     ctx.room.enemies.push(husk);
     ctx.particles.spawnShockwave(hx, hy, 24, '#a3ff57', 0.25);
@@ -175,8 +180,9 @@ function ensureAstraeosStarNodes(ctx: CombatContext, boss: Enemy, desiredCount: 
     const spot = spots.find(([sx, sy]) => !existing.some((n) => dist(n.x, n.y, sx, sy) < 35)) ?? spots[i % spots.length];
     const [nx, ny] = spot;
     const node = spawnEnemy('star_node', nx, ny, 7, 'none', ctx.rng);
-    node.hp = 160;
-    node.maxHp = 160;
+    const nodeHp = Math.max(420, Math.round(boss.maxHp * 0.055));
+    node.hp = nodeHp;
+    node.maxHp = nodeHp;
     node.spawnTimer = 0.4;
     ctx.room.enemies.push(node);
     existing.push(node);
@@ -198,8 +204,9 @@ function ensureXanathosImperialNodes(ctx: CombatContext, boss: Enemy, desiredCou
     const nx = clamp(boss.x + side * 66, ROOM_OFFSET_X + 34, ROOM_OFFSET_X + ROOM_INNER_W - 34);
     const ny = clamp(boss.y + (side > 0 ? -32 : 32), ROOM_OFFSET_Y + 34, ROOM_OFFSET_Y + ROOM_INNER_H - 34);
     const node = spawnEnemy('imperial_node', nx, ny, 8, 'none', ctx.rng);
-    node.hp = 180;
-    node.maxHp = 180;
+    const impHp = Math.max(620, Math.round(boss.maxHp * 0.065));
+    node.hp = impHp;
+    node.maxHp = impHp;
     node.spawnTimer = 0.4;
     ctx.room.enemies.push(node);
     existing.push(node);
@@ -459,8 +466,10 @@ export function updateBossAI(
   const hard = Boolean(ctx.floor.hardMode);
   const staggerSlow = (bs.vulnerableTimer ?? 0) > 0 && bs.staggered ? 0.34 : 1.0;
   const staggerCdMult = (bs.vulnerableTimer ?? 0) > 0 && bs.staggered ? 0.45 : 1.0;
+  // v6.1 Late-game Boss Tempo: Tier III-VIII & Secret Bosses cycle attacks faster (+4% to +22%) so they pressure high-DPS builds!
+  const tierTempo = b.floorLevel >= 3 ? 1 + Math.min(0.22, (b.floorLevel - 2) * 0.036) : 1.0;
   const spd = b.speed * speedMult * staggerSlow * (b.phase >= 2 ? 1.18 : 1) * (hard ? 1.08 : 1);
-  b.attackCooldown -= dt * speedMult * staggerCdMult * (hard ? 1.15 : 1);
+  b.attackCooldown -= dt * speedMult * staggerCdMult * tierTempo * (hard ? 1.15 : 1);
 
   // =========================================================================
   // BOSS 1: THE OSSUARY WARDEN (Frontal Bone Bulwark — bait Charge into Wall or Sarcophagus to Stagger!)
@@ -2355,9 +2364,10 @@ export function updateBossAI(
     const cy = ROOM_OFFSET_Y + ROOM_INNER_H / 2;
     const hpRatio = b.hp / Math.max(1, b.maxHp);
 
-    // Phase-Gate I @ 65% HP: Abyssal Submersion + 3 Phantasmal Mirages!
-    if (hpRatio <= 0.65 && (bs.phaseGatesTriggered ?? 0) < 1) {
-      bs.phaseGatesTriggered = 1;
+    // Phase-Gate I @ 68% HP: Abyssal Submersion + 3 Phantasmal Mirages!
+    // v6.1 Bugfix: Uses dedicated `bs.abolethPhaseTriggered` so universal damage.ts Phase-Gates never swallow S'gothra's signature phases!
+    if (hpRatio <= 0.68 && (bs.abolethPhaseTriggered ?? 0) < 1) {
+      bs.abolethPhaseTriggered = 1;
       b.phase = 2;
       bs.action = 'aboleth_submerge';
       bs.actionTimer = 9.0;
@@ -2383,9 +2393,9 @@ export function updateBossAI(
       return;
     }
 
-    // Phase-Gate II @ 30% HP: Maelstrom of the Spire + 3 Abyssal Tentacle Spires!
-    if (hpRatio <= 0.3 && (bs.phaseGatesTriggered ?? 0) < 2) {
-      bs.phaseGatesTriggered = 2;
+    // Phase-Gate II @ 34% HP: Maelstrom of the Spire + 3 Abyssal Tentacle Spires!
+    if (hpRatio <= 0.34 && (bs.abolethPhaseTriggered ?? 0) < 2) {
+      bs.abolethPhaseTriggered = 2;
       b.phase = 3;
       bs.action = 'aboleth_maelstrom';
       bs.actionTimer = 10.0;

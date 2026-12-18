@@ -16,6 +16,30 @@ export interface EyeDefinition {
   description: string;
   lore?: string;
   tierBonuses: [string, string];
+  /** v6.1 Tier I / II / III status proc chance (0..1) — single source of truth for gameplay & tooltips */
+  statusProc?: [number, number, number];
+  /** Short status label shown alongside Tier proc % in tooltips (e.g. 'CHARM', 'CHILL', 'HEX') */
+  statusProcLabel?: string;
+}
+
+/** Returns the v6.1 tier-scaled status proc probability for an eye (clamped 0..1). */
+export function getEyeStatusProcChance(eyeId: EyeId, tier = 1, procCoeff = 1): number {
+  const def = EYE_DEFINITIONS[eyeId];
+  if (!def?.statusProc) return 1;
+  const idx = Math.max(0, Math.min(2, Math.round(tier) - 1));
+  return Math.max(0, Math.min(1, def.statusProc[idx] * procCoeff));
+}
+
+/** Formats a compact Tier I/II/III proc percentage summary for tooltips & Grimoire cards. */
+export function formatEyeStatusProcSummary(eyeId: EyeId, activeTier?: number): string | null {
+  const def = EYE_DEFINITIONS[eyeId];
+  if (!def?.statusProc) return null;
+  const label = def.statusProcLabel ?? 'STATUS';
+  const parts = def.statusProc.map((p, i) => {
+    const pct = `${Math.round(p * 100)}%`;
+    return activeTier === i + 1 ? `[${pct}]` : pct;
+  });
+  return `${label} PROC: ${parts.join(' / ')}`;
 }
 
 export const EYE_DEFINITIONS: Record<EyeId, EyeDefinition> = {
@@ -46,8 +70,10 @@ export const EYE_DEFINITIONS: Record<EyeId, EyeDefinition> = {
     range: 142,
     projSpeed: 0,
     autoTrackRear: false,
-    description: 'Searing crimson ray that pierces close foes and stacks Ignite burn.',
-    tierBonuses: ['Wider flame + longer reach', 'Ignites ground patches on hit'],
+    description: 'Searing crimson ray that pierces close foes with a tier-scaled chance to Ignite burn.',
+    tierBonuses: ['Wider flame + longer reach + higher Ignite %', 'Ignites ground patches + 65% Ignite chance'],
+    statusProc: [0.28, 0.44, 0.65],
+    statusProcLabel: 'IGNITE',
   },
   rime: {
     id: 'rime',
@@ -61,8 +87,10 @@ export const EYE_DEFINITIONS: Record<EyeId, EyeDefinition> = {
     range: 255,
     projSpeed: 270,
     autoTrackRear: false,
-    description: 'Jagged frost spears that Chill enemies and burst into 3 splinters on impact.',
-    tierBonuses: ['Splits into 5 ice shards', 'Heavy freeze chill + piercing core'],
+    description: 'Jagged frost spears that can Chill enemies and burst into 3 splinters on impact.',
+    tierBonuses: ['Splits into 5 ice shards + higher Chill %', 'Heavy freeze chill (80% proc) + piercing core'],
+    statusProc: [0.38, 0.58, 0.80],
+    statusProcLabel: 'CHILL',
   },
   bile: {
     id: 'bile',
@@ -76,8 +104,10 @@ export const EYE_DEFINITIONS: Record<EyeId, EyeDefinition> = {
     range: 220,
     projSpeed: 165,
     autoTrackRear: false,
-    description: 'Lobs globules over rocks that splash into armor-melting acid pools.',
-    tierBonuses: ['Larger pool + faster melt', 'Splashes twin caustic pools'],
+    description: 'Lobs globules over rocks that splash into armor-melting acid pools (+20% vuln on proc).',
+    tierBonuses: ['Larger pool + 60% Armor Melt proc', 'Splashes twin caustic pools + 82% Melt proc'],
+    statusProc: [0.40, 0.60, 0.82],
+    statusProcLabel: 'MELT',
   },
   tempest: {
     id: 'tempest',
@@ -121,8 +151,8 @@ export const EYE_DEFINITIONS: Record<EyeId, EyeDefinition> = {
     range: 215,
     projSpeed: 230,
     autoTrackRear: true,
-    description: 'Necrotic bolts that build Calcify; at 100%, foes petrify into fragile stone.',
-    tierBonuses: ['Double Calcify buildup', 'Petrified foes shatter into bone shards'],
+    description: 'Necrotic bolts that build Calcify (24/34/44 per hit); at 100%, foes petrify into fragile stone.',
+    tierBonuses: ['Faster Calcify buildup (34/hit)', '44 Calcify/hit + petrified foes shatter into bone shards'],
   },
   sovereign: {
     id: 'sovereign',
@@ -151,8 +181,10 @@ export const EYE_DEFINITIONS: Record<EyeId, EyeDefinition> = {
     range: 210,
     projSpeed: 205,
     autoTrackRear: true,
-    description: 'Hypnotic magenta waves that Charm monsters to turn and fight their own allies!',
-    tierBonuses: ['Longer Charm + pierces targets', 'Charmed foes detonate in psychic rings on death'],
+    description: 'Hypnotic magenta waves with a tier-scaled chance to Charm monsters to fight their own allies!',
+    tierBonuses: ['48% Charm proc + longer Charm + pierces', '68% Charm proc + charmed foes burst in psychic rings on death'],
+    statusProc: [0.30, 0.48, 0.68],
+    statusProcLabel: 'CHARM',
   },
   leech: {
     id: 'leech',
@@ -241,8 +273,10 @@ export const EYE_DEFINITIONS: Record<EyeId, EyeDefinition> = {
     range: 155,
     projSpeed: 285,
     autoTrackRear: false,
-    description: 'Close-range scatter of 5 jagged briar barbs that inflict Lacerate Bleed (extra dmg if moving).',
-    tierBonuses: ['7 piercing barbs + deeper Bleed', 'Bleeding foes burst into 4 thorns on death'],
+    description: 'Close-range scatter of 5 jagged briar barbs with a tier-scaled chance to inflict Lacerate Bleed.',
+    tierBonuses: ['7 piercing barbs + 38% Bleed/barb', '55% Bleed/barb + bleeding foes burst into 4 thorns on death'],
+    statusProc: [0.24, 0.38, 0.55],
+    statusProcLabel: 'BLEED',
   },
   mortar: {
     id: 'mortar',
@@ -301,8 +335,10 @@ export const EYE_DEFINITIONS: Record<EyeId, EyeDefinition> = {
     range: 255,
     projSpeed: 295,
     autoTrackRear: true,
-    description: 'Swift cursed daggers that brand foes with Hex (+30% damage taken from every Eye Ray!).',
-    tierBonuses: ['+40% Hex vuln + bursts for AoE on death', 'Death burst spreads Hex to nearby foes'],
+    description: 'Swift cursed daggers with a tier-scaled chance to brand foes with Hex (+25% / +32% dmg taken).',
+    tierBonuses: ['55% Hex proc (+32% vuln) + AoE death burst', '78% Hex proc + death burst spreads Hex'],
+    statusProc: [0.35, 0.55, 0.78],
+    statusProcLabel: 'HEX',
   },
   halo: {
     id: 'halo',
@@ -331,8 +367,10 @@ export const EYE_DEFINITIONS: Record<EyeId, EyeDefinition> = {
     range: 265,
     projSpeed: 320,
     autoTrackRear: false,
-    description: 'Piercing golden coin-ray that brands foes Gilded (+15% dmg taken); Gilded kills burst into coin shrapnel & bonus Teeth!',
-    tierBonuses: ['Wider coin-lance + higher Tooth drop chance', 'Gilded kills erupt in 6 piercing gold coins + twin volley'],
+    description: 'Piercing golden coin-ray that can brand foes Gilded (+15% dmg); Gilded kills burst into coins & bonus Teeth!',
+    tierBonuses: ['62% Gilded proc + wider lance + higher Tooth chance', '85% Gilded proc + 6 gold coins on kill + twin volley'],
+    statusProc: [0.40, 0.62, 0.85],
+    statusProcLabel: 'GILDED',
   },
   spore: {
     id: 'spore',
@@ -346,8 +384,10 @@ export const EYE_DEFINITIONS: Record<EyeId, EyeDefinition> = {
     range: 215,
     projSpeed: 145,
     autoTrackRear: false,
-    description: 'Drifting bioluminescent puffballs that linger as hovering spore mines, blinding foes & chain-popping nearby puffs!',
-    tierBonuses: ['Wider burst + leaves friendly toxic spore cloud', 'Launches twin chain-detonating puffballs'],
+    description: 'Drifting bioluminescent puffballs that hover as spore mines, blinding foes & chain-popping nearby puffs!',
+    tierBonuses: ['55% Blind proc + wider burst + toxic spore cloud', '75% Blind proc + twin chain-detonating puffballs'],
+    statusProc: [0.35, 0.55, 0.75],
+    statusProcLabel: 'BLIND',
   },
   parasite: {
     id: 'parasite',
@@ -361,8 +401,10 @@ export const EYE_DEFINITIONS: Record<EyeId, EyeDefinition> = {
     range: 245,
     projSpeed: 240,
     autoTrackRear: true,
-    description: 'Homing ocular grubs that latch onto foes for gnawing DoT and burst into 2 hunting larvae when their host dies!',
-    tierBonuses: ['Heavy gnawing DoT + hatches 3 larvae on kill', 'Fires twin larvae & infested foes take +18% bonus dmg'],
+    description: 'Homing ocular grubs that can latch onto foes for gnawing DoT and hatch hunting larvae on host death!',
+    tierBonuses: ['75% latch proc + heavier DoT + 3 larvae on kill', '95% latch proc + twin larvae + +18% infested dmg'],
+    statusProc: [0.55, 0.75, 0.95],
+    statusProcLabel: 'INFEST',
   },
   prism_lance: {
     id: 'prism_lance',
@@ -452,7 +494,9 @@ export const EYE_DEFINITIONS: Record<EyeId, EyeDefinition> = {
     projSpeed: 0,
     autoTrackRear: true,
     description: 'Calls down an instant vertical celestial light pillar directly onto targets, ignoring all cover and shields!',
-    tierBonuses: ['Wider holy pillar + melts armor & blinds foes', 'Strikes with twin cascading celestial starbursts'],
+    tierBonuses: ['Wider holy pillar + 50% Armor Melt & Blind proc', '75% Melt/Blind proc + twin cascading celestial starbursts'],
+    statusProc: [0, 0.50, 0.75],
+    statusProcLabel: 'SMITE',
   },
   abyss_maw: {
     id: 'abyss_maw',
@@ -499,8 +543,10 @@ export const EYE_DEFINITIONS: Record<EyeId, EyeDefinition> = {
     range: 260,
     projSpeed: 280,
     autoTrackRear: false,
-    description: 'Spatial tear that teleports foes into nearby walls for Slam damage, swaps places with bombs/barrels, and tears rifts on bosses!',
-    tierBonuses: ['Wider warp-slam shockwave + breaks cracked rocks', 'Tears lingering mini-rifts that pull & stun foes'],
+    description: 'Spatial tear with a tier-scaled chance to warp foes into walls for Slam damage, or swap bombs/barrels!',
+    tierBonuses: ['65% Warp proc + wider slam shockwave + breaks cracked rocks', '85% Warp proc + lingering mini-rifts'],
+    statusProc: [0.45, 0.65, 0.85],
+    statusProcLabel: 'WARP',
   },
   dice_eye: {
     id: 'dice_eye',
@@ -589,8 +635,10 @@ export const EYE_DEFINITIONS: Record<EyeId, EyeDefinition> = {
     range: 220,
     projSpeed: 245,
     autoTrackRear: false,
-    description: 'Psionic pulse that flips hostile bullets back at enemies as player missiles and scrambles minds into brief Charm/Mutiny!',
-    tierBonuses: ['Wider bullet-inversion field + reflected shots deal 2x dmg', 'Reflected bullets home onto foes + pierces cover'],
+    description: 'Psionic pulse that flips hostile bullets back at enemies and has a tier-scaled chance to Charm/Mutiny foes!',
+    tierBonuses: ['36% Mutiny proc + wider flip field + 2x reflected dmg', '52% Mutiny proc + homing reflected shots + pierces cover'],
+    statusProc: [0.22, 0.36, 0.52],
+    statusProcLabel: 'MUTINY',
   },
   clockwork_pendulum: {
     id: 'clockwork_pendulum',
@@ -619,8 +667,10 @@ export const EYE_DEFINITIONS: Record<EyeId, EyeDefinition> = {
     range: 240,
     projSpeed: 205,
     autoTrackRear: false,
-    description: 'Lobs dark brine globes leaving Abyssal Ink Pools that Blind foes and conduct +35% bonus dmg from Lightning, Frost & Psionics!',
-    tierBonuses: ['Larger conductive ink pools + stronger Blind slow', 'Lobs twin ink globes + ink pools tick abyssal damage'],
+    description: 'Lobs dark brine globes leaving conductive Abyssal Ink Pools (+25% Lightning/Frost/Psionic dmg) that can Blind & Chill!',
+    tierBonuses: ['55% Blind proc + larger conductive ink pools', '75% Blind proc + twin ink globes + abyssal tick dmg'],
+    statusProc: [0.35, 0.55, 0.75],
+    statusProcLabel: 'INK BLIND',
   },
 };
 

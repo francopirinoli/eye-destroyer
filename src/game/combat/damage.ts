@@ -1,4 +1,5 @@
 import { spawnEnemy } from '../../content/enemies';
+import { getEyeStatusProcChance } from '../../content/eyes';
 import { angleBetween, angleDiff, clamp, dist } from '../../engine/math';
 import {
   addCentralMotes,
@@ -808,6 +809,8 @@ export function damageEnemy(
   sourceEye?: EyeId,
   sourceTier = 1,
   fromTether = false,
+  procCoeff = 1,
+  isDot = false,
 ): void {
   if (enemy.hp <= 0 || enemy.spawnTimer > 0) return;
   if (enemy.submergeTimer > 0) return;
@@ -899,6 +902,10 @@ export function damageEnemy(
   }
 
   let dmg = rawDamage;
+  // v6.1 Boss DoT resistance: sustained Ignite/Bleed/Parasite/Acid ticks deal 65% to bosses and feed Burst-Armor
+  if (isDot && enemy.isBoss) {
+    dmg *= 0.65;
+  }
   // Depth IV Molten Anvil Colossus: exposed glowing Cooling Vent weak-spot takes +55% bonus damage!
   const hitCoolingVent = enemy.kind === 'forge_behemoth' && (enemy.coolingTimer ?? 0) > 0;
   if (hitCoolingVent) {
@@ -917,14 +924,73 @@ export function damageEnemy(
       ctx.sound.playShieldBlock(false);
     }
   }
-  if (enemy.nullifiedTimer > 0) dmg *= 1.3;
-  if (enemy.petrifiedTimer > 0) dmg *= 1.5;
-  if ((enemy.brittleTimer ?? 0) > 0) dmg *= 1.25;
-  if (enemy.armorMeltTimer > 0) dmg *= 1.25;
-  if (enemy.hexTimer > 0) dmg *= enemy.hexTier >= 2 ? 1.4 : 1.3;
-  if (enemy.stasisTimer > 0 && enemy.stasisAmp) dmg *= 1.25;
-  if ((enemy.gildedTimer ?? 0) > 0) dmg *= 1.15;
-  if ((enemy.parasiteTimer ?? 0) > 0 && (enemy.parasiteTier ?? 1) >= 3) dmg *= 1.18;
+  // v6.1 Combined Vulnerability Debuff Multiplier (full uncapped stacking vs mobs; soft-compressed & capped at 1.85x on Bosses!)
+  let debuffMult = 1.0;
+  if (enemy.nullifiedTimer > 0) debuffMult *= 1.3;
+  if (enemy.petrifiedTimer > 0 && !enemy.isBoss) debuffMult *= 1.5;
+  if ((enemy.brittleTimer ?? 0) > 0) debuffMult *= 1.25;
+  if (enemy.armorMeltTimer > 0) debuffMult *= 1.20;
+  if (enemy.hexTimer > 0) debuffMult *= enemy.hexTier >= 2 ? 1.32 : 1.25;
+  if (enemy.stasisTimer > 0 && enemy.stasisAmp) debuffMult *= 1.25;
+  if ((enemy.gildedTimer ?? 0) > 0) debuffMult *= 1.15;
+  if ((enemy.parasiteTimer ?? 0) > 0 && (enemy.parasiteTier ?? 1) >= 3) debuffMult *= 1.18;
+
+  // v6.0 Kraken Inkwell: Conductive Abyssal Ink Pool amplifies Lightning, Frost & Psionic damage (+25%, inside Boss debuff cap & Burst-Armor!)
+  if (
+    sourceEye === 'tempest' ||
+    sourceEye === 'rime' ||
+    sourceEye === 'psionic_inversion' ||
+    sourceEye === 'void'
+  ) {
+    const inkPool = ctx.pools.find(
+      (pool) => pool.kind === 'ink' && pool.fromPlayer && dist(pool.x, pool.y, enemy.x, enemy.y) <= pool.radius + enemy.radius,
+    );
+    if (inkPool) {
+      debuffMult *= 1.25;
+      if (sourceEye === 'tempest' && hasSynergy(ctx.player, 'abyssal_eel_shock') && !fromTether) {
+        debuffMult *= 1.32;
+        ctx.sound.playSynergyProc();
+        ctx.particles.spawnShockwave(inkPool.x, inkPool.y, inkPool.radius, '#5ce8ff', 0.24);
+        for (const other of ctx.room.enemies) {
+          if (
+            other.hp > 0 &&
+            other.id !== enemy.id &&
+            dist(inkPool.x, inkPool.y, other.x, other.y) <= inkPool.radius + other.radius + 12
+          ) {
+            ctx.beams.push({
+              x1: enemy.x,
+              y1: enemy.y,
+              x2: other.x,
+              y2: other.y,
+              color: '#5ce8ff',
+              coreColor: '#ffffff',
+              width: 3,
+              life: 0.16,
+              maxLife: 0.16,
+              jagged: true,
+            });
+            damageEnemy(ctx, other, rawDamage * 0.85 * getSynergyPower(ctx.player), '#5ce8ff', 0, 15, 'tempest', sourceTier, true);
+          }
+        }
+      } else if (sourceEye === 'rime' && hasSynergy(ctx.player, 'black_ice_trench')) {
+        debuffMult *= 1.3;
+        enemy.chillTimer = Math.max(enemy.chillTimer, 3.2);
+        if ((enemy.ccImmunityTimer ?? 0) <= 0) {
+          enemy.brittleTimer = Math.max(enemy.brittleTimer ?? 0, 2.3);
+          enemy.ccImmunityTimer = enemy.isBoss ? 7.0 : 3.5;
+        }
+        ctx.particles.spawnText(enemy.x, enemy.y - 18, 'BLACK ICE!', '#78f2ff', 0.65);
+      } else if (sourceEye === 'psionic_inversion' && hasSynergy(ctx.player, 'mind_black_brine')) {
+        debuffMult *= 1.32;
+        ctx.particles.spawnShockwave(enemy.x, enemy.y, 44, '#7ef2e6', 0.24);
+      }
+    }
+  }
+
+  if (enemy.isBoss && debuffMult > 1.45) {
+    debuffMult = Math.min(1.85, 1.45 + (debuffMult - 1.45) * 0.45);
+  }
+  dmg *= debuffMult;
   if (enemy.heroState && enemy.heroState.radiantShieldTimer > 0) {
     dmg *= 0.55;
     ctx.particles.spawnBurst(enemy.x, enemy.y, 2, '#ffe880', 18, 45, 0.1, 0.22, 1);
@@ -1076,8 +1142,8 @@ export function damageEnemy(
           }
         }
       } else if ((bs.flankBonusMult ?? 1) > 1 && diff >= Math.PI - 1.15) {
+        // v6.1 Flank Crits keep their flanking multiplier, but now respect Boss Adaptive Burst-Armor (only Stagger Vulnerability bypasses!)
         dmg *= bs.flankBonusMult!;
-        bossVulnerableCrit = true;
         if (enemy.hitFlash <= 0) {
           ctx.particles.spawnBurst(enemy.x, enemy.y, 6, '#ffe880', 25, 80, 0.12, 0.28, 2);
           ctx.particles.spawnText(enemy.x, enemy.y - 26, 'FLANK CRIT!', '#ffe880', 0.65);
@@ -1093,13 +1159,24 @@ export function damageEnemy(
     }
   }
 
-  // Adaptive Boss & Hero Party Burst-Armor smoothing (v5.0: scales proportionally to Boss maxHp!)
-  // Breaking a Boss's stance (or flanking Xanathos's cone) bypasses Burst Armor up to the 28% Punish Cap!
+  // v6.1 Apply Bounty Hunter's Monocle & Critical Hits BEFORE Boss Adaptive Burst-Armor so spikes can't bypass Burst-Armor!
+  if (ctx.player.stats.bountyHuntersMonocle && (enemy.isBoss || enemy.isHero)) {
+    dmg *= 1.22;
+  }
+  const critChance = 0.05 + ctx.player.stats.luck * 0.05 + (ctx.player.stats.bountyHuntersMonocle ? 0.12 : 0);
+  const isCrit = !isDot && (hitCoolingVent || ctx.rng.chance(critChance));
+  if (isCrit && !hitCoolingVent) dmg *= 1.65;
+
+  // Adaptive Boss & Hero Party Burst-Armor smoothing (v6.1: stricter on Tier III+ Bosses, includes Crit/Ink/Monocle/DoTs!)
+  // Only breaking a Boss's stance (Stagger Vulnerability) bypasses Burst Armor, capped strictly at 22% maxHp!
   if ((enemy.isBoss || enemy.isHero) && !bossVulnerableCrit && rawDamage < 50000) {
+    const isLateBoss = enemy.isBoss && enemy.floorLevel >= 3;
     const softCap = enemy.isBoss
-      ? Math.max(85, Math.round(enemy.maxHp * 0.055))
+      ? Math.max(80, Math.round(enemy.maxHp * (isLateBoss ? 0.042 : 0.055)))
       : Math.max(85, Math.round(enemy.maxHp * 0.22));
-    const denom = enemy.isBoss ? Math.max(95, Math.round(enemy.maxHp * 0.048)) : 135;
+    const denom = enemy.isBoss
+      ? Math.max(85, Math.round(enemy.maxHp * (isLateBoss ? 0.035 : 0.048)))
+      : 135;
     if (enemy.recentDamageTaken > softCap) {
       const excess = enemy.recentDamageTaken - softCap;
       dmg *= 1 / (1 + excess / denom);
@@ -1121,102 +1198,43 @@ export function damageEnemy(
     }
   }
 
-  // v6.0 Kraken Inkwell: Conductive Abyssal Ink Pool amplifies Lightning, Frost & Psionic damage (+35%)
-  // + Synergy: Abyssal Eel Shock (2x lightning chain) & Black Ice Trench (+40% freeze shatter)!
-  if (
-    sourceEye === 'tempest' ||
-    sourceEye === 'rime' ||
-    sourceEye === 'psionic_inversion' ||
-    sourceEye === 'void'
-  ) {
-    const inkPool = ctx.pools.find(
-      (pool) => pool.kind === 'ink' && pool.fromPlayer && dist(pool.x, pool.y, enemy.x, enemy.y) <= pool.radius + enemy.radius,
-    );
-    if (inkPool) {
-      dmg *= 1.35;
-      if (sourceEye === 'tempest' && hasSynergy(ctx.player, 'abyssal_eel_shock') && !fromTether) {
-        dmg *= 1.45;
-        ctx.sound.playSynergyProc();
-        ctx.particles.spawnShockwave(inkPool.x, inkPool.y, inkPool.radius, '#5ce8ff', 0.24);
-        for (const other of ctx.room.enemies) {
-          if (
-            other.hp > 0 &&
-            other.id !== enemy.id &&
-            dist(inkPool.x, inkPool.y, other.x, other.y) <= inkPool.radius + other.radius + 12
-          ) {
-            ctx.beams.push({
-              x1: enemy.x,
-              y1: enemy.y,
-              x2: other.x,
-              y2: other.y,
-              color: '#5ce8ff',
-              coreColor: '#ffffff',
-              width: 3,
-              life: 0.16,
-              maxLife: 0.16,
-              jagged: true,
-            });
-            damageEnemy(ctx, other, rawDamage * 0.9 * getSynergyPower(ctx.player), '#5ce8ff', 0, 15, 'tempest', sourceTier, true);
-          }
-        }
-      } else if (sourceEye === 'rime' && hasSynergy(ctx.player, 'black_ice_trench')) {
-        dmg *= 1.4;
-        enemy.chillTimer = Math.max(enemy.chillTimer, 3.6);
-        enemy.brittleTimer = Math.max(enemy.brittleTimer ?? 0, 2.5);
-        ctx.particles.spawnText(enemy.x, enemy.y - 18, 'BLACK ICE!', '#78f2ff', 0.65);
-      } else if (sourceEye === 'psionic_inversion' && hasSynergy(ctx.player, 'mind_black_brine')) {
-        dmg *= 1.45;
-        ctx.particles.spawnShockwave(enemy.x, enemy.y, 44, '#7ef2e6', 0.24);
-      }
-    }
-  }
-
-  // v4.0 Phase 6 Secret Boss Relic: Bounty Hunter's Monocle (+22% Boss/Hero damage & +12% Crit Chance!)
-  if (ctx.player.stats.bountyHuntersMonocle && (enemy.isBoss || enemy.isHero)) {
-    dmg *= 1.22;
-  }
-
-  // Critical Death Glare scaled by Paranoia (Luck) + Bounty Hunter's Monocle
-  const critChance = 0.05 + ctx.player.stats.luck * 0.05 + (ctx.player.stats.bountyHuntersMonocle ? 0.12 : 0);
-  const isCrit = hitCoolingVent || ctx.rng.chance(critChance);
-  if (isCrit && !hitCoolingVent) dmg *= 1.65;
-
   let finalDmg = Math.max(1, Math.round(dmg));
 
-  // v5.0 Phase 2: Universal Boss Phase-Gate Invulnerability Stoppers (no build can melt past a Phase Gate!)
+  // v6.1 Universal Boss Phase-Gate Invulnerability Stoppers (no build can melt past a Phase Gate!)
   let triggeredPhaseGate = false;
   if (enemy.isBoss && enemy.bossState && rawDamage < 50000) {
     const bs = enemy.bossState;
-    const gates =
-      enemy.kind === 'boss_ossuary' || enemy.kind === 'boss_matriarch' ? [0.55] : [0.65, 0.3];
+    const isEarlyBoss = enemy.kind === 'boss_ossuary' || enemy.kind === 'boss_matriarch';
+    const gates = isEarlyBoss ? [0.55] : [0.68, 0.34];
     const done = bs.phaseGatesTriggered ?? 0;
     if (done < gates.length) {
       const gateHp = Math.max(1, Math.ceil(enemy.maxHp * gates[done]));
       if (enemy.hp > gateHp && enemy.hp - finalDmg <= gateHp) {
         finalDmg = Math.max(1, enemy.hp - gateHp);
         bs.phaseGatesTriggered = done + 1;
-        bs.phaseShiftTimer = 1.25;
+        bs.phaseShiftTimer = isEarlyBoss ? 1.25 : 1.45;
         bs.vulnerableTimer = 0;
         bs.staggered = false;
         bs.vulnDamageTaken = 0;
         enemy.brittleTimer = 0;
         enemy.chillTimer = 0;
         enemy.stasisTimer = 0;
-        enemy.recentDamageTaken = 0;
+        // Retain 40% burst-armor heat through phase-shift so players can't instantly dump an uncapped spike on frame 1!
+        enemy.recentDamageTaken = Math.round(enemy.recentDamageTaken * 0.4);
         triggeredPhaseGate = true;
       }
     }
 
-    // Vulnerability Punish Cap: cap single punish window to 28% maxHp so counterplay feels huge without deleting the boss!
+    // Vulnerability Punish Cap: cap single punish window to 22% maxHp (down from 28%) so counterplay rewards skill without deleting the boss!
     if (!triggeredPhaseGate && bossVulnerableCrit && (bs.vulnerableTimer ?? 0) > 0) {
-      const maxVulnPool = Math.max(120, Math.round(enemy.maxHp * 0.28));
+      const maxVulnPool = Math.max(120, Math.round(enemy.maxHp * 0.22));
       const already = bs.vulnDamageTaken ?? 0;
       if (already + finalDmg >= maxVulnPool) {
         finalDmg = Math.max(1, maxVulnPool - already);
         bs.vulnDamageTaken = maxVulnPool;
         bs.vulnerableTimer = 0;
         bs.staggered = false;
-        bs.invulnTimer = Math.max(bs.invulnTimer ?? 0, 0.45);
+        bs.invulnTimer = Math.max(bs.invulnTimer ?? 0, 0.6);
         ctx.sound.playShieldBlock(true);
         ctx.particles.spawnShockwave(enemy.x, enemy.y, 56, '#ffe066', 0.28);
         ctx.particles.spawnText(enemy.x, enemy.y - 32, 'GUARD RECOVERED!', '#ffe89c', 0.85);
@@ -1280,7 +1298,7 @@ export function damageEnemy(
         enemy.hexTier = Math.max(enemy.hexTier, 1);
       }
     }
-    if (ctx.player.stats.demonIrisPact && ctx.rng.chance(0.2)) {
+    if (ctx.player.stats.demonIrisPact && !isDot && procCoeff > 0 && ctx.rng.chance(0.2 * procCoeff)) {
       enemy.hexTimer = Math.max(enemy.hexTimer, 4.5);
       enemy.hexTier = Math.max(enemy.hexTier, 1);
     }
@@ -2642,8 +2660,13 @@ export function splashBilePool(ctx: CombatContext, pr: Projectile): void {
     });
     for (const e of ctx.room.enemies) {
       if (e.hp > 0 && dist(pr.x, pr.y, e.x, e.y) <= r + e.radius) {
-        e.blindTimer = Math.max(e.blindTimer, tier >= 2 ? 4.0 : 3.0);
-        e.chillTimer = Math.max(e.chillTimer, tier >= 2 ? 1.8 : 1.0);
+        if (ctx.rng.chance(getEyeStatusProcChance('abyssal_ink', tier))) {
+          e.blindTimer = Math.max(e.blindTimer, tier >= 2 ? 4.0 : 3.0);
+        }
+        const chillChance = tier >= 3 ? 0.68 : tier >= 2 ? 0.48 : 0.30;
+        if (ctx.rng.chance(chillChance)) {
+          e.chillTimer = Math.max(e.chillTimer, tier >= 2 ? 1.8 : 1.0);
+        }
         damageEnemy(ctx, e, pr.damage, '#6ef2dc', angleBetween(pr.x, pr.y, e.x, e.y), 35, 'abyssal_ink', tier);
       }
     }
@@ -2665,6 +2688,7 @@ export function splashBilePool(ctx: CombatContext, pr: Projectile): void {
     damagePerSec: 12 * getEffectiveDamageMult(ctx.player) * (tier >= 2 ? 1.35 : 1),
     fromPlayer: true,
     tickTimer: 0,
+    tier,
   });
 
   if (tier >= 3) {
@@ -2678,14 +2702,17 @@ export function splashBilePool(ctx: CombatContext, pr: Projectile): void {
       damagePerSec: 12 * getEffectiveDamageMult(ctx.player),
       fromPlayer: true,
       tickTimer: 0,
+      tier,
     });
   }
 
   for (const e of ctx.room.enemies) {
     if (e.hp > 0 && dist(pr.x, pr.y, e.x, e.y) <= r + e.radius) {
-      damageEnemy(ctx, e, pr.damage, '#57e36c', angleBetween(pr.x, pr.y, e.x, e.y), 45, 'bile');
-      e.armorMeltTimer = 3.0;
-      e.shieldActive = false;
+      damageEnemy(ctx, e, pr.damage, '#57e36c', angleBetween(pr.x, pr.y, e.x, e.y), 45, 'bile', tier);
+      if (ctx.rng.chance(getEyeStatusProcChance('bile', tier))) {
+        e.armorMeltTimer = Math.max(e.armorMeltTimer, 3.0);
+        e.shieldActive = false;
+      }
     }
   }
 }
@@ -2746,12 +2773,8 @@ export function detonateMortar(
     if (dist(x, y, e.x, e.y) <= blastRadius + e.radius) {
       damageEnemy(ctx, e, dmg, '#ff8547', angleBetween(x, y, e.x, e.y), 125, 'mortar', tier);
       if (hasBoneMortar) {
-        e.calcify = Math.min(100, e.calcify + (e.isBoss ? 22 : 48));
-        if (e.calcify >= 100 && e.petrifiedTimer <= 0) {
-          e.petrifiedTimer = e.isBoss ? 1.2 : 2.6;
-          e.calcify = 0;
-          ctx.particles.spawnText(e.x, e.y - 16, 'PETRIFIED!', '#f0e6d2', 0.75);
-        }
+        // v6.1 Fix: Route Bone Mortar through applyCalcifyOrPetrify so bosses receive Brittle Stone + ICD instead of unguarded 1.5x Petrify!
+        applyCalcifyOrPetrify(ctx, e, e.isBoss ? 22 : 42, false);
       }
     }
   }
@@ -2955,12 +2978,14 @@ export function detonateSporeMine(ctx: CombatContext, pr: Projectile, ignitedByC
         'spore',
         tier,
       );
-      e.blindTimer = Math.max(e.blindTimer, 2.4);
-      if (flashMycosis) {
+      if (ctx.rng.chance(getEyeStatusProcChance('spore', tier))) {
+        e.blindTimer = Math.max(e.blindTimer, 2.4);
+      }
+      if (flashMycosis && ctx.rng.chance(getEyeStatusProcChance('cinder', tier))) {
         e.igniteTimer = Math.max(e.igniteTimer, 3.2);
         e.igniteDps = Math.max(e.igniteDps, 7 * synPow * dmgMult);
       }
-      if (toxicBloom) {
+      if (toxicBloom && ctx.rng.chance(getEyeStatusProcChance('bile', tier))) {
         e.armorMeltTimer = Math.max(e.armorMeltTimer, 3.0);
         e.shieldActive = false;
       }
@@ -2979,6 +3004,7 @@ export function detonateSporeMine(ctx: CombatContext, pr: Projectile, ignitedByC
       damagePerSec: (toxicBloom ? 12 * synPow : 9) * dmgMult,
       fromPlayer: true,
       tickTimer: 0.15,
+      tier,
     });
   }
 

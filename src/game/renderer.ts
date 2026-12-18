@@ -4082,8 +4082,8 @@ export class GameRenderer {
             y: m.y - 44,
             title: 'OCULAR SLOT MACHINE',
             color: '#ff6b8b',
-            meta: `[E] SPIN - ${m.costTeeth ?? 5} TEETH (${m.usesLeft} LEFT)`,
-            desc: 'MATCH 3 REELS FOR TEETH JACKPOTS, HEARTS, KEYS, OR FREE EYE STALKS!',
+            meta: `[E] SPIN - ${m.costTeeth ?? 7} TEETH (${m.usesLeft} LEFT)`,
+            desc: 'MATCH 3 REELS FOR TEETH JACKPOTS, HEARTS, KEYS, OR RARE PEDESTALS!',
           };
         } else if (m.kind === 'shell_game') {
           best = {
@@ -4092,7 +4092,7 @@ export class GameRenderer {
             title: 'THREE-SKULL SHELL GAME',
             color: '#6ef0d4',
             meta: `[E] WAGER ${m.costTeeth ?? 10} TEETH (${m.usesLeft} LEFT)`,
-            desc: 'TRACK THE GLOWING PEARL EYE BENEATH SHUFFLING SKULLS TO WIN 2.5X!',
+            desc: 'TRACK THE PEARL EYE BENEATH SHUFFLING SKULLS FOR CASH OR RELIC PRIZES!',
           };
         } else if (m.kind === 'fortune_wheel') {
           best = {
@@ -4100,8 +4100,8 @@ export class GameRenderer {
             y: m.y - 34,
             title: 'WHEEL OF BLACK LOCH',
             color: '#ffd54f',
-            meta: `[E] SPIN - ${m.costTeeth ?? 18} TEETH (${m.usesLeft} LEFT)`,
-            desc: '8-WEDGE HIGH-STAKES WHEEL: RELICS, JACKPOT TEETH, HEARTS OR CURSES!',
+            meta: `[E] SPIN - ${m.costTeeth ?? 22} TEETH (${m.usesLeft} LEFT)`,
+            desc: '8-WEDGE HIGH-STAKES WHEEL: RELICS, JACKPOT TEETH, TRAPS OR LOCH TAX!',
           };
         } else if (m.kind === 'donation_coffer') {
           const banked = progression.getTreasuryDonated();
@@ -4563,14 +4563,21 @@ export class GameRenderer {
         1,
         'center',
       );
+      extraBadgeY -= 15;
+    }
+    if ((p.stickyTeethRooms ?? 0) > 0) {
+      this.drawRpgFrame(ctx, boxX, extraBadgeY, boxW, 13, '#ff9c4d', '#c44536');
+      drawPixelText(ctx, `TAX ${p.stickyTeethRooms}R`, boxX + Math.floor(boxW / 2), extraBadgeY + 3, '#ffae5c', 1, 'center');
     }
 
     const floorTag =
       state.floor.secretFloorId === 'guildhall'
         ? 'GUILDHALL'
-        : state.floor.secretFloorId === 'mindflayer_deep'
-          ? 'DEEP'
-          : `TIER ${state.floor.level}`;
+        : state.floor.secretFloorId === 'black_loch'
+          ? 'BLACK LOCH'
+          : state.floor.secretFloorId === 'mindflayer_deep'
+            ? 'DEEP'
+            : `TIER ${state.floor.level}`;
     const seedLabel = `${floorTag} ${state.seedCode}`;
     drawPixelText(ctx, seedLabel, VIRTUAL_W - 8, VIRTUAL_H - 11, '#948ba8', 1, 'right');
     if (state.floor.hardMode) {

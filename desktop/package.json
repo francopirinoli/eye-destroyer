@@ -1,6 +1,6 @@
 {
   "name": "eye-destroyer-desktop",
-  "version": "6.0.0",
+  "version": "6.1.0",
   "description": "Eye Destroyer — Native PC Desktop Wrapper (itch.io Windows & Linux)",
   "main": "main.cjs",
   "private": true,

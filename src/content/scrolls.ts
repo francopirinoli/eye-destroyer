@@ -72,7 +72,7 @@ export const SCROLL_DEFINITIONS: Record<ScrollId, ScrollDefinition> = {
     shortName: 'DUPLICATE',
     color: '#8cf0ff',
     isRune: true,
-    description: 'Doubles every loose pickup & unopened chest in the room.',
+    description: 'Duplicates up to 8 loose floor pickups & 1 chest (cannot clone itself or already-cloned loot).',
   },
   scroll_blood_pact: {
     id: 'scroll_blood_pact',

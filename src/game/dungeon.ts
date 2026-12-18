@@ -29,6 +29,7 @@ import {
   RoomType,
   ScrollId,
   SecretCombatVariant,
+  SecretFloorEligibility,
   SecretFloorId,
   SecretVaultVariant,
   TILE_SIZE,
@@ -1388,6 +1389,7 @@ export function populateSecretVault(
   floorLevel: number,
   lootPool: LootPoolState,
   forcedVariant?: SecretVaultVariant,
+  secretEligibility?: SecretFloorEligibility,
 ): void {
   const cx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
   const cy = ROOM_OFFSET_Y + ROOM_INNER_H / 2;
@@ -1410,29 +1412,26 @@ export function populateSecretVault(
 
   room.npc = { id: floorLevel % 2 === 1 ? 'grisk' : 'barnaby', x: cx - 104, y: cy - 52, spokeCount: 0 };
 
-  // v4.0 Phase 6: On Tiers IV–VI, Secret Vaults house a pulsing Psionic Brain-Jar Shrine opening The Mind-Flayer Deep!
-  if (floorLevel >= 4 && floorLevel <= 6) {
-    room.machines.push({
-      id: nextMachineId++,
-      kind: 'psionic_shrine',
-      x: cx + 104,
-      y: cy - 52,
-      usesLeft: 1,
-      cooldown: 0,
-      costTeeth: 25,
-    });
+  // v6.1 Secret Floor Exclusivity & Once-Per-Run Guards:
+  // Each secret branch is strictly accessible once per run, and a Secret Treasure Vault NEVER
+  // spawns both secret-floor shrines at once (Tiers IV–V roll 1 eligible shrine at a single slot).
+  const eligibleShrines: Array<'psionic_shrine' | 'tidal_sluice'> = [];
+  if (floorLevel >= 4 && floorLevel <= 6 && !secretEligibility?.visitedMindflayer) {
+    eligibleShrines.push('psionic_shrine');
   }
-
-  // v6.0 Phase 4: On Tiers II–V, Secret Treasure Vaults house a sunken Tidal Sluice Shrine opening The Black Loch!
-  if (floorLevel >= 2 && floorLevel <= 5) {
+  if (floorLevel >= 2 && floorLevel <= 5 && !secretEligibility?.visitedBlackLoch) {
+    eligibleShrines.push('tidal_sluice');
+  }
+  if (eligibleShrines.length > 0) {
+    const chosenShrine = eligibleShrines.length === 1 ? eligibleShrines[0] : rng.pick(eligibleShrines);
     room.machines.push({
       id: nextMachineId++,
-      kind: 'tidal_sluice',
+      kind: chosenShrine,
       x: cx + 104,
-      y: cy + 52,
+      y: cy - 48,
       usesLeft: 1,
       cooldown: 0,
-      costTeeth: 20,
+      costTeeth: chosenShrine === 'psionic_shrine' ? 25 : 20,
     });
   }
 
@@ -1455,9 +1454,11 @@ export function populateSecretVault(
         cabinetGame: gameId,
         x: cx,
         y: cy - 4,
-        usesLeft: 3,
+        usesLeft: 2,
+        maxUses: 2,
+        playsUsed: 0,
         cooldown: 0,
-        costTeeth: 5, // Discounted smuggler cabinet!
+        costTeeth: 8, // Discounted smuggler cabinet (2 plays max)
       });
       room.pickups.push(
         makePickup('tooth_pile', cx - 58, cy + 32, 0, 0, undefined, undefined, rng),
@@ -1473,11 +1474,15 @@ export function populateSecretVault(
         kind: 'slot_machine',
         x: cx,
         y: cy - 4,
-        usesLeft: 6,
+        usesLeft: 4,
+        maxUses: 4,
+        playsUsed: 0,
         cooldown: 0,
-        costTeeth: 4, // Discounted secret parlor machine!
+        costTeeth: 6, // Discounted secret parlor machine (4 spins max)
         lastReels: ['tooth', 'eye', 'crown'],
         spinTimer: 0,
+        spinDuration: 1.45,
+        pendingSlotSpin: null,
       });
       room.pickups.push(
         makePickup('tooth_pile', cx - 56, cy + 34, 0, 0, undefined, undefined, rng),
@@ -1672,6 +1677,7 @@ function populateSpecialRoom(
   lootPool: LootPoolState,
   hardMode = false,
   curse: FloorCurse = 'none',
+  secretEligibility?: SecretFloorEligibility,
 ): void {
   const cx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
   const cy = ROOM_OFFSET_Y + ROOM_INNER_H / 2;
@@ -1760,11 +1766,11 @@ function populateSpecialRoom(
         kind: 'slot_machine',
         x: cx - 92,
         y: cy + 4,
-        usesLeft: 8,
-        maxUses: 8,
+        usesLeft: 6,
+        maxUses: 6,
         playsUsed: 0,
         cooldown: 0,
-        costTeeth: 5,
+        costTeeth: 7,
         lastReels: ['tooth', 'eye', 'crown'],
         spinTimer: 0,
         spinDuration: 1.45,
@@ -1790,7 +1796,7 @@ function populateSpecialRoom(
         maxUses: 2,
         playsUsed: 0,
         cooldown: 0,
-        costTeeth: 18,
+        costTeeth: 22,
       },
     );
     return;
@@ -1798,7 +1804,7 @@ function populateSpecialRoom(
 
   if (room.type === 'arcade') {
     // THE SUNKEN ARCADE (Svirfneblin Minigame Parlor) — hosted by Old Tink-Spindle!
-    // Randomly selects 3 distinct cabinets from the 6 classic Underdark retro minigames (capped at 3 plays per cabinet per visit!).
+    // Randomly selects 3 distinct cabinets from the 6 classic Underdark retro minigames (capped at 2 plays per cabinet per visit).
     const tiles = emptyTiles();
     clearDoorClearances(tiles);
     room.tiles = tiles;
@@ -1814,11 +1820,11 @@ function populateSpecialRoom(
         cabinetGame: pickedGames[i],
         x: cabXs[i],
         y: cy + 12,
-        usesLeft: 3,
-        maxUses: 3,
+        usesLeft: 2,
+        maxUses: 2,
         playsUsed: 0,
         cooldown: 0,
-        costTeeth: 8,
+        costTeeth: 10,
       });
     }
     room.machines.push({
@@ -1828,6 +1834,15 @@ function populateSpecialRoom(
       y: cy - 56,
       usesLeft: 99,
       cooldown: 0,
+      prizeStock: {
+        supply_pack: 2,
+        aegis_pack: 2,
+        feast_box: 1,
+        eye_capsule: 1,
+        guild_seal: 1,
+        tier_catalyst: 1,
+        arcade_relic: 1,
+      },
     });
     return;
   }
@@ -1907,7 +1922,7 @@ function populateSpecialRoom(
   }
 
   if (room.type === 'secret') {
-    populateSecretVault(room, rng, floorLevel, lootPool);
+    populateSecretVault(room, rng, floorLevel, lootPool, undefined, secretEligibility);
     return;
   }
 
@@ -2110,6 +2125,7 @@ export function generateFloor(
   baseRng: SeededRNG,
   lootPool: LootPoolState,
   hardMode = false,
+  secretEligibility?: SecretFloorEligibility,
 ): FloorData {
   const rng = baseRng.fork(floorLevel * 7919);
 
@@ -2382,7 +2398,7 @@ export function generateFloor(
     if (room.type === 'combat') {
       populateCombatRoom(room, rng, floorLevel, curse, chestBudget, directorState, hardMode);
     } else {
-      populateSpecialRoom(room, rng, floorLevel, lootPool, hardMode, curse);
+      populateSpecialRoom(room, rng, floorLevel, lootPool, hardMode, curse, secretEligibility);
     }
     promoteBarrelsInRoom(room);
   }

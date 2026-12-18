@@ -67,15 +67,15 @@ function extractApkFromZip(zipPath, outApkPath) {
 }
 
 // Auto-extract the GitHub Actions Android APK artifact if present
-const ghArtifactZip = path.join(DOWNLOAD_SRC, 'eye-destroyer-v6.0-android-apk.zip');
-const releaseApk = path.join(ROOT, 'release', 'eye-destroyer-v6.0-android.apk');
+const ghArtifactZip = path.join(DOWNLOAD_SRC, 'eye-destroyer-v6.1-android-apk.zip');
+const releaseApk = path.join(ROOT, 'release', 'eye-destroyer-v6.1-android.apk');
 if (fs.existsSync(ghArtifactZip)) {
   const zipMtime = fs.statSync(ghArtifactZip).mtimeMs;
   const apkMtime = fs.existsSync(releaseApk) ? fs.statSync(releaseApk).mtimeMs : 0;
   if (!fs.existsSync(releaseApk) || zipMtime > apkMtime) {
     const info = extractApkFromZip(ghArtifactZip, releaseApk);
     console.log(
-      `[OK] Extracted ${info.entryName} -> release\\eye-destroyer-v6.0-android.apk (${(info.bytes / (1024 * 1024)).toFixed(2)} MB)`,
+      `[OK] Extracted ${info.entryName} -> release\\eye-destroyer-v6.1-android.apk (${(info.bytes / (1024 * 1024)).toFixed(2)} MB)`,
     );
   }
 }
@@ -94,9 +94,9 @@ const mediaMap = [
 ];
 
 const buildMap = [
-  [path.join(ROOT, 'release', 'eye-destroyer-v6.0-web.zip'), 'eye-destroyer-v6.0-web.zip'],
-  [path.join(ROOT, 'release', 'desktop', 'Eye Destroyer-6.0.0-win.zip'), 'Eye-Destroyer-6.0.0-win.zip'],
-  [path.join(ROOT, 'release', 'eye-destroyer-v6.0-android.apk'), 'eye-destroyer-v6.0-android.apk'],
+  [path.join(ROOT, 'release', 'eye-destroyer-v6.1-web.zip'), 'eye-destroyer-v6.1-web.zip'],
+  [path.join(ROOT, 'release', 'desktop', 'Eye Destroyer-6.1.0-win.zip'), 'Eye-Destroyer-6.1.0-win.zip'],
+  [path.join(ROOT, 'release', 'eye-destroyer-v6.1-android.apk'), 'eye-destroyer-v6.1-android.apk'],
 ];
 
 fs.mkdirSync(MEDIA_DST, { recursive: true });

@@ -589,6 +589,21 @@ export function checkRoomClear(ctx: CombatContext): void {
     if (ctx.floor.secretFloorId) {
       progression.recordEvent({ type: 'secret_floor_room_cleared' });
     }
+    // v6.1 Active Sticky Teeth Curse countdown: wears off after 3 cleared combat rooms!
+    if ((ctx.player.stickyTeethRooms ?? 0) > 0) {
+      ctx.player.stickyTeethRooms = Math.max(0, (ctx.player.stickyTeethRooms ?? 0) - 1);
+      if (ctx.player.stickyTeethRooms === 0) {
+        ctx.particles.spawnText(ctx.player.x, ctx.player.y - 26, 'LOCH TAX CURSE LIFTED!', '#8cff9e', 1.1);
+      } else {
+        ctx.particles.spawnText(
+          ctx.player.x,
+          ctx.player.y - 26,
+          `LOCH TAX: ${ctx.player.stickyTeethRooms} ROOM${ctx.player.stickyTeethRooms === 1 ? '' : 'S'} LEFT`,
+          '#ff9c4d',
+          0.95,
+        );
+      }
+    }
     const dropChance = Math.min(0.46, 0.3 + ctx.player.stats.luck * 0.014);
     if (ctx.rng.chance(dropChance)) {
       const cx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
@@ -1064,6 +1079,17 @@ export function interactRoomFeature(ctx: CombatContext): boolean {
     }
 
     if (m.kind === 'psionic_shrine') {
+      if (p.visitedMindflayer) {
+        ctx.sound.playHit(false);
+        ctx.particles.spawnText(m.x, m.y - 20, 'MIND-FLAYER DEEP ALREADY CLEARED!', '#9e88c2', 1.0);
+        m.usesLeft = 0;
+        return true;
+      }
+      if (ctx.room.secretPortal) {
+        ctx.sound.playHit(false);
+        ctx.particles.spawnText(m.x, m.y - 20, 'SECRET RIFT ALREADY OPEN!', '#ffd54f', 1.0);
+        return true;
+      }
       const toothCost = m.costTeeth ?? 25;
       if (p.astralHp >= 2) {
         p.astralHp -= 2;
@@ -1097,6 +1123,17 @@ export function interactRoomFeature(ctx: CombatContext): boolean {
     }
 
     if (m.kind === 'tidal_sluice') {
+      if (p.visitedBlackLoch) {
+        ctx.sound.playHit(false);
+        ctx.particles.spawnText(m.x, m.y - 20, 'BLACK LOCH ALREADY VISITED!', '#7ab8c4', 1.0);
+        m.usesLeft = 0;
+        return true;
+      }
+      if (ctx.room.secretPortal) {
+        ctx.sound.playHit(false);
+        ctx.particles.spawnText(m.x, m.y - 20, 'SECRET RIFT ALREADY OPEN!', '#ffd54f', 1.0);
+        return true;
+      }
       const toothCost = m.costTeeth ?? 20;
       if (p.keys >= 1 && p.bombs >= 1) {
         p.keys -= 1;
@@ -1266,6 +1303,16 @@ export function interactRoomFeature(ctx: CombatContext): boolean {
     const sp = getSecretPortalPos(ctx.room);
     if (dist(p.x, p.y, sp.x, sp.y) <= 38) {
       const targetSecret = ctx.room.secretPortal;
+      if (
+        (targetSecret === 'guildhall' && p.visitedGuildhall) ||
+        (targetSecret === 'mindflayer_deep' && p.visitedMindflayer) ||
+        (targetSecret === 'black_loch' && p.visitedBlackLoch)
+      ) {
+        ctx.room.secretPortal = null;
+        ctx.sound.playHit(false);
+        ctx.particles.spawnText(sp.x, sp.y - 20, 'SECRET REALM ALREADY VISITED!', '#9e88c2', 1.0);
+        return true;
+      }
       if (targetSecret === 'guildhall') {
         if ((p.guildSeals ?? 0) >= 2) {
           p.guildSeals -= 2;
@@ -1306,10 +1353,22 @@ export function useHeldScroll(ctx: CombatContext): boolean {
       return false;
     }
   } else if (scrollId === 'scroll_mirror') {
-    const loosePickups = ctx.room.pickups.filter((pk) => !pk.price);
-    const closedChests = ctx.room.chests.filter((ch) => !ch.opened);
+    const hasOnlyMirrorScrolls =
+      ctx.room.pickups.some((pk) => !pk.price && pk.kind === 'scroll' && pk.scrollId === 'scroll_mirror') &&
+      !ctx.room.pickups.some((pk) => !pk.price && !pk.alreadyCloned && !(pk.kind === 'scroll' && pk.scrollId === 'scroll_mirror')) &&
+      !ctx.room.chests.some((ch) => !ch.opened && !ch.alreadyCloned);
+    const loosePickups = ctx.room.pickups.filter(
+      (pk) => !pk.price && !pk.alreadyCloned && !(pk.kind === 'scroll' && pk.scrollId === 'scroll_mirror'),
+    );
+    const closedChests = ctx.room.chests.filter((ch) => !ch.opened && !ch.alreadyCloned);
     if (loosePickups.length === 0 && closedChests.length === 0) {
-      ctx.particles.spawnText(p.x, p.y - 18, 'NOTHING TO DUPLICATE!', '#8cf0ff', 0.95);
+      ctx.particles.spawnText(
+        p.x,
+        p.y - 18,
+        hasOnlyMirrorScrolls ? 'CANNOT CLONE DUPLICATION RUNE!' : 'NOTHING CLONABLE HERE!',
+        '#8cf0ff',
+        1.05,
+      );
       return false;
     }
   } else if (scrollId === 'scroll_blood_pact') {
@@ -1333,7 +1392,8 @@ export function useHeldScroll(ctx: CombatContext): boolean {
   }
 
   const def = SCROLL_DEFINITIONS[scrollId];
-  const preserveScroll = p.stats.scrollSatchel && ctx.rng.chance(0.35);
+  // v6.1 Guard: scroll_satchel never preserves Rune of Duplication (prevents recursive clone loops!)
+  const preserveScroll = scrollId !== 'scroll_mirror' && p.stats.scrollSatchel && ctx.rng.chance(0.35);
   p.heldScroll = preserveScroll ? scrollId : null;
   if (preserveScroll) {
     ctx.particles.spawnText(p.x, p.y - 34, 'SATCHEL: PRESERVED!', '#d8a6ff', 0.95);
@@ -1475,21 +1535,26 @@ export function useHeldScroll(ctx: CombatContext): boolean {
       break;
     }
     case 'scroll_mirror': {
-      // Rune of Duplication: doubles every loose pickup & unopened chest in the room (safely capped)!
-      const existingPickups = ctx.room.pickups.filter((pk) => !pk.price).slice(0, 16);
+      // v6.1 Rune of Duplication: duplicates up to 8 loose uncloned pickups & 1 uncloned chest.
+      // Never duplicates itself (`scroll_mirror`) or already-cloned loot/chests, and preserves Mimic state!
+      const existingPickups = ctx.room.pickups
+        .filter((pk) => !pk.price && !pk.alreadyCloned && !(pk.kind === 'scroll' && pk.scrollId === 'scroll_mirror'))
+        .slice(0, 8);
       for (const pk of existingPickups) {
         const ox = clamp(pk.x + ctx.rng.range(-16, 16), ROOM_OFFSET_X + 16, ROOM_OFFSET_X + ROOM_INNER_W - 16);
         const oy = clamp(pk.y + ctx.rng.range(-14, 14), ROOM_OFFSET_Y + 16, ROOM_OFFSET_Y + ROOM_INNER_H - 16);
         const dup = makePickup(pk.kind, ox, oy, ctx.rng.range(-24, 24), ctx.rng.range(-20, 20), undefined, pk.scrollId, ctx.rng);
+        dup.alreadyCloned = true;
         ctx.room.pickups.push(dup);
         ctx.particles.spawnShockwave(ox, oy, 22, '#8cf0ff', 0.24);
       }
-      const existingChests = ctx.room.chests.filter((ch) => !ch.opened).slice(0, 2);
+      const existingChests = ctx.room.chests.filter((ch) => !ch.opened && !ch.alreadyCloned).slice(0, 1);
       for (const ch of existingChests) {
         const cx = clamp(ch.x + (ch.x > ROOM_OFFSET_X + ROOM_INNER_W / 2 ? -34 : 34), ROOM_OFFSET_X + 26, ROOM_OFFSET_X + ROOM_INNER_W - 26);
         const cy = ch.y;
-        const dupChest = makeChest(cx, cy, ch.tier, false, ctx.rng);
+        const dupChest = makeChest(cx, cy, ch.tier, ch.isMimic, ctx.rng);
         dupChest.locked = ch.locked;
+        dupChest.alreadyCloned = true;
         ctx.room.chests.push(dupChest);
         ctx.particles.spawnShockwave(cx, cy, 34, '#8cf0ff', 0.3);
       }
@@ -1816,26 +1881,40 @@ export function updatePickupsAndPedestals(ctx: CombatContext, dt: number): void 
           p.boneArmor = Math.min(6, p.boneArmor + 1);
           ctx.particles.spawnText(pk.x, pk.y - 10, '+ARMOR', '#f0e6d2', 0.75);
           break;
-        case 'tooth':
-          p.teeth += 1;
-          progression.recordEvent({ type: 'teeth_updated', teeth: p.teeth });
-          if (p.stats.quarterCornea) {
+        case 'tooth': {
+          // v6.1 Active Sticky Teeth Curse (Wheel of Black Loch): 35% chance single teeth are taxed!
+          const taxedSingle = (p.stickyTeethRooms ?? 0) > 0 && ctx.rng.chance(0.35);
+          const gained = taxedSingle ? 0 : 1;
+          if (gained > 0) {
+            p.teeth += gained;
+            progression.recordEvent({ type: 'teeth_updated', teeth: p.teeth });
+          }
+          if (taxedSingle) {
+            ctx.particles.spawnText(pk.x, pk.y - 10, 'LOCH TAX -1T!', '#ff9c4d', 0.75);
+          } else if (p.stats.quarterCornea) {
             p.quarterFrenzyTimer = 3.5;
             ctx.particles.spawnText(pk.x, pk.y - 10, '+1T · FRENZY!', '#ffd54f', 0.75);
           } else {
             ctx.particles.spawnText(pk.x, pk.y - 10, '+1 TOOTH', '#ffd559', 0.65);
           }
           break;
-        case 'tooth_pile':
-          p.teeth += 5;
+        }
+        case 'tooth_pile': {
+          // v6.1 Active Sticky Teeth Curse: taxes 35% of tooth piles (+5T -> +3T)!
+          const isTaxed = (p.stickyTeethRooms ?? 0) > 0;
+          const gained = isTaxed ? 3 : 5;
+          p.teeth += gained;
           progression.recordEvent({ type: 'teeth_updated', teeth: p.teeth });
-          if (p.stats.quarterCornea) {
+          if (isTaxed) {
+            ctx.particles.spawnText(pk.x, pk.y - 10, '+3T (LOCH TAX -2T)', '#ff9c4d', 0.85);
+          } else if (p.stats.quarterCornea) {
             p.quarterFrenzyTimer = 3.5;
             ctx.particles.spawnText(pk.x, pk.y - 10, '+5T · FRENZY!', '#ffd54f', 0.85);
           } else {
             ctx.particles.spawnText(pk.x, pk.y - 10, '+5 TEETH', '#ffd559', 0.75);
           }
           break;
+        }
         case 'key':
           p.keys += 1;
           ctx.particles.spawnText(pk.x, pk.y - 10, '+1 KEY', '#ffe98c', 0.7);

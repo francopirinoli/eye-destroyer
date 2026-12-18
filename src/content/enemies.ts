@@ -699,7 +699,7 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
     name: 'THE OSSUARY WARDEN',
     role: 'heavy',
     threatCost: 10,
-    hp: 740,
+    hp: 780,
     speed: 54,
     radius: 16,
     flying: false,
@@ -712,7 +712,7 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
     name: 'BLOAT-SLIME MATRIARCH',
     role: 'heavy',
     threatCost: 10,
-    hp: 1550,
+    hp: 1750,
     speed: 44,
     radius: 17,
     flying: false,
@@ -725,7 +725,7 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
     name: 'VIVISECTOR MALAKOR',
     role: 'weird',
     threatCost: 10,
-    hp: 2400,
+    hp: 3100,
     speed: 52,
     radius: 16,
     flying: false,
@@ -738,7 +738,7 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
     name: 'IGNIS-KAR, IRON CENSER',
     role: 'heavy',
     threatCost: 10,
-    hp: 3400,
+    hp: 4500,
     speed: 46,
     radius: 18,
     flying: false,
@@ -751,7 +751,7 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
     name: 'VELORA, FROSTED MIRROR',
     role: 'weird',
     threatCost: 10,
-    hp: 4400,
+    hp: 5800,
     speed: 50,
     radius: 17,
     flying: true,
@@ -764,7 +764,7 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
     name: 'XYLOS, MYCELIAL OVERMIND',
     role: 'heavy',
     threatCost: 10,
-    hp: 5600,
+    hp: 7400,
     speed: 38,
     radius: 20,
     flying: false,
@@ -777,7 +777,7 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
     name: 'ASTRAEOS, GRAND ASTROLABE',
     role: 'weird',
     threatCost: 10,
-    hp: 6800,
+    hp: 8800,
     speed: 48,
     radius: 19,
     flying: true,
@@ -790,7 +790,7 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
     name: 'XANATHOS, UNDYING TYRANT',
     role: 'heavy',
     threatCost: 12,
-    hp: 8600,
+    hp: 9400,
     speed: 60,
     radius: 20,
     flying: true,
@@ -856,7 +856,7 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
     name: 'HIGH COMMANDER ALDRIC',
     role: 'heavy',
     threatCost: 20,
-    hp: 4400,
+    hp: 5750,
     speed: 58,
     radius: 18,
     flying: false,
@@ -869,7 +869,7 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
     name: 'XYRATH, ELDER BRAIN',
     role: 'weird',
     threatCost: 22,
-    hp: 5800,
+    hp: 7600,
     speed: 14,
     radius: 25,
     flying: true,
@@ -987,7 +987,7 @@ export const ENEMY_ARCHETYPES: Record<EnemyKind, EnemyArchetype> = {
     name: "S'GOTHRA, LOCH SOVEREIGN",
     role: 'weird',
     threatCost: 22,
-    hp: 4600,
+    hp: 5550,
     speed: 46,
     radius: 25,
     flying: true,
@@ -1160,7 +1160,24 @@ export function spawnEnemy(
   } else if (champion === 'arcane') champHpMult = 1.5;
   else if (champion === 'gilded') champHpMult = 1.45;
 
-  const maxHp = Math.round(arch.hp * hpMult * champHpMult);
+  // v6.1 Dynamic Secret Boss & Secret Construct HP scaling based on entry floorLevel!
+  let baseArchHp = arch.hp;
+  const clampedFl = Math.max(1, Math.min(8, floorLevel));
+  if (kind === 'boss_aboleth') {
+    baseArchHp = 3000 + clampedFl * 850;
+  } else if (kind === 'boss_aldric') {
+    baseArchHp = 3200 + clampedFl * 850;
+  } else if (kind === 'boss_xyrath') {
+    baseArchHp = 3800 + clampedFl * 950;
+  } else if (kind === 'synapse_node') {
+    baseArchHp = Math.max(220, Math.round((3800 + clampedFl * 950) * 0.055));
+  } else if (kind === 'aboleth_mirage') {
+    baseArchHp = Math.max(180, Math.round((3000 + clampedFl * 850) * 0.055));
+  } else if (kind === 'aboleth_spire') {
+    baseArchHp = Math.max(240, Math.round((3000 + clampedFl * 850) * 0.075));
+  }
+
+  const maxHp = Math.round(baseArchHp * hpMult * champHpMult);
   const speed = Math.round(arch.speed * spdMult * champSpdMult);
   const heroMeta = isHeroKind(kind) ? HERO_CLASS_META[kind] : null;
 

@@ -1,5 +1,5 @@
 import { drawPixelText } from '../art/pixelFont';
-import { ARCADE_CABINETS, MAX_TREASURY_DONATION, TREASURY_MILESTONES } from '../content/treasury';
+import { ARCADE_CABINETS, ARCADE_EXCLUSIVE_RELIC_IDS, MAX_TREASURY_DONATION, TREASURY_MILESTONES } from '../content/treasury';
 import { SoundEngine } from '../engine/audio';
 import {
   clearArcadeTouchBridge,
@@ -10,7 +10,7 @@ import {
 import { clamp } from '../engine/math';
 import { SeededRNG } from '../engine/rng';
 import { ArcadeGameResult, startArcadeMinigame } from './arcadeMinigames';
-import { ARCADE_PRIZES, ArcadePrizeId, FORTUNE_WHEEL_WEDGES, getShellGameRoundConfig } from './casino';
+import { ARCADE_PRIZES, ArcadePrizeId, FORTUNE_WHEEL_WEDGES, getArcadePrizeStock, getShellGameRoundConfig } from './casino';
 import { progression } from './progression';
 import { AltarMachine, ArcadeGameId, PlayerState } from './types';
 
@@ -73,13 +73,25 @@ function drawWheelWedgePixelIcon(ctx: CanvasRenderingContext2D, cx: number, cy: 
     px(ctx, x - 1, y - 2, 2, 1, '#fff2c2');
     px(ctx, x - 3, y - 1, 1, 2, '#f5ebd6');
     px(ctx, x + 2, y - 1, 1, 2, '#f5ebd6');
-  } else {
-    // Sticky Curse Booby-Trap Bomb!
-    px(ctx, x - 3, y - 1, 6, 5, '#473e59');
-    px(ctx, x - 2, y - 2, 4, 6, '#62577a');
-    px(ctx, x - 1, y - 1, 2, 2, '#9c8fb8');
+  } else if (wedgeId === 'house_cut') {
+    // Dim clipped coin — House Vig
+    px(ctx, x - 2, y - 2, 4, 4, '#8d80a8');
+    px(ctx, x - 1, y - 1, 2, 2, '#c8bedb');
+    px(ctx, x - 3, y + 2, 6, 1, '#ff7878');
+  } else if (wedgeId === 'abyssal_trap') {
+    // Red Mimic Skull + Bomb Spark
+    px(ctx, x - 3, y - 1, 6, 5, '#c43b52');
+    px(ctx, x - 2, y - 2, 4, 6, '#e0526b');
+    px(ctx, x - 2, y, 1, 1, '#ffe066');
+    px(ctx, x + 1, y, 1, 1, '#ffe066');
     px(ctx, x + 1, y - 3, 2, 2, '#ff7b29');
     px(ctx, x + 2, y - 4, 1, 1, '#ffe066');
+  } else {
+    // Tax of the Loch (Sticky Teeth Curse)
+    px(ctx, x - 2, y - 3, 4, 4, '#c47c3e');
+    px(ctx, x - 1, y - 2, 2, 2, '#ffae5c');
+    px(ctx, x - 3, y + 1, 6, 2, '#73421e');
+    px(ctx, x - 1, y + 2, 2, 1, '#ff4d6d');
   }
 }
 
@@ -1048,12 +1060,14 @@ export function mountPrizeCounterModal(
   onClickSfx: () => void,
   onRedeem: (prizeId: ArcadePrizeId) => { ok: boolean; message: string; color: string },
   onClose: () => void,
+  machine?: AltarMachine,
 ): () => void {
   let feedback = 'Trade Sunken Arcade Tickets for supplies, Forged Guild Seals, or Exclusive Arcade Relics!';
   let feedbackCol = '#cfe8e3';
 
   const render = () => {
     const tix = player.arcadeTickets ?? 0;
+    const allArcadeRelicsOwned = ARCADE_EXCLUSIVE_RELIC_IDS.every((id) => player.relicIds.includes(id));
     dlg.innerHTML = `
       <div class="special-modal-shell" style="--sp-col:#ffe066">
         <div class="tome-rivet tl"></div><div class="tome-rivet tr"></div>
@@ -1067,7 +1081,15 @@ export function mountPrizeCounterModal(
         </header>
         <div class="sp-prize-grid">
           ${ARCADE_PRIZES.map((pr) => {
-            const canBuy = tix >= pr.costTickets;
+            const stock = getArcadePrizeStock(machine, pr.id);
+            const relicsExhausted = pr.id === 'arcade_relic' && allArcadeRelicsOwned;
+            const soldOut = stock <= 0 || relicsExhausted;
+            const canBuy = !soldOut && tix >= pr.costTickets;
+            const badgeText = relicsExhausted
+              ? 'ALL 4 OWNED'
+              : stock <= 0
+                ? 'SOLD OUT'
+                : `${pr.costTickets} TIX · ${stock} LEFT`;
             return `
               <button
                 type="button"
@@ -1078,7 +1100,7 @@ export function mountPrizeCounterModal(
               >
                 <div class="sp-prize-top">
                   <strong style="color:${pr.color}">${pr.name}</strong>
-                  <span class="sp-cost-pill">${pr.costTickets} TIX</span>
+                  <span class="sp-cost-pill">${badgeText}</span>
                 </div>
                 <p>${pr.desc}</p>
               </button>`;

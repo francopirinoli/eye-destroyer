@@ -16,6 +16,7 @@ import {
   CENTRAL_LENSES,
   evaluateSynergies,
   EYE_DEFINITIONS,
+  getEyeStatusProcChance,
   SYNERGY_RULES,
 } from '../content/eyes';
 import { ALL_NPC_IDS, getNpcDialogueLine, UNDERDARK_NPCS } from '../content/npcs';
@@ -65,6 +66,7 @@ import {
   awardArcadeCabinetResult,
   depositToDonationCoffer,
   FORTUNE_WHEEL_WEDGES,
+  getArcadePrizeStock,
   getShellGameRoundConfig,
   redeemArcadePrize,
   resolveFortuneWheel,
@@ -107,6 +109,7 @@ import {
   generateSecretFloor,
   getFloorEnemyPool,
   LootPoolState,
+  makeChest,
   makePedestal,
   makePickup,
   pickEyeFromPool,
@@ -3267,7 +3270,7 @@ function auditV4Phase2TacticalBosses(): AuditAssertionResult[] {
       const p2GuardDmg = hpP2G0 - boss.hp;
       for (const n of impNodes) {
         n.spawnTimer = 0;
-        damageEnemy(ctx, n, 999, '#fff', 0, 0, 'amber');
+        damageEnemy(ctx, n, n.maxHp + 100, '#fff', 0, 0, 'amber');
       }
       const hpP2V0 = boss.hp;
       damageEnemy(ctx, boss, 100, '#fff', 0, 0, 'amber');
@@ -3537,20 +3540,28 @@ function auditV4Phase4SpecialRooms(): AuditAssertionResult[] {
     }
     if (paidSpins !== 30 || !Number.isFinite(ctx.player.teeth)) failures.push(`slotSpins=${paidSpins}`);
 
-    // Shell game win grants Teeth
+    // Shell game win grants either Cash OR a Prize bundle/pedestal (v6.1 split!)
     const tBeforeShell = ctx.player.teeth;
+    const pkBeforeShell = ctx.room.pickups.length;
+    const pedBeforeShell = ctx.room.pedestals.length;
     resolveShellGameResult(ctx, slotM, true);
-    if (ctx.player.teeth <= tBeforeShell) failures.push('shellWinNoPayout');
+    if (
+      ctx.player.teeth <= tBeforeShell &&
+      ctx.room.pickups.length <= pkBeforeShell &&
+      ctx.room.pedestals.length <= pedBeforeShell
+    ) {
+      failures.push('shellWinNoPayout');
+    }
 
-    // All 8 Fortune Wheel wedges resolve without error
+    // All 8 Fortune Wheel wedges resolve without error (including v6.1 sticky_curse Loch Tax!)
     for (let w = 0; w < FORTUNE_WHEEL_WEDGES.length; w++) {
       const res = resolveFortuneWheel(ctx, slotM, w);
       if (!res.wedge || !res.resultText) failures.push(`wheel(${w})`);
     }
-    if ((ctx.player.guildSeals ?? 0) < 1) failures.push('wheelGuildSealMissing');
+    if ((ctx.player.stickyTeethRooms ?? 0) < 3) failures.push('wheelStickyTaxMissing');
 
-    // Tink's Prize Counter: redeem all 4 prizes including Forged Guild Seal & Exclusive Arcade Relic!
-    ctx.player.arcadeTickets = 100;
+    // Tink's Prize Counter: redeem 4 prizes including Forged Guild Seal & Exclusive Arcade Relic (v6.1 prices: 18+24+46+58=146 TIX)!
+    ctx.player.arcadeTickets = 200;
     const counterM = { id: 2, kind: 'prize_counter' as const, x: 320, y: 160, usesLeft: 99, cooldown: 0 };
     const sealsBefore = ctx.player.guildSeals;
     const pedBefore = ctx.room.pedestals.length;
@@ -4834,7 +4845,9 @@ function auditV41Phase3DualSecrets(): AuditAssertionResult[] {
     for (const v of ALL_SECRET_VAULT_VARIANTS) {
       populateSecretVault(secretRoom, ctx.rng, 4, ctx.lootPool, v);
       const hasNpc = secretRoom.npc?.id === 'grisk' || secretRoom.npc?.id === 'barnaby';
-      const hasShrine = secretRoom.machines.some((m) => m.kind === 'psionic_shrine');
+      // v6.1 Exclusivity: Tier IV Secret Vault spawns exactly 1 secret floor shrine (Psionic Shrine XOR Tidal Sluice)
+      const hasShrine =
+        secretRoom.machines.filter((m) => m.kind === 'psionic_shrine' || m.kind === 'tidal_sluice').length === 1;
       let specificOk = false;
       if (v === 'gilded_cache') specificOk = secretRoom.chests.some((c) => c.tier === 'gilded');
       if (v === 'arcade_alcove') specificOk = secretRoom.machines.some((m) => m.kind === 'arcade_cabinet');
@@ -5005,15 +5018,15 @@ function auditV41Phase4CasinoAndArcade(): AuditAssertionResult[] {
     const r3 = getShellGameRoundConfig(3);
     const escalatesOk =
       r1.costTeeth === 10 &&
-      r2.costTeeth === 14 &&
-      r3.costTeeth === 20 &&
+      r2.costTeeth === 16 &&
+      r3.costTeeth === 24 &&
       r1.swaps < r2.swaps &&
       r2.swaps < r3.swaps &&
       r1.swapSpeed < r2.swapSpeed &&
       r2.swapSpeed < r3.swapSpeed &&
       !r1.allowTripleOrbit &&
       r2.allowTripleOrbit &&
-      !r2.allowFeint &&
+      r2.allowFeint &&
       r3.allowFeint;
 
     const { ctx } = createTestContext('oculus', 2, 'V41-P4-SHELL');
@@ -5030,17 +5043,17 @@ function auditV41Phase4CasinoAndArcade(): AuditAssertionResult[] {
     };
     const seenPrizes = new Set<string>();
     const costsAfterRounds: number[] = [];
-    for (let i = 0; i < 18; i++) {
+    for (let i = 0; i < 24; i++) {
       const rnd = (i % 3) + 1;
       shellM.usesLeft = Math.max(1, 3 - rnd);
       const res = resolveShellGameResult(ctx, shellM, true, rnd);
       if (res.prizeKind) seenPrizes.add(res.prizeKind);
       if (i < 2) costsAfterRounds.push(shellM.costTeeth ?? 0);
     }
-    const costEscalated = costsAfterRounds[0] === 14 && costsAfterRounds[1] === 20;
+    const costEscalated = costsAfterRounds[0] === 16 && costsAfterRounds[1] === 24;
     const varietyOk = seenPrizes.size >= 4;
 
-    // Also verify Floor 2 Casino generation caps (Slot 8, Shell 3, Wheel 2) & Feast wedge present!
+    // Also verify Floor 2 Casino generation caps (v6.1: Slot 6 @ 7T, Shell 3, Wheel 2 @ 22T) & Feast wedge present!
     let casinoCapsOk = true;
     const fl2 = generateFloor(2, new SeededRNG('V41-P4-CASINO'), ctx.lootPool, false);
     const casinoRm = Array.from(fl2.rooms.values()).find((r) => r.type === 'casino');
@@ -5048,14 +5061,14 @@ function auditV41Phase4CasinoAndArcade(): AuditAssertionResult[] {
       const sm = casinoRm.machines.find((m) => m.kind === 'slot_machine');
       const sg = casinoRm.machines.find((m) => m.kind === 'shell_game');
       const fw = casinoRm.machines.find((m) => m.kind === 'fortune_wheel');
-      casinoCapsOk = sm?.usesLeft === 8 && sg?.usesLeft === 3 && fw?.usesLeft === 2;
+      casinoCapsOk = sm?.usesLeft === 6 && sg?.usesLeft === 3 && fw?.usesLeft === 2;
     }
     const wheelFeastOk = FORTUNE_WHEEL_WEDGES.some((w) => w.id === 'feast_platter');
 
     out.push({
       id: 'v41_shell_game_3play_escalation_and_variety',
       category: 'core',
-      label: 'v4.1 Phase 4: Casino 3-Play Escalating Shell Game (10→14→20T, 6-Tier Rewards), Slot(8)/Wheel(2) Caps & Feast Wedge',
+      label: 'v4.1/v6.1 Casino: 3-Play Escalating Shell Game (10→16→24T, 6-Tier Rewards), Slot(6)/Wheel(2) Caps & Feast Wedge',
       passed: escalatesOk && costEscalated && varietyOk && casinoCapsOk && wheelFeastOk,
       detail: `esc=${escalatesOk}, costs=${costsAfterRounds.join('→')}, prizeTypes=${seenPrizes.size}/6, casinoCaps=${casinoCapsOk}, feastWedge=${wheelFeastOk}`,
     });
@@ -5075,7 +5088,7 @@ function auditV41Phase4CasinoAndArcade(): AuditAssertionResult[] {
     const fl3 = generateFloor(3, new SeededRNG('V41-P4-ARC-GEN'), ctx.lootPool, false);
     const arcadeRm = Array.from(fl3.rooms.values()).find((r) => r.type === 'arcade');
     const cabinets = arcadeRm ? arcadeRm.machines.filter((m) => m.kind === 'arcade_cabinet') : [];
-    const capsOk = cabinets.length === 0 || cabinets.every((c) => c.usesLeft === 3 && c.maxUses === 3);
+    const capsOk = cabinets.length === 0 || cabinets.every((c) => c.usesLeft === 2 && c.maxUses === 2);
 
     const testCab = {
       id: 903,
@@ -5083,27 +5096,27 @@ function auditV41Phase4CasinoAndArcade(): AuditAssertionResult[] {
       cabinetGame: 'beholder_dodge' as const,
       x: ROOM_OFFSET_X + 200,
       y: ROOM_OFFSET_Y + 120,
-      usesLeft: 3,
-      maxUses: 3,
+      usesLeft: 2,
+      maxUses: 2,
       cooldown: 0,
-      costTeeth: 8,
+      costTeeth: 10,
     };
     const pk0 = ctx.room.pickups.length;
     const bronze = awardArcadeCabinetResult(ctx, testCab, 5);
-    const gold = awardArcadeCabinetResult(ctx, testCab, 16);
-    const sRank = awardArcadeCabinetResult(ctx, testCab, 40); // Clamped cleanly to 28!
+    const gold = awardArcadeCabinetResult(ctx, testCab, 15);
+    const sRank = awardArcadeCabinetResult(ctx, testCab, 40); // Clamped cleanly to 20!
     const chuteDrops = ctx.room.pickups.length - pk0;
     const ranksOk =
       bronze.rank === 'BRONZE' &&
       gold.rank === 'GOLD' &&
       Boolean(gold.chuteBonusText) &&
       sRank.rank === 'S-RANK' &&
-      sRank.ticketsAwarded === 28 &&
+      sRank.ticketsAwarded === 20 &&
       Boolean(sRank.chuteBonusText) &&
-      chuteDrops >= 3;
+      chuteDrops >= 2;
 
-    // Redeem all 7 prizes at Tink's Prize Counter!
-    ctx.player.arcadeTickets = 300;
+    // Redeem all 7 prizes at Tink's Prize Counter (respects v6.1 updated prices & stock caps)!
+    ctx.player.arcadeTickets = 400;
     const counterM = { id: 904, kind: 'prize_counter' as const, x: ROOM_OFFSET_X + 320, y: ROOM_OFFSET_Y + 90, usesLeft: 99, cooldown: 0 };
     const sevenPrizesOk =
       ARCADE_PRIZES.length === 7 &&
@@ -5112,7 +5125,7 @@ function auditV41Phase4CasinoAndArcade(): AuditAssertionResult[] {
     out.push({
       id: 'v41_arcade_3play_cap_chute_drops_and_7_prizes',
       category: 'core',
-      label: 'v4.1 Phase 4: Sunken Arcade 3-Play Cap, Gold/S-Rank Chute Bonus Drops & 7-Item Prize Counter',
+      label: 'v4.1/v6.1 Sunken Arcade: 2-Play Cap, 1–20 TIX Clamp, Chute Drops & 7 Stock-Capped Prizes',
       passed: capsOk && ranksOk && sevenPrizesOk,
       detail: `cabCaps=${capsOk}, ranks=${bronze.rank}/${gold.rank}/${sRank.rank}(cap=${sRank.ticketsAwarded}), chuteDrops=${chuteDrops}, prizes=${ARCADE_PRIZES.length}/7(${sevenPrizesOk})`,
     });
@@ -5537,36 +5550,36 @@ function auditV50Phase2ScalingAndBossGates(): AuditAssertionResult[] {
     boss.attackCooldown = 5;
     ctx.room.enemies = [boss];
 
-    const gate1Hp = Math.ceil(boss.maxHp * 0.65);
-    // Massive burst trying to skip Phase 2 MUST clamp cleanly at 65% Gate & activate 1.25s Phase Shift!
-    damageEnemy(ctx, boss, 2500, '#fff', 0, 0, 'void');
-    const clampedAtGate1 = boss.hp === gate1Hp && (boss.bossState?.phaseShiftTimer ?? 0) >= 1.2;
+    const gate1Hp = Math.ceil(boss.maxHp * 0.68);
+    // Massive burst trying to skip Phase 2 MUST clamp cleanly at 68% Gate & activate 1.45s Phase Shift!
+    damageEnemy(ctx, boss, 4500, '#fff', 0, 0, 'void');
+    const clampedAtGate1 = boss.hp === gate1Hp && (boss.bossState?.phaseShiftTimer ?? 0) >= 1.4;
 
     // Follow-up hit during Phase Shift MUST deal 0 damage (invulnerable!)
     damageEnemy(ctx, boss, 800, '#fff', 0, 0, 'void');
     const invulnBlocked = boss.hp === gate1Hp;
 
-    // Step 1.35s -> Phase Shift completes and immediately deploys Malakor's Ward Drone + Aether Ward!
-    stepSimulation(ctx, 1.35, false, [], 1 / 60, 0);
+    // Step 1.55s -> Phase Shift completes and immediately deploys Malakor's Ward Drone + Aether Ward!
+    stepSimulation(ctx, 1.55, false, [], 1 / 60, 0);
     const shiftEndedAndGuarded =
       (boss.bossState?.phaseShiftTimer ?? 0) === 0 &&
       ctx.room.enemies.some((e) => e.kind === 'oculus_drone' && e.hp > 0);
 
-    // Clear drone & hit through to 30% Phase Gate 2!
+    // Clear drone & hit through to 34% Phase Gate 2!
     for (const e of ctx.room.enemies) {
       if (e.kind === 'oculus_drone') e.hp = 0;
     }
     boss.bossState!.guardKind = 'none';
     boss.bossState!.vulnerableTimer = 0;
     boss.recentDamageTaken = 0;
-    const gate2Hp = Math.ceil(boss.maxHp * 0.3);
-    damageEnemy(ctx, boss, 2500, '#fff', 0, 0, 'void');
-    const clampedAtGate2 = boss.hp === gate2Hp && (boss.bossState?.phaseShiftTimer ?? 0) >= 1.2;
+    const gate2Hp = Math.ceil(boss.maxHp * 0.34);
+    damageEnemy(ctx, boss, 4500, '#fff', 0, 0, 'void');
+    const clampedAtGate2 = boss.hp === gate2Hp && (boss.bossState?.phaseShiftTimer ?? 0) >= 1.4;
 
     out.push({
       id: 'v50_boss_phase_gate_invulnerability',
       category: 'boss',
-      label: 'v5.0 Phase 2: Universal Boss Phase-Gate Invulnerability (65% & 30% Clamps, 0-Dmg Barrier & Auto-Guard)',
+      label: 'v5.0/v6.1 Boss Phase-Gate Invulnerability (68% & 34% Clamps, 1.45s 0-Dmg Barrier & Auto-Guard)',
       passed: clampedAtGate1 && invulnBlocked && shiftEndedAndGuarded && clampedAtGate2,
       detail: `gate1=${clampedAtGate1} (${gate1Hp}HP), invuln0Dmg=${invulnBlocked}, postShiftGuard=${shiftEndedAndGuarded}, gate2=${clampedAtGate2} (${gate2Hp}HP)`,
     });
@@ -5594,20 +5607,20 @@ function auditV50Phase2ScalingAndBossGates(): AuditAssertionResult[] {
     ctx.room.enemies = [boss];
 
     const hpBefore = boss.hp;
-    damageEnemy(ctx, boss, 2200, '#fff', 0, 0, 'void');
+    damageEnemy(ctx, boss, 3500, '#fff', 0, 0, 'void');
     const dealt = hpBefore - boss.hp;
-    const expectedCap = Math.round(boss.maxHp * 0.28);
+    const expectedCap = Math.round(boss.maxHp * 0.22);
     const cappedOk =
       dealt <= expectedCap + 2 &&
       (boss.bossState?.vulnerableTimer ?? 0) === 0 &&
-      (boss.bossState?.invulnTimer ?? 0) >= 0.4;
+      (boss.bossState?.invulnTimer ?? 0) >= 0.55;
 
     out.push({
       id: 'v50_boss_vulnerability_punish_cap',
       category: 'boss',
-      label: 'v5.0 Phase 2: Boss Vulnerability Punish Window Capped at 28% maxHp + Guard Recovery Invuln',
+      label: 'v5.0/v6.1 Boss Vulnerability Punish Window Capped at 22% maxHp + 0.60s Guard Recovery Invuln',
       passed: cappedOk,
-      detail: `dealt=${dealt}/${expectedCap} (28% of ${boss.maxHp}HP), vulnEnded=${(boss.bossState?.vulnerableTimer ?? 0) === 0}, recoveryInvuln=${(boss.bossState?.invulnTimer ?? 0).toFixed(2)}s`,
+      detail: `dealt=${dealt}/${expectedCap} (22% of ${boss.maxHp}HP), vulnEnded=${(boss.bossState?.vulnerableTimer ?? 0) === 0}, recoveryInvuln=${(boss.bossState?.invulnTimer ?? 0).toFixed(2)}s`,
     });
   } catch (err) {
     out.push({
@@ -6347,7 +6360,7 @@ function auditV60Phase4BlackLochAndMusic(): AuditAssertionResult[] {
     aboleth.hp = Math.round(aboleth.maxHp * 0.6);
     stepSimulation(ctx, 0.15, false);
     const gate1Ok =
-      aboleth.bossState?.phaseGatesTriggered === 1 &&
+      aboleth.bossState?.abolethPhaseTriggered === 1 &&
       ctx.room.enemies.filter((e) => e.kind === 'aboleth_mirage' && e.hp > 0).length === 3;
 
     // Shatter mirages, then drop to 25% HP -> Phase-Gate II (Maelstrom + 3 Abyssal Tentacle Spires)
@@ -6358,7 +6371,7 @@ function auditV60Phase4BlackLochAndMusic(): AuditAssertionResult[] {
     aboleth.hp = Math.round(aboleth.maxHp * 0.25);
     stepSimulation(ctx, 0.15, false);
     const gate2Ok =
-      aboleth.bossState?.phaseGatesTriggered === 2 &&
+      aboleth.bossState?.abolethPhaseTriggered === 2 &&
       ctx.room.enemies.filter((e) => e.kind === 'aboleth_spire' && e.hp > 0).length === 3;
 
     // Slay S'gothra -> opens Submerged Spire Rift & awards 9th Completion Mark (blackLoch)!
@@ -6703,6 +6716,305 @@ function auditV60Phase9BossesVItoSecret(): AuditAssertionResult[] {
   return out;
 }
 
+/** v6.1 Balance & Exploit Audit: Secret Floor Exclusivity/Once-Per-Run, Mirror Anti-Loop, Status Proc Scaling, Boss Difficulty & Casino/Arcade Economy */
+function auditV61BalanceAndExploitFixes(): AuditAssertionResult[] {
+  const out: AuditAssertionResult[] = [];
+
+  // 1. Secret Floor Once-Per-Run & Mutual Exclusion (never 2 secret shrines in one Secret Vault!)
+  try {
+    const lootPool: LootPoolState = { seenEyes: new Set(), seenRelics: new Set(), seenLenses: new Set() };
+    let neverTwoShrines = true;
+    let sawBlackLoch = false;
+    let sawMindflayer = false;
+    for (let s = 0; s < 40; s++) {
+      const flLevel = s % 2 === 0 ? 4 : 5;
+      const { ctx } = createTestContext('oculus', flLevel, `V61-EXCL-${s}`);
+      populateSecretVault(ctx.room, new SeededRNG(`V61-EXCL-${s}`), flLevel, lootPool, 'gilded_cache', {
+        visitedBlackLoch: false,
+        visitedMindflayer: false,
+      });
+      const secretShrines = ctx.room.machines.filter(
+        (m) => m.kind === 'psionic_shrine' || m.kind === 'tidal_sluice',
+      );
+      if (secretShrines.length > 1) neverTwoShrines = false;
+      if (secretShrines[0]?.kind === 'tidal_sluice') sawBlackLoch = true;
+      if (secretShrines[0]?.kind === 'psionic_shrine') sawMindflayer = true;
+    }
+
+    // Already-visited secret floor MUST NEVER spawn its shrine again!
+    const { ctx: visitedCtx } = createTestContext('oculus', 4, 'V61-VISITED');
+    populateSecretVault(visitedCtx.room, new SeededRNG('V61-VISITED'), 4, lootPool, 'gilded_cache', {
+      visitedBlackLoch: true,
+      visitedMindflayer: true,
+    });
+    const zeroWhenBothVisited =
+      visitedCtx.room.machines.filter((m) => m.kind === 'psionic_shrine' || m.kind === 'tidal_sluice').length === 0;
+
+    // Only unvisited shrine spawns when the other is visited
+    const { ctx: oneLeftCtx } = createTestContext('oculus', 5, 'V61-ONE-LEFT');
+    populateSecretVault(oneLeftCtx.room, new SeededRNG('V61-ONE-LEFT'), 5, lootPool, 'gilded_cache', {
+      visitedBlackLoch: true,
+      visitedMindflayer: false,
+    });
+    const onlyPsionicWhenLochVisited =
+      oneLeftCtx.room.machines.filter((m) => m.kind === 'psionic_shrine').length === 1 &&
+      oneLeftCtx.room.machines.filter((m) => m.kind === 'tidal_sluice').length === 0;
+
+    out.push({
+      id: 'v61_secret_floors_exclusive_and_once_per_run',
+      category: 'progression',
+      label: 'v6.1: Secret Floors strictly once-per-run & never two secret entrances in one Secret Vault',
+      passed: neverTwoShrines && sawBlackLoch && sawMindflayer && zeroWhenBothVisited && onlyPsionicWhenLochVisited,
+      detail: `never2=${neverTwoShrines}, rolledBoth=${sawBlackLoch && sawMindflayer}, zeroVisited=${zeroWhenBothVisited}, fallbackOther=${onlyPsionicWhenLochVisited}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v61_secret_floors_exclusive_and_once_per_run',
+      category: 'progression',
+      label: 'v6.1: Secret Floor Exclusivity & Once-Per-Run',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  // 2. Rune of Duplication (`scroll_mirror`) Infinite Loop Patch (no self-clone, no re-cloning, no scroll_satchel refund!)
+  try {
+    const { ctx } = createTestContext('oculus', 2, 'V61-MIRROR-PATCH');
+    ctx.player.stats.scrollSatchel = true;
+    const cx = ROOM_OFFSET_X + ROOM_INNER_W / 2;
+    const cy = ROOM_OFFSET_Y + ROOM_INNER_H / 2;
+    ctx.room.pickups = [
+      makePickup('scroll', cx - 20, cy, 0, 0, undefined, 'scroll_mirror', ctx.rng),
+      makePickup('tooth_pile', cx + 20, cy, 0, 0, undefined, undefined, ctx.rng),
+    ];
+    ctx.room.chests = [makeChest(cx, cy - 30, 'gilded', true, ctx.rng)];
+    ctx.player.heldScroll = 'scroll_mirror';
+
+    const cast1 = useHeldScroll(ctx);
+    const mirrorCountAfter1 = ctx.room.pickups.filter((pk) => pk.kind === 'scroll' && pk.scrollId === 'scroll_mirror').length;
+    const teethCountAfter1 = ctx.room.pickups.filter((pk) => pk.kind === 'tooth_pile').length;
+    const chestCountAfter1 = ctx.room.chests.length;
+    const mimicPreserved = ctx.room.chests.every((ch) => ch.isMimic);
+    const satchelDidNotKeep = ctx.player.heldScroll === null;
+
+    // Second cast when only mirror scroll + alreadyCloned loot/chest remain:
+    // remove originals so only the floor mirror scroll + cloned loot remain -> MUST refuse to cast!
+    ctx.room.pickups = ctx.room.pickups.filter((pk) => pk.alreadyCloned || (pk.kind === 'scroll' && pk.scrollId === 'scroll_mirror'));
+    ctx.room.chests = ctx.room.chests.filter((ch) => ch.alreadyCloned);
+    ctx.player.heldScroll = 'scroll_mirror';
+    const cast2Blocked = !useHeldScroll(ctx);
+
+    const ok =
+      cast1 &&
+      mirrorCountAfter1 === 1 &&
+      teethCountAfter1 === 2 &&
+      chestCountAfter1 === 2 &&
+      mimicPreserved &&
+      satchelDidNotKeep &&
+      cast2Blocked;
+    out.push({
+      id: 'v61_scroll_mirror_no_infinite_duplication',
+      category: 'scroll',
+      label: 'v6.1: Rune of Duplication blocks self-cloning, blocks re-cloning alreadyCloned loot & ignores Scroll Satchel',
+      passed: ok,
+      detail: `cast1=${cast1}, mirrors=${mirrorCountAfter1}, teeth=${teethCountAfter1}, chests=${chestCountAfter1}(mimic=${mimicPreserved}), noSatchel=${satchelDidNotKeep}, cast2Blocked=${cast2Blocked}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v61_scroll_mirror_no_infinite_duplication',
+      category: 'scroll',
+      label: 'v6.1: Rune of Duplication Infinite Glitch Patch',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  // 3. Status-Effect Eye Tier-Scaled Proc Chances + Psionic Inversion Hero/Immunity Guard!
+  try {
+    const statusEyes: EyeId[] = ['enthrall', 'psionic_inversion', 'rime', 'hex', 'bile', 'cinder', 'thorn', 'spore', 'abyssal_ink', 'blink_iris'];
+    const monotonicOk = statusEyes.every((id) => {
+      const p1 = getEyeStatusProcChance(id, 1);
+      const p2 = getEyeStatusProcChance(id, 2);
+      const p3 = getEyeStatusProcChance(id, 3);
+      return p1 > 0 && p1 < p2 && p2 < p3 && p3 < 1;
+    });
+
+    // Empirical Monte-Carlo check on Enthrallment T1 (30%) vs T3 (68%)
+    const runEnthrallRate = (tier: 1 | 3): number => {
+      let procs = 0;
+      const trials = 80;
+      for (let i = 0; i < trials; i++) {
+        const { ctx } = createTestContext('oculus', 2, `V61-ENT-${tier}-${i}`);
+        const dummy = spawnEnemy('crawler', ctx.player.x + 22, ctx.player.y, 1, 'none', ctx.rng);
+        dummy.spawnTimer = 0;
+        dummy.hp = 500;
+        dummy.maxHp = 500;
+        ctx.room.enemies = [dummy];
+        ctx.player.slots[0] = createEquippedEye('enthrall', tier);
+        fireEyeFromSlot(ctx, 0, 'enthrall', tier, ctx.player.x + 8, ctx.player.y, 0);
+        stepSimulation(ctx, 0.25, false, [{ enemy: dummy, x: ctx.player.x + 22, y: ctx.player.y }]);
+        if (dummy.charmedTimer > 0) procs++;
+      }
+      return procs / trials;
+    };
+    const rT1 = runEnthrallRate(1);
+    const rT3 = runEnthrallRate(3);
+    const empiricalOk = rT1 >= 0.14 && rT1 <= 0.5 && rT3 >= 0.5 && rT3 > rT1 + 0.18;
+
+    // Psionic Inversion MUST NOT charm Heroes and MUST set charmImmunityTimer on regular foes!
+    const { ctx: psiCtx } = createTestContext('oculus', 3, 'V61-PSI-GUARD');
+    const hero = spawnEnemy('hero_fighter', psiCtx.player.x + 20, psiCtx.player.y, 3, 'none', psiCtx.rng);
+    hero.spawnTimer = 0;
+    hero.hp = 800;
+    hero.maxHp = 800;
+    psiCtx.room.enemies = [hero];
+    psiCtx.player.slots[0] = createEquippedEye('psionic_inversion', 3);
+    for (let k = 0; k < 15; k++) {
+      fireEyeFromSlot(psiCtx, 0, 'psionic_inversion', 3, psiCtx.player.x + 8, psiCtx.player.y, 0);
+      stepSimulation(psiCtx, 0.18, false, [{ enemy: hero, x: psiCtx.player.x + 20, y: psiCtx.player.y }]);
+    }
+    const heroImmuneOk = hero.charmedTimer === 0;
+
+    out.push({
+      id: 'v61_status_eye_tier_scaled_procs',
+      category: 'core',
+      label: 'v6.1: Status-Effect Eyes scale proc % across Tiers I→II→III & Psionic Inversion blocks Heroes',
+      passed: monotonicOk && empiricalOk && heroImmuneOk,
+      detail: `monotonic10=${monotonicOk}, enthrall(T1=${(rT1 * 100).toFixed(0)}%,T3=${(rT3 * 100).toFixed(0)}%), psiBlocksHero=${heroImmuneOk}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v61_status_eye_tier_scaled_procs',
+      category: 'core',
+      label: 'v6.1: Status-Effect Eye Tier-Scaled Procs',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  // 4. Late-Game Boss Difficulty: Aboleth Live Combat Phase-Gates (damage.ts + bossAI.ts), Debuff Cap <= 1.85x & Damage Compression!
+  try {
+    const hpScaleOk =
+      ENEMY_ARCHETYPES.boss_malakor.hp >= 3100 &&
+      ENEMY_ARCHETYPES.boss_ignis.hp >= 4500 &&
+      ENEMY_ARCHETYPES.boss_xanathos.hp >= 9400;
+
+    // Live damage.ts hit pushing S'gothra past 68% MUST trigger BOTH phaseShiftTimer AND aboleth_submerge (Mirages)!
+    const { ctx: abCtx } = createTestContext('oculus', 4, 'V61-ABOLETH-LIVE');
+    abCtx.player.stats.luck = -10;
+    const aboleth = spawnEnemy('boss_aboleth', ROOM_OFFSET_X + 208, ROOM_OFFSET_Y + 112, 4, 'none', abCtx.rng);
+    aboleth.spawnTimer = 0;
+    abCtx.room.enemies = [aboleth];
+    const dynHpOk = aboleth.maxHp === 3000 + 4 * 850; // 6400 HP at entry Tier 4!
+    damageEnemy(abCtx, aboleth, 9000, '#fff', 0, 0, 'void');
+    stepSimulation(abCtx, 1.6, false); // Wait past 1.45s phaseShiftTimer -> Aboleth immediately enters Mirage Submersion!
+    const abolethMiragesLive =
+      aboleth.bossState?.abolethPhaseTriggered === 1 &&
+      abCtx.room.enemies.filter((e) => e.kind === 'aboleth_mirage' && e.hp > 0).length === 3;
+
+    // Boss Debuff Cap <= 1.85x even when Hex + Armor Melt + Brittle + Gilded + Nullified + Stasis are ALL stacked!
+    const { ctx: dbCtx } = createTestContext('oculus', 5, 'V61-DEBUFF-CAP');
+    dbCtx.player.stats.luck = -10;
+    const boss = spawnEnemy('boss_velora', ROOM_OFFSET_X + 208, ROOM_OFFSET_Y + 112, 5, 'none', dbCtx.rng);
+    boss.spawnTimer = 0;
+    boss.bossState!.guardKind = 'none';
+    boss.nullifiedTimer = 5;
+    boss.brittleTimer = 5;
+    boss.armorMeltTimer = 5;
+    boss.hexTimer = 5;
+    boss.hexTier = 3;
+    boss.stasisTimer = 5;
+    boss.stasisAmp = true;
+    boss.gildedTimer = 5;
+    dbCtx.room.enemies = [boss];
+    const hpBefore = boss.hp;
+    damageEnemy(dbCtx, boss, 100, '#fff', 0, 0, 'amber');
+    const dealtDebuffed = hpBefore - boss.hp;
+    const debuffCappedOk = dealtDebuffed <= 186; // 100 * 1.85 = 185 max!
+
+    // Player extreme damageMult soft-compression above 2.40x
+    const pComp = createInitialPlayer('oculus');
+    pComp.stats.damageMult = 6.0;
+    const effComp = getEffectiveDamageMult(pComp);
+    const compOk = effComp > 2.4 && effComp < 5.5;
+
+    out.push({
+      id: 'v61_boss_scaling_aboleth_fix_and_debuff_cap',
+      category: 'boss',
+      label: "v6.1: T3-T8 Boss HP Curve, S'gothra Live Phase-Gate Bugfix, 1.85x Boss Debuff Cap & Dmg Compression",
+      passed: hpScaleOk && dynHpOk && abolethMiragesLive && debuffCappedOk && compOk,
+      detail: `hpCurve=${hpScaleOk}, abolethDynHp=${aboleth.maxHp}, abolethLiveMirages=${abolethMiragesLive}, debuff100->${dealtDebuffed}(<=185), dmg6.0->${effComp.toFixed(2)}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v61_boss_scaling_aboleth_fix_and_debuff_cap',
+      category: 'boss',
+      label: 'v6.1: Boss Scaling, Aboleth Fix & Debuff Cap',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  // 5. Casino & Arcade Economy Rebalance (Shell Cash-OR-Prize, Sticky Teeth Active Tax, Arcade Vendor Stock Limits)
+  try {
+    const { ctx } = createTestContext('oculus', 2, 'V61-CASINO-ECON');
+    const shellM: AltarMachine = {
+      id: 991,
+      kind: 'shell_game',
+      x: ROOM_OFFSET_X + 208,
+      y: ROOM_OFFSET_Y + 112,
+      usesLeft: 3,
+      maxUses: 3,
+      cooldown: 0,
+      costTeeth: 10,
+    };
+    let noDoubleDip = true;
+    for (let i = 0; i < 15; i++) {
+      const tBefore = ctx.player.teeth;
+      const pBefore = ctx.room.pedestals.length;
+      resolveShellGameResult(ctx, shellM, true, (i % 3) + 1);
+      const gainedTeeth = ctx.player.teeth - tBefore;
+      const spawnedPedestal = ctx.room.pedestals.length - pBefore;
+      if (gainedTeeth > 0 && spawnedPedestal > 0) noDoubleDip = false;
+    }
+
+    // Wheel sticky_curse activates stickyTeethRooms=3 with 0T refund, taxes tooth_pile (5->3), and decrements on room clear!
+    const wheelM: AltarMachine = { id: 992, kind: 'fortune_wheel', x: ROOM_OFFSET_X + 300, y: ROOM_OFFSET_Y + 112, usesLeft: 2, cooldown: 0, costTeeth: 22 };
+    const stickyIdx = FORTUNE_WHEEL_WEDGES.findIndex((w) => w.id === 'sticky_curse');
+    const tPreCurse = ctx.player.teeth;
+    resolveFortuneWheel(ctx, wheelM, stickyIdx);
+    const curseSetOk = ctx.player.teeth === tPreCurse && ctx.player.stickyTeethRooms === 3;
+    ctx.room.pickups = [makePickup('tooth_pile', ctx.player.x, ctx.player.y, 0, 0, undefined, undefined, ctx.rng)];
+    updatePickupsAndPedestals(ctx, 1 / 60);
+    const taxAppliedOk = ctx.player.teeth === tPreCurse + 3; // Taxed from +5T down to +3T!
+
+    // Arcade Vendor prices raised + stock limit blocks 2nd purchase of 1-stock Tier Catalyst!
+    const counterM: AltarMachine = { id: 993, kind: 'prize_counter', x: ROOM_OFFSET_X + 320, y: ROOM_OFFSET_Y + 90, usesLeft: 99, cooldown: 0 };
+    ctx.player.arcadeTickets = 200;
+    const catPriceOk = (ARCADE_PRIZES.find((pr) => pr.id === 'tier_catalyst')?.costTickets ?? 0) >= 50;
+    const buy1 = redeemArcadePrize(ctx, counterM, 'tier_catalyst').ok;
+    const buy2Blocked = !redeemArcadePrize(ctx, counterM, 'tier_catalyst').ok && getArcadePrizeStock(counterM, 'tier_catalyst') === 0;
+
+    out.push({
+      id: 'v61_casino_arcade_rebalance_and_stock_caps',
+      category: 'core',
+      label: 'v6.1: Shell Game Cash-OR-Prize Split, Active Loch Tax Curse & Arcade Vendor Stock Limits',
+      passed: noDoubleDip && curseSetOk && taxAppliedOk && catPriceOk && buy1 && buy2Blocked,
+      detail: `noDoubleDip=${noDoubleDip}, curseSet=${curseSetOk}, taxPile(5->3)=${taxAppliedOk}, catPrice>=50=${catPriceOk}, stockCap=${buy1 && buy2Blocked}`,
+    });
+  } catch (err) {
+    out.push({
+      id: 'v61_casino_arcade_rebalance_and_stock_caps',
+      category: 'core',
+      label: 'v6.1: Casino & Arcade Economy Rebalance',
+      passed: false,
+      detail: `ERROR: ${String(err)}`,
+    });
+  }
+
+  return out;
+}
+
 export function runFullGameAudit(): FullAuditReport {
   const t0 = performance.now();
   const savedProfile = progression.snapshotState();
@@ -6741,6 +7053,7 @@ export function runFullGameAudit(): FullAuditReport {
       ...auditV60Phase7ArtBatchC(),
       ...auditV60Phase8BossesItoV(),
       ...auditV60Phase9BossesVItoSecret(),
+      ...auditV61BalanceAndExploitFixes(),
       ...telemetry.assertions,
       ...auditProgressionAndUnlocks(),
       ...auditQuirkyBeholders(),

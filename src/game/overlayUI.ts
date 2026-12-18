@@ -6,7 +6,14 @@ import { getNpcAtlas } from '../art/npcsArt';
 import { TitleBeholderStage } from '../art/titleBeholder';
 import { FullscreenTitleScene } from '../art/titleScene';
 import { ENEMY_ARCHETYPES, FLOOR_BOSSES } from '../content/enemies';
-import { ALL_EYE_IDS, CENTRAL_LENSES, evaluateSynergies, EYE_DEFINITIONS, SYNERGY_RULES } from '../content/eyes';
+import {
+  ALL_EYE_IDS,
+  CENTRAL_LENSES,
+  evaluateSynergies,
+  EYE_DEFINITIONS,
+  formatEyeStatusProcSummary,
+  SYNERGY_RULES,
+} from '../content/eyes';
 import { isHeroKind } from '../content/heroParties';
 import { getNpcDialogueLine, UNDERDARK_NPCS } from '../content/npcs';
 import { RELIC_BY_ID, RELICS } from '../content/relics';
@@ -632,7 +639,7 @@ export class OverlayUI {
                   <span class="mm-logo-line">EYE</span>
                   <span class="mm-logo-line">DESTROYER</span>
                 </h1>
-                <p class="mm-byline">A game by <strong>Beholdr</strong> <span class="mm-version-pill">v6.0</span></p>
+                <p class="mm-byline">A game by <strong>Beholdr</strong> <span class="mm-version-pill">v6.1</span></p>
               </header>
 
               <nav class="main-menu-nav" aria-label="Main Menu">
@@ -2422,6 +2429,23 @@ export class OverlayUI {
       }
     }
 
+    const procSummary = !lockedReq ? formatEyeStatusProcSummary(eyeId, slotIndex !== undefined ? tier : undefined) : null;
+    const eyeStats = [
+      { label: 'DMG', value: String(effDmg) },
+      { label: 'CD', value: `${effCd.toFixed(2)}s` },
+      { label: 'RNG', value: String(effRange) },
+      { label: 'AIM', value: def.autoTrackRear ? 'AUTO' : 'AIMED' },
+    ];
+    if (procSummary && def.statusProc) {
+      const pctStr = def.statusProc
+        .map((p, i) => {
+          const pct = `${Math.round(p * 100)}%`;
+          return slotIndex !== undefined && tier === i + 1 ? `[${pct}]` : pct;
+        })
+        .join('/');
+      eyeStats.push({ label: `${def.statusProcLabel ?? 'PROC'} %`, value: pctStr });
+    }
+
     return {
       accentColor: lockedReq ? '#8a7ea6' : def.color,
       iconUrl: getEyeOrbDataUrl(eyeId),
@@ -2430,12 +2454,7 @@ export class OverlayUI {
       subtitle: `${def.archetype.toUpperCase()}${slotIndex !== undefined ? ` · STALK ${slotIndex + 1} (${SLOT_NAMES[slotIndex]})` : ' · EYE RAY'}`,
       body: lockedReq ? `Unlock Condition: ${lockedReq}` : def.description,
       lore: !lockedReq && def.lore ? def.lore : undefined,
-      stats: [
-        { label: 'DMG', value: String(effDmg) },
-        { label: 'CD', value: `${effCd.toFixed(2)}s` },
-        { label: 'RNG', value: String(effRange) },
-        { label: 'AIM', value: def.autoTrackRear ? 'AUTO' : 'AIMED' },
-      ],
+      stats: eyeStats,
       tiers: [
         { label: 'T2', text: def.tierBonuses[0], active: tier >= 2 },
         { label: 'T3', text: def.tierBonuses[1], active: tier >= 3 },
@@ -4731,9 +4750,10 @@ export class OverlayUI {
     player: PlayerState,
     onRedeem: (prizeId: ArcadePrizeId) => { ok: boolean; message: string; color: string },
     onCloseSave?: () => void,
+    machine?: AltarMachine,
   ): void {
     this.openSpecialModal(
-      (dlg, close) => mountPrizeCounterModal(dlg, player, () => this.callbacks.onUiClick(), onRedeem, close),
+      (dlg, close) => mountPrizeCounterModal(dlg, player, () => this.callbacks.onUiClick(), onRedeem, close, machine),
       onCloseSave,
     );
   }
